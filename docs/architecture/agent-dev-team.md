@@ -35,6 +35,9 @@ harness (or the LLM behind it) a config change, not a rewrite:
 - **Test matrix the reviewer must run before passing a ticket:** `server` `npm test` +
   `typecheck`; `bread-sheet-app` `npm test` + `typecheck` + `lint`; `bread-sheet-app`
   `npm run test:e2e` for anything reachable through the UI.
+- **Design & usability** (guardrails, same name): for anything a user sees, the reviewer also looks
+  at screenshots and reports confusing flows, possible simplifications and visual problems, as
+  proposals for the owner to discuss.
 - **What counts as evidence** (guardrails, "Verification"): a criterion asserting runtime
   behaviour must be *executed*, not inferred; any new executable the ticket adds gets one real
   happy-path run; an environment gap on the ticket's own deliverable is `BLOCKED` rather than a
@@ -164,7 +167,10 @@ ticket's PR when the repo owner has authorised that session to, and only when al
   `agent-team/`, `CLAUDE.md`, `server/prisma/migrations/`, or auth code (`server/src/middlewares/`,
   `bread-sheet-app/lib/supabase.ts`, `bread-sheet-app/features/auth/`).
 
-Never merge with an admin bypass (`gh pr merge --admin`). An agent session acts through the
+Never merge with an admin bypass (`gh pr merge --admin`) or merge an owner-merged path, unless the
+owner has explicitly authorised that in the current session, for the work at hand. The green gate and
+the independent review are still required then. Terraform, destructive migrations and sign-in changes
+always go to the owner. An agent session acts through the
 owner's GitHub account, so GitHub can't tell the two apart: the required check is enforced by the
 ruleset, while the path list and the reviewer condition are enforced by this instruction only.
 Merging a `server/` change also deploys it to dev and runs its migrations when dev is up.
