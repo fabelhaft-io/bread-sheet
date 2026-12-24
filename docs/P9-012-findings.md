@@ -1,239 +1,227 @@
 # P9-012 Review Findings — Prove the Rate Limiters Actually Throttle
 
-**Date:** 2026-12-24
-**Branch:** `agent/P9-012` (base: `origin/main` @ `cb648de`)
+**Date:** 2026-12-24 (initial review + fix cycle 1, final)
+**Branch:** `agent/P9-012` (base: `origin/main`)
 **Ticket:** [TICKET-P9-012] Prove the Rate Limiters Actually Throttle
-**Reviewed commit:** `aa396fc` — `test(P9-012): prove the rate limiters actually throttle`
-**Verdict:** **PASS** — both acceptance criteria met and *executed*, with one real gap recorded as
-Follow-up 1 (a limited-looking route on a **brand-new sub-router**, or mounted **directly on
-`app`**, is not detected by the route↔limiter table).
+**Commits reviewed:** `aa396fc` (initial implementation) → `0fcf1e2` (fix cycle 1)
+**Verdict:** **PASS** — both acceptance criteria met and executed; every finding from the initial
+review is closed. One approved production bug fix (the `apiLimiter` double mount) ships with it,
+verified independently.
 
 ---
 
 ## Current State
 
-Before this branch, `userLimiter`, `apiLimiter` and `syncLimiter` were mounted but never exercised:
-nine controller suites `vi.mock('../middlewares/rateLimit.js', …)` them away, so no test in the repo
-had ever observed a `429`. Verified:
-
-```
-$ grep -rl "vi.mock('../middlewares/rateLimit.js'" server/src --include=*.test.ts | wc -l
-9   # verifyProduct, userController, ratingController, categoryController, labelExtraction,
-    # productController, productEditController, customProductController, uploadImage
-```
-
-The three limiters as shipped (`server/src/middlewares/rateLimit.ts`):
+Before this branch, `apiLimiter`, `userLimiter` and `syncLimiter` were mounted but never exercised:
+nine controller suites stub them out (`vi.mock('../middlewares/rateLimit.js', …)`), so no test in the
+repo had ever observed a `429`. The three limiters as they now stand
+(`server/src/middlewares/rateLimit.ts`, unchanged by this ticket):
 
 | Limiter | Window | Max | Key | Mount |
 |---------|--------|-----|-----|-------|
-| `apiLimiter` | 15 min | 100 | `req.ip` | `app.use('/api', apiLimiter)` **plus a second, route-level mount of the same instance on 11 write routes** |
-| `userLimiter` | 15 min | 60 | `req.user.id`, `skip` when unauthenticated | 12 read/per-user routes |
-| `syncLimiter` | 60 min | `NODE_ENV==='production' ? 20 : 500` | `req.ip` | `POST /api/users/sync` only, **before** `requireAuth` |
+| `apiLimiter` | 15 min | 100 | `req.ip` | `app.use('/api', apiLimiter)` — **exactly once**, globally |
+| `userLimiter` | 15 min | 60 | `req.user.id`, `skip` when unauthenticated | 11 per-user read routes, always after `requireAuth` |
+| `syncLimiter` | 60 min | `NODE_ENV==='production' ? 20 : 500` | `req.ip` | `POST /api/users/sync` only, before `requireAuth` |
 
-There is **no `authLimiter`** anywhere in `server/src` (`grep -rn authLimiter server/src` → no hits);
-the ticket's Context paragraph and `CLAUDE.md` line 122 both still name it (Follow-up 3).
+There is **no `authLimiter`** in `server/src` (`grep -rn authLimiter server/src` → no hits), despite
+`CLAUDE.md` line 122 and this ticket's own Context paragraph naming one (Follow-up 2).
 
 ## What Was Implemented
 
-- `server/src/__tests__/rateLimiters.test.ts` (404 lines, 8 tests). Boots the **real** `app` with the
-  **real** limiter instances; only `db.js` and `requireAuth` are replaced (the `app.test.ts` pattern).
-  `requireAuth`'s stand-in reads identity off an `x-test-user` header. Isolation between IP-keyed and
-  user-keyed buckets is achieved by holding one key constant and varying the other, plus a 3-entry
-  `X-Forwarded-For` chain that pins `req.ip` under `trust proxy = 2`.
-  - `apiLimiter`: `429` on request #101 from one IP, `RateLimit-Limit: 100`, exact body.
-  - `userLimiter`: `429` on #61 for one user; a second user unaffected; window rollover resets
-    (fake `Date` only, so express-rate-limit's `MemoryStore` sweep interval is not relied on).
-  - `syncLimiter`: `429` on #21 under a re-imported module graph with `NODE_ENV=production`
-    (its real deployed cap), on the legacy `X-RateLimit-*` headers it actually emits; plus a second
-    test documenting that outside production its own 500/hr cap is masked by `apiLimiter`'s 100.
-  - A test pinning the **double-count defect**: `POST /api/products` `429`s on request **51**.
-  - A 23-row `EXPECTED_ROUTE_TABLE` compared against the **live Express router tree** by middleware
-    *function reference* (not by reading route files as text), including how many times each limiter
-    appears per route.
-- `docs/architecture/backend.md` — middleware table rows 4/5 rewritten: `apiLimiter` is every method
-  (not `POST`) on `/api/*`, the double mount is described, `userLimiter` and `syncLimiter` get rows,
-  and the non-existent `authLimiter` row is replaced by an explicit statement that none exists.
-- **No production code changed** — confirmed: `git diff origin/main...HEAD --stat` touches exactly
-  `docs/architecture/backend.md` and the new test file.
+### Test (`server/src/__tests__/rateLimiters.test.ts`, 535 lines, 10 tests)
+
+Boots the **real** `app` with the **real** limiter instances; only `db.js` and `requireAuth` are
+replaced (the `app.test.ts` pattern), the latter reading identity off an `x-test-user` header.
+IP-keyed and user-keyed buckets are isolated by holding one key constant and varying the other, with
+a 3-entry `X-Forwarded-For` chain pinning `req.ip` under `trust proxy = 2`; every fake IP in the file
+is documented in a header block.
+
+- `apiLimiter`: `429` on request #101 from one IP, `RateLimit-Limit: 100`, exact body — **and** a
+  write route (`POST /api/products`) now also throttles only at #101, which is the regression test for
+  the double-mount fix below.
+- `userLimiter`: `429` on #61 for one user; a second user unaffected; window rollover resets (fake
+  `Date` only, so the store's internal sweep interval is not relied on).
+- `syncLimiter`: `429` on #21 against a module graph re-imported with `NODE_ENV=production` (its real
+  deployed cap), asserted on the legacy `X-RateLimit-*` headers it actually emits; plus a test
+  documenting that outside production its own 500/hr cap is masked by `apiLimiter`'s 100.
+- **Generic** route↔limiter introspection: the whole live router tree is walked recursively — any
+  layer whose `.handle` has its own `.stack` is followed, at any depth, and every leaf route is
+  recorded with its absolute path reconstructed from `router@2.3`'s `layer.rawPath`. No hard-coded
+  list of route modules. Three assertions over the result: the 23 `/api/*` routes match the expected
+  table exactly (with `GET /` and `GET /auth/callback` as documented, asserted-unlimited exceptions);
+  no limiter instance is hit more than once on **any** discovered route; and `userLimiter` always runs
+  after `requireAuth` while `syncLimiter` always runs before it, on **every** discovered route.
+
+### Production fix (approved by the coordinator during fix cycle 1)
+
+`apiLimiter` was mounted twice on 11 write routes — once globally in `app.ts` and again at the route
+level in `productRoutes.ts`/`customProductRoutes.ts`, the *same instance* both times, so an
+authenticated contributor's real budget on those routes was ~50 requests per 15 min, not the
+documented 100. The 11 route-level mounts are removed; the global mount and every limit value are
+untouched. `grep -rn apiLimiter server/src --include=*.ts` now shows exactly one mount
+(`app.ts:46`), and `requestDeadline()` plus the Gemini daily cap (`reserveGeminiCall`) are
+untouched on the two Gemini routes.
+
+### Docs
+
+`docs/architecture/backend.md`'s middleware table describes the fixed state, gives `userLimiter` and
+`syncLimiter` their own rows, renumbers 1–14 sequentially (the stale `authLimiter` row is gone), fixes
+the `apiLimiter` scope (every method on `/api/*`, not `POST`), and drops the now-stale doubling
+language from the `submitProduct` / `createCustomProduct` chain descriptions.
 
 ### Deviation from the ticket's Implementation sketch (accepted)
 
-The sketch asks for "the real `app` **with low limits (via config, not a code fork)**". The
-implementer instead drove the **real production thresholds** (101 / 61 / 21 requests) and added no
-config surface. This is strictly stronger evidence and costs nothing — the whole file runs in 2.1 s.
-Recorded here rather than treated as a miss, since the acceptance criteria say nothing about low
-limits.
+The sketch asks for the real app "with low limits (via config, not a code fork)". The implementer
+instead drove the **real** production thresholds (101 / 61 / 21) and added no config surface — strictly
+stronger evidence, and the whole file runs in ~2 s.
 
 ---
 
 ## Test Results
 
-All commands run from `/home/claude/bread-sheet-agent-P9-012`.
+All commands run from `/home/claude/bread-sheet-agent-P9-012` against `0fcf1e2`.
 
 | # | Command | Result |
 |---|---------|--------|
-| 1 | `server$ npm run typecheck` | **pass**, exit 0, no output |
-| 2 | `server$ npm run lint` | **pass**, exit 0, no output |
-| 3 | `server$ npm test` | **pass** — `Test Files 46 passed (46) / Tests 599 passed (599)`, 11.5 s |
-| 4 | `server$ npx vitest run src/__tests__/rateLimiters.test.ts` | **pass** — 8/8, 2.1 s |
-| 5 | Same file ×10 consecutive runs | **pass** — 8/8 every run, no flake |
-| 6 | `server$ npm test` ×3 | **pass** — 599/599 each time |
-| 7 | `server$ npx vitest run --sequence.shuffle` ×2 | **pass** — 599/599 each time (no cross-file order dependence) |
-| 8 | `bread-sheet-app$ npm test` / `lint` / `typecheck` / `test:e2e` | **not_run** — no frontend file is touched by this diff; the 429→copy path was instead executed directly (see F-verified 3) |
-| 9 | `bread-sheet-app$ npm run test:maestro` | **not_run** — not applicable; the diff touches no camera/scan code and no `e2e/maestro/` file |
+| 1 | `server$ npm run typecheck` | **pass**, exit 0 |
+| 2 | `server$ npm run lint` | **pass**, exit 0 |
+| 3 | `server$ npm test` | **pass** — `Test Files 46 passed (46) / Tests 601 passed (601)` |
+| 4 | `server$ npx vitest run src/__tests__/rateLimiters.test.ts` | **pass** — 10/10 |
+| 5 | Same file ×10 consecutive runs | **pass** — 10/10 every run, no flake |
+| 6 | `server$ npm test` ×2 (plus 3 more during the initial review) | **pass** — 601/601 each |
+| 7 | `server$ npx vitest run --sequence.shuffle` | **1 pre-existing failure, unrelated to this ticket** — `src/logger.test.ts`; see R1 |
+| 8 | `bread-sheet-app$` unit / lint / typecheck / `test:e2e` | **not_run** — no frontend file is touched; the 429→copy path was instead executed directly against the real frontend modules (evidence 3 below) |
+| 9 | `bread-sheet-app$ npm run test:maestro` | **not_run** — not applicable; no camera/scan code and no `e2e/maestro/` file in the diff |
 
-### Mutation testing (reviewer's own, independent of the implementer's)
+### Mutation testing — fix cycle (reviewer's own, 9 mutations)
 
-Each mutation was applied to `server/src`, the limiter file re-run, and the tree restored with
-`git checkout -- server/src` (final `git status --short` is empty; `git diff HEAD` is empty).
+Each applied to `server/src` (or `node_modules/router` for N8), the limiter file re-run, then reverted;
+final `git status --short` empty and `git diff HEAD` empty.
 
-| # | Mutation | Caught? | Failing tests |
-|---|----------|---------|---------------|
-| M1 | `POST /api/ratings`: `userLimiter` → `apiLimiter` (wrong limiter) | **yes** | route table |
-| M2 | `userLimiter` keys on IP (drop `keyGenerator` + `skip`) | **yes** | 3 behavioural tests |
-| M3 | `apiLimiter.max` 100 → 1000 | **yes** | 4 tests |
-| M4 | remove the global `app.use('/api', apiLimiter)` | **yes** | 5 tests (incl. the explicit "exactly one global mount" assertion) |
-| M5 | **new sub-router `/api/probe` mounted in `app.ts`** with one `userLimiter` route and one unlimited route | **NO — 8/8 still pass** | — (Finding F1) |
-| M6 | **two routes mounted directly on `app`** under `/api/*` (`app.get('/api/direct-limited')`, `app.post('/api/direct-unlimited')`) | **NO — 8/8 still pass** | — (Finding F1) |
-| M7 | new *unlimited* `GET /api/users/me/unlimited-probe` on the **existing** `userRoutes` | **yes** | route table |
-| M8 | remove `userLimiter` from `GET /api/products/search` | **yes** | route table |
-| M9 | remove the route-level `apiLimiter` from `POST /api/products` (i.e. **fix** the double count) | **yes** | double-count test + route table (Finding F2) |
-| M10 | `userLimiter` **before** `requireAuth` on `GET /api/users/me/ratings` | **yes** | 3 userLimiter tests |
-| M11 | `userLimiter` **before** `requireAuth` on `GET /api/products/search` (same defect, non-probe route) | **NO — 8/8 still pass** | — (Finding F3) |
-| M12 | `syncLimiter` production cap 20 → 200 | **yes** | syncLimiter production test |
-| M13 | `POST /api/users/sync`: `syncLimiter` → `apiLimiter` | **yes** | syncLimiter test + route table |
+| # | Mutation | Caught? | How |
+|---|----------|---------|-----|
+| N1 | Brand-new sub-router `app.use('/api/probe', …)` with one `userLimiter` route **and one unlimited route** | **yes** (was NOT caught before the fix) | route table: `expected [ …(25) ] to deeply equal [ …(23) ]` |
+| N2 | Two routes mounted **directly on `app`** under `/api/*` (one limited-looking, one unlimited) | **yes** (was NOT caught before) | route table, 25 vs 23 |
+| N3 | `userLimiter` moved before `requireAuth` on **all 11** routes that carry it | **yes** | 4 tests (3 behavioural + the order assertion) |
+| N3b | Same, on `GET /api/products/search` **only** (a non-probe route) | **yes** (was NOT caught before) | `GET /api/products/search: userLimiter must come after requireAuth: expected false to be true` |
+| N4 | Router nested **two levels deep** (`router.use('/nested', mid)` → `mid.use('/deep', deep)`) | **yes** | discovered as `GET /api/products/nested/deep/leaf` and `POST /api/products/nested/deep/leaf-unlimited` — absolute paths reconstructed correctly through both hops |
+| N5 | `app.route('/api/via-app-route').get().put()` and `router.route('/via-router-route').get()` | **yes** | all three method/path pairs discovered and reported |
+| N6 | `router.use(apiLimiter)` (a *blanket* second mount) on the products sub-router | **yes** | 3 tests: the write-route 429 regresses to #51, the table mismatches, and `GET /api/products/search apiLimiter: expected 2 to be less than or equal to 1` |
+| N7 | Re-add a second route-level `apiLimiter` to `POST /api/custom-products` | **yes** | table + `POST /api/custom-products apiLimiter: expected 2 to be less than or equal to 1` |
+| N8 | `layer.rawPath` no longer set (patched `node_modules/router/lib/layer.js:47`, restored after) | **yes — fails loudly** | 3 of the table tests fail; two with the explicit guard `Error: Duplicate route discovered: POST / — the live router tree has it more than once.` The walker cannot silently pass without prefixes, because several routers' `POST /` then collapse onto one key and the duplicate guard throws. |
+| N9 | A **fourth**, unknown limiter instance (`writeLimiter`, max 5) added to `POST /api/ratings` | **no — 10/10 pass** | R2 (residual, informational) |
 
-9 of 12 mutation classes caught (M5/M6 are the same gap, F1).
+(From the initial review against `aa396fc`, still valid: a wrong limiter on a route, `userLimiter`
+keyed on IP, a raised `apiLimiter`/`syncLimiter` cap, removing the global mount, removing a route's
+limiter, swapping `syncLimiter` for `apiLimiter`, and an unlisted route on an *existing* router were
+all caught then and remain caught.)
 
-### Independently verified claims (not taken from the implementer's test)
+### Independently verified claims (reviewer's own probes, not the implementer's test)
 
-1. **The double count is real.** A standalone probe outside the repo
-   (`npx tsx /tmp/rlprobe/probe.mts`, importing the real `rateLimit.ts` and the real `app.ts`):
+1. **Every `/api` route is still globally limited after the fix — including the two Gemini-backed
+   ones.** A standalone probe (`/tmp/rlprobe/allroutes.mts`) drove all 23 `(method, path)` pairs with a
+   fresh fake IP each, 101 unauthenticated requests apiece:
    ```
-   MECHANISM: same apiLimiter instance mounted twice -> first 429 at request # 51
-   IDENTITY: global app-level mounts of the apiLimiter object = 1
-   IDENTITY: routes carrying a route-level mount of the SAME apiLimiter object = 11 of 23 routes
+   SUMMARY: 23/23 /api routes answer 429 on request #101 (and not on #100) from a single IP, unauthenticated.
+   non-/api / after 120 requests -> 200 (must not be 429)
+   non-/api /auth/callback after 120 requests -> 200 (must not be 429)
    ```
-   Confirms both halves: `express-rate-limit` increments the shared `MemoryStore` once per pass, and
-   the 11 route-level mounts are the *same object* as the global one. 23 routes found under `/api/*`
-   by a generic walk — matching the test's 23-row table exactly.
-2. **`express-rate-limit`'s own double-count detector is silent and self-disabling** (the claim added
-   to `backend.md`). `express-rate-limit@8.7.1` `dist/index.cjs`: `getValidations()` wraps each
-   validator so that it sets `enabled[name] = false` **before** invoking it, so
-   `validations.singleCount` runs on the *first pass of the first request only* and can never see a
-   second increment. It also catches and `logger.error`s rather than throwing. There is no `NODE_ENV`
-   gating in the package. Claim accurate.
-3. **The 429 really produces the right user-facing copy.** Executed the real chain: the real `app` on
-   a real port, exhausted to a real 429, then byte-identical copies of `bread-sheet-app/lib/api.ts`
-   and `lib/format-error.ts` (verified with `diff -q`; only `./supabase` was stubbed, which `api.ts`
-   uses solely for `getSession()`):
+   `POST /api/products/upload-image` and `POST /api/products/extract-label` are both in that list at
+   `#100=401 #101=429` — the global limiter runs ahead of `requireAuth`, so the probe never reached a
+   controller and no Gemini quota was consumed. Their `requestDeadline()` and `reserveGeminiCall`
+   guards are untouched by the diff.
+2. **The double count was real and is now gone.** Before the fix, a probe importing the real
+   `rateLimit.ts` and `app.ts` reported `same apiLimiter instance mounted twice -> first 429 at request
+   #51` and `routes carrying a route-level mount of the SAME apiLimiter object = 11 of 23`. After the
+   fix, `grep` finds one mount and the write route throttles at #101 (test + probe 1 above).
+3. **The 429 produces the right user-facing copy.** Executed end to end: the real `app` on a real port,
+   exhausted to a real 429, then byte-identical copies of `bread-sheet-app/lib/api.ts` and
+   `lib/format-error.ts` (`diff -q` verified; only `./supabase`, used solely for `getSession()`, was
+   stubbed):
    ```
    raw 429 body from the real server = {"status":429,"message":"Too many requests, please try again later."}
-   thrown type              = ApiError
-   instanceof ApiError      = true
-   err.status               = 429
-   err.message              = "Too many requests, please try again later."
-   formatApiError(err)      = "You are doing that too often. Please try again in a moment."
-   formatApiError(err, fb)  = "You are doing that too often. Please try again in a moment."
+   thrown type = ApiError   instanceof ApiError = true   err.status = 429
+   formatApiError(err)     = "You are doing that too often. Please try again in a moment."
+   formatApiError(err, fb) = "You are doing that too often. Please try again in a moment."
    ```
-   The server's `{ status, message }` body is picked up by `api.ts`'s `body.message` branch, and
-   `formatApiError`'s `case 429` overrides it with the app's own copy regardless of `fallback`.
-   `syncLimiter`'s different wording ("Too many sync attempts…") therefore cannot leak to a user.
-4. **`NODE_ENV`.** `vitest` sets `NODE_ENV=test` (probe: `ENVPROBE NODE_ENV="test"`), and
-   `terraform/ecs.tf:80` sets `{ name = "NODE_ENV", value = "production" }` — both `backend.md`
-   claims hold.
-5. **No mock freezes state the code under test mutates.** The new file stubs only `db.js` (an unused
-   `{}`) and `requireAuth`, whose stand-in derives `req.user.id` from a per-request header — i.e. the
-   stub *varies* exactly the input `userLimiter` keys on, rather than pinning it. `req.ip` comes from
-   real Express. The limiters themselves are never stubbed.
+   `syncLimiter`'s different wording therefore cannot leak to a user.
+4. **`express-rate-limit`'s own double-count detector would never have caught this.** In
+   `express-rate-limit@8.7.1`, `getValidations()` wraps each validator so it sets `enabled[name] = false`
+   **before** invoking it, so `validations.singleCount` runs on the first pass of the first request only
+   and can never observe a second increment; failures are `logger.error`ed, not thrown, and there is no
+   `NODE_ENV` gating. Silent and self-disabling, as documented.
+5. **`NODE_ENV` is now restored, not deleted** (F4 fix). Probe copy of the file:
+   `PROBE_A NODE_ENV="test"` inside the second syncLimiter test and `PROBE_B NODE_ENV="test"` after the
+   block — so the test's own comment about running under `NODE_ENV=test` is accurate again. `vitest`
+   does set `NODE_ENV=test` (`ENVPROBE NODE_ENV="test"`), and `terraform/ecs.tf:80` sets
+   `NODE_ENV=production`.
+6. **No mock freezes state the code under test mutates.** Only `db.js` (`{}`) and `requireAuth` are
+   stubbed; the stand-in *varies* `req.user.id` per request — exactly the input `userLimiter` keys on —
+   and `req.ip` comes from real Express. The limiters themselves are never stubbed anywhere in this file.
 
-### Accuracy of `docs/architecture/backend.md`
+### `docs/architecture/backend.md` accuracy
 
-Every statement in the three rewritten rows was checked against source and holds, including the
-previously-wrong `POST /api/*` scope and the `~50 requests, not 100` figure. Two nits (Follow-up 5):
-the Order column now reads `4, —, —, 6` (a visible gap where row 5 used to be), and the doubling note
-does not mention that the second mount sits **after** `requireAuth`, so only requests that pass auth
-are counted twice — an unauthenticated flood still gets the full 100.
+Every statement in the rewritten rows 4–6 checked against source and against the probes above, and all
+hold: one global mount, "every `/api/*` request counts exactly once", `userLimiter`'s scope and key,
+`syncLimiter`'s window/caps and its position before `requireAuth`. The new pointer sentence ("drives
+each of rows 4–6 to a real `429` and walks the live router tree") is accurate. Order numbering is now
+sequential and the "Authorization guards (9–11)" cross-reference was updated with it.
 
 ---
 
 ## Findings
 
-### F1 — Medium — A limited-looking route on a new sub-router, or mounted directly on `app`, is invisible to the table
+### Resolved in fix cycle 1
 
-`buildActualRouteTable()` walks four **hard-coded, imported** sub-routers
-(`userRoutes`, `productRoutes`, `customProductRoutes`, `ratingRoutes`) and nothing else. Mutations M5
-and M6 both pass with 8/8 green:
+| ID | Finding (initial review) | Status |
+|----|--------------------------|--------|
+| F1 | A limited-looking route on a brand-new sub-router, or mounted directly on `app`, was invisible to the route table | **Fixed** — the walk is generic and recursive. Re-verified by N1, N2, N4, N5; each now fails the suite |
+| F2 | The double-count defect was pinned by a test without a "known defect" label, risking discouraging a fix | **Moot** — the defect itself is fixed; the test now pins the *fixed* behaviour (429 at #101) and its comment explains the history |
+| F3 | The table was order-blind, so `userLimiter` before `requireAuth` passed on 11 of 12 routes | **Fixed** — a generic order assertion covers every discovered route. Re-verified by N3/N3b |
+| F4 | `afterEach` deleted `NODE_ENV` instead of restoring it, making a test comment false | **Fixed** — saves and restores; verified by probe (evidence 5) |
+| F5 | Fake client IP allocation was implicit and collision-prone | **Fixed** (with a nit, R3) — every IP is now listed in the file header |
+| — | The `apiLimiter` double mount (`~50` not `100` on 11 write routes) | **Fixed in production code**, with a regression test and docs |
 
-- a brand-new `src/routes/mutationProbeRoutes.ts` mounted as `app.use('/api/probe', …)` — including
-  a route with **no limiter at all**;
-- `app.get('/api/direct-limited', …)` / `app.post('/api/direct-unlimited', …)` straight on `app`.
+### Remaining — all informational, none blocking
 
-This matters because that is exactly how routes have historically been added here —
-`customProductRoutes.ts` was a brand-new router added by P6-007. The ticket's Implementation note
-("so a newly added route without its limiter fails the test") is therefore only half satisfied: a
-route added to an *existing* router is caught (M7), a route added on a *new* router is not.
+**R1 — `src/logger.test.ts` is order-dependent (pre-existing, unrelated to this ticket).**
+Under `--sequence.shuffle` the suite fails roughly half the time with
+`logger > falls back to info in production when LOG_LEVEL is unset: expected 'undefined' to be 'info'`.
+Reproduced with that file **alone** (`npx vitest run src/logger.test.ts --sequence.shuffle`: 4 failures
+in 8 runs), and the file and `logger.ts` are byte-identical to `origin/main` — so nothing on this branch
+causes it. Root cause: `loadLogger` does `Object.assign(process.env, { LOG_LEVEL: undefined })`, and
+assigning `undefined` to the real `process.env` coerces it to the **string** `"undefined"`, which the
+logger then uses as its level. It only passes today because the *first* `loadLogger` call in the process
+also does `process.env = prev`, replacing the magic env object with a plain object on which `undefined`
+stays `undefined` — and in declaration order the first call belongs to a test that does not assert the
+level. Shuffle the order and the assertion lands on the poisoned first call. Fix: `delete
+process.env.LOG_LEVEL` for undefined values instead of assigning, and restore by mutating `process.env`
+rather than replacing it. `npm test` (the command CI runs, no shuffle) is unaffected and green.
 
-AC 2 as literally written ("every route that should be rate-limited is listed, and removing a limiter
-from one fails the suite") **is** met for the 23 routes that exist today, which is why this is a
-finding and a follow-up rather than a `BLOCKED`. The fix is small and was demonstrated in the
-reviewer's probe: walk `((app as any).router ?? (app as any)._router).stack` generically — collect
-every `layer.route` on the app itself *and* on every mounted layer that has a `.handle.stack` — which
-found all 23 routes with no hard-coded module list. Deriving the prefix generically needs a little
-care (`layer.regexp`), but `findMountPrefix`'s existing `layer.match()` trick already solves that half.
+**R2 — A brand-new *fourth* limiter instance is invisible to the table (N9).** `limiterName()` knows
+only the three limiters the file imports, so adding e.g. a `writeLimiter` to a route passes 10/10. This
+is a far weaker gap than F1 was: adding a new limiter is a deliberate act by someone who is already
+editing `rateLimit.ts`, and the effect is additive (stricter), not a silent loss of protection. If it is
+worth closing, detect any `express-rate-limit`-shaped middleware structurally (its handles carry
+`resetKey`/`getKey`) and fail when an unrecognised one appears on a route.
 
-### F2 — Low — The double-count defect is pinned, but not labelled loudly enough to encourage fixing it
+**R3 — The documented IP allocation overlaps itself.** The header reserves `203.0.113.10-209` for the
+`userLimiter` probe, but that probe only uses `.11–.71`, and `203.0.113.201` — inside the reserved
+range — is separately listed as the write-route probe's IP. No collision exists today; narrowing the
+documented range to what is actually used would remove the contradiction F5 was meant to prevent.
 
-Fixing the defect (M9: drop the route-level `apiLimiter` from `POST /api/products`) fails two tests.
-That is correct and intended — the behaviour must not change silently — and the test *is* discoverable:
-the `describe` reads `investigation finding: apiLimiter mounted globally AND again on several write
-routes double-counts`, its comment spells out "a contributor's real budget on these routes is ~50
-requests, not the 100 apiLimiter is configured for", and the table comment says
-"`apiLimiter: 2` marks the known double-mount".
+**R4 — Sub-cap requests succeed only in the limiter sense.** Because `db.js` is `{}`, requests below the
+cap return `500` (`GET /api/users/me/ratings`) or `422` (`POST /api/products`), so
+`expect(...).not.toBe(429)` is satisfied by a non-429 *error*. That is the correct assertion for a
+limiter test — the limiter demonstrably passed the request through — but these tests say nothing about
+the endpoints working.
 
-What is missing is an explicit instruction for the person who fixes it: nowhere does the file say
-"this documents a **known defect**; when it is fixed, change these expectations to `apiLimiter: 1`
-and delete this test", and there is no follow-up ticket reference. Someone fixing the double mount
-sees two red tests and could reasonably read them as "the fix broke something". Recommend a one-line
-`// KNOWN DEFECT (see docs/P9-012-findings.md Follow-up 1) — update to 1 when fixed` above both the
-`describe` and the `apiLimiter: 2` entries. Not blocking: nothing in the diff *asserts* the defect is
-desirable, and `backend.md` describes it in full.
-
-### F3 — Low — The table is order-blind, so `userLimiter` mounted before `requireAuth` passes on 11 of 12 routes
-
-`walkRouterRoutes` counts limiter occurrences per route but ignores their position in the route's
-middleware stack. Moving `userLimiter` ahead of `requireAuth` makes its `skip: (req) => !req.user`
-return `true` for every request — a total, silent loss of the per-user limit on that route. M10 caught
-this only because `GET /api/users/me/ratings` happens to be the behavioural probe route; the identical
-mutation on `GET /api/products/search` (M11) passes 8/8. Cheap fix: compare the *index* of the limiter
-layer against the index of `requireAuth` in `route.stack`, or extend the table to carry an order.
-All 12 real routes currently have the correct order.
-
-### F4 — Informational — `afterEach` deletes `NODE_ENV` instead of restoring it
-
-The `syncLimiter` block's `afterEach` does `delete process.env.NODE_ENV`, so from its second test
-onward the file runs with `NODE_ENV` **undefined**, not `'test'`. Proved with a probe copy of the file:
-`PROBE_A NODE_ENV=undefined`, `PROBE_B NODE_ENV=undefined`. Consequences are nil today (vitest isolates
-per file; `app`/`config`/`logger` all read `NODE_ENV` at import time, before the deletion), but the
-second test's own comment — "under whatever `NODE_ENV` the vitest process actually has … vitest sets
-`NODE_ENV=test`" — describes something that is no longer true when that test runs. A
-`const prev = process.env.NODE_ENV` / restore would be more honest.
-
-### F5 — Informational — Fake-client-IP ranges are an implicit, undocumented allocation
-
-Isolation relies on four hand-picked IP ranges that must not collide (`203.0.113.1`,
-`203.0.113.11–71`, `203.0.113.77`, `198.51.100.5/11–71/250`, `192.0.2.1`, `192.0.2.50`). They don't
-today, and all are TEST-NET documentation ranges, but a future test added to this file that reuses one
-would fail confusingly. A short comment listing the allocation would prevent that.
-
-### F6 — Informational — The "must still be let through" assertions pass on an error status
-
-Because `db.js` is `{}`, requests below the cap return `500` on `GET /api/users/me/ratings` and `422`
-on `POST /api/products` (measured: `STATUSPROBE apiLimiter req#100 -> 500`,
-`STATUSPROBE POST /api/products req#1 -> 422`). `expect(...).not.toBe(429)` is therefore satisfied by
-a non-429 error rather than a success. That is the right assertion for a *limiter* test — the limiter
-demonstrably passed the request through to the handler — but it is worth knowing that these tests say
-nothing about the endpoints working.
+**R5 — Three stale rows remain in the same `backend.md` table** (pre-existing, outside this ticket):
+rows 9–11 document `requireSelf(param)`, `requireGroupMember` and `requireGroupAdmin`;
+`ls server/src/middlewares/` lists only `authMiddleware`, `errorHandler`, `rateLimit`,
+`requestDeadline`, `requestLogger`, `requireOriginSecret`. The fix cycle also dropped the explicit
+sentence "there is no `authLimiter` anywhere in `server/src`"; the table no longer claims one exists, but
+`CLAUDE.md` still does (Follow-up 2).
 
 ---
 
@@ -241,78 +229,56 @@ nothing about the endpoints working.
 
 | AC | Verdict | Evidence |
 |----|---------|----------|
-| Each limiter is driven to `429` in a test | **met (executed)** | `apiLimiter` → 429 at #101 with `RateLimit-Limit: 100`; `userLimiter` → 429 at #61 with `RateLimit-Limit: 60`, plus per-user isolation and window reset; `syncLimiter` → 429 at #21 with `X-RateLimit-Limit: 20` under its real production branch. All three assert the exact response body, and the 429→user copy chain was additionally executed against the real frontend modules (verified claim 3). Independently re-confirmed by reviewer mutations M3/M4/M12 (changing a cap or removing a mount fails these tests). |
-| Every route that should be rate-limited is listed, and removing a limiter from one fails the suite | **met (executed), with F1 noted** | The 23-row table matches the live router tree; an independent generic walk found the same 23 routes and the same 11 double-mounts. Removing or swapping a limiter fails the suite: M1, M4, M8, M9, M13. A new route on an existing router fails it too (M7). **Gap:** a new route on a *new* sub-router (M5) or mounted directly on `app` (M6) does not — see F1. |
+| Each limiter is driven to `429` in a test | **met (executed)** | `apiLimiter` → 429 at #101 (`RateLimit-Limit: 100`); `userLimiter` → 429 at #61 (`RateLimit-Limit: 60`) plus per-user isolation and window reset; `syncLimiter` → 429 at #21 (`X-RateLimit-Limit: 20`) under its real production branch. All assert the exact response body, and the 429→user copy chain was executed against the real frontend modules. Re-confirmed by reviewer mutations: raising any cap or removing the global mount fails these tests. |
+| Every route that should be rate-limited is listed, and removing a limiter from one fails the suite | **met (executed)** | The 23-row table matches a *generic* walk of the live router tree; an independent probe drove all 23 routes to a 429 at #101 and confirmed the two non-`/api` routes stay unlimited. Removing, swapping, doubling or misordering a limiter fails the suite, and so does adding an unlisted route — on an existing router, a brand-new router, a router nested two deep, via `app.route()`/`router.route()`, or directly on `app` (N1–N7). The walker fails loudly rather than silently if `layer.rawPath` disappears (N8). |
 
-Both boxes ticked in `FEATURES.md`.
+Both boxes remain ticked in `FEATURES.md`.
 
 ---
 
 ## Follow-ups (not implemented here — reviewer is read-only on application code)
 
-1. **Close the F1 gap**: derive the route table by walking the whole app router stack instead of four
-   hard-coded sub-router imports, so a new router (the way `customProductRoutes` arrived in P6-007) or
-   a route mounted directly on `app` cannot slip in unlimited. Consider also F3 (order-awareness) in
-   the same change.
-2. **Decide what to do about the `apiLimiter` double mount.** It is now proven, not suspected: the 11
-   write routes in `productRoutes.ts`/`customProductRoutes.ts` increment the same 100-per-15-min
-   bucket twice, so an authenticated contributor's real budget there is ~50 requests. Two coherent
-   outcomes: (a) delete the route-level mounts (the global mount already covers `/api/*`, so nothing
-   is lost) and update the table to `apiLimiter: 1`; or (b) keep a *separate*, deliberately stricter
-   `writeLimiter` instance with its own store, which is presumably what the route-level mounts were
-   reaching for. Silently keeping a 50 that reads as 100 in every doc is the one option to avoid.
-   Whichever is chosen, F2's labelling should be added first so the fixer knows the two red tests are
-   expected.
-3. **`syncLimiter` hygiene**, two items, both visible in `rateLimit.ts:28–32`:
-   - The inline `process.env.NODE_ENV === 'production' ? 20 : 500` read contradicts `CLAUDE.md`'s
-     "Environment Variables — Fail Fast, No Inline Defaults" convention: it is a runtime-behaviour
-     switch with a silent default, read outside `configs/config.ts`, and a misspelled or missing
-     `NODE_ENV` quietly yields a 25× looser cap with no log. Move it into `config.ts` as an explicit,
-     validated value (and note that a 25× range between stages is itself worth questioning).
-   - It is the only limiter that sets neither `standardHeaders` nor `legacyHeaders`, so it emits
-     `X-RateLimit-*` while the other two emit `RateLimit-*`. A client parsing limiter headers has to
-     know which endpoint it called. Align it with the other two.
-4. **`CLAUDE.md` is still wrong about this** (out of a backend implementer's lane, hence left alone):
-   line 122 reads "Rate limiting: `apiLimiter` (100 req/15min) on `/api/*`, `authLimiter` (10 req/hr)
-   on auth endpoints". `authLimiter` does not exist in `server/src` and no backend auth endpoint exists
-   to limit — sign-in goes from the Expo client straight to Supabase. `userLimiter` and `syncLimiter`,
-   which do exist, are unmentioned. `backend.md` is now correct; `CLAUDE.md` should be brought in line
-   (and the FEATURES.md Context paragraph for this ticket inherits the same error).
-5. **Three more stale rows in the same `backend.md` table** (pre-existing, outside this ticket's
-   scope): rows 8–10 document `requireSelf(param)`, `requireGroupMember` and `requireGroupAdmin`.
-   `ls server/src/middlewares/` lists only `authMiddleware`, `errorHandler`, `rateLimit`,
-   `requestDeadline`, `requestLogger`, `requireOriginSecret` — none of those three exists. Also
-   restore the Order column's missing `5`.
-6. **Is 100 req / 15 min per IP realistic for a household?** Worth deciding deliberately, because the
-   limiter is the only thing standing between a shared NAT and a visible outage, and it is *not*
-   obviously sized for one. Arithmetic, taking the ticket's ~10 requests per browse-and-rate session:
-   - 100 / 10 ≈ **10 sessions per 15 minutes per public IP**. A family of four each scanning two or
-     three things after shopping is roughly 8–12 sessions — i.e. right at the cap, not comfortably
-     under it. The first person to hit it sees "You are doing that too often" with no explanation
-     that someone else on the same Wi-Fi caused it.
-   - On the 11 write routes the effective budget is **50**, so ~5 contributor sessions (Follow-up 2).
-   - Worse on mobile: CGNAT means many unrelated customers share one egress IP, and ADR 0005 Phase 2's
-     CloudFront + `trust proxy = 2` chain resolves `req.ip` to that shared address, not to a device.
-     The geo-restriction ADR already notes German carriers egress centrally.
-   - Mitigating: `userLimiter` (60/user) is the limiter that most read paths actually hit first for a
-     single heavy user, and a pull-to-refresh or outbox flush is a handful of requests, not dozens.
-   Options if this is judged too tight: raise `apiLimiter` to ~300/15 min and lean on the per-user
-   limiter for abuse (the per-IP one exists for *unauthenticated* floods, which the CloudFront WAF
-   per-IP rule in ADR 0005 Phase 2 now also covers), or key it on `req.user.id ?? req.ip` so
-   authenticated households stop sharing a bucket. Needs a product/ops decision and a number someone
-   owns — not a test change.
+1. **Fix `src/logger.test.ts`'s order dependence** (R1). Small, self-contained, and it currently makes
+   any shuffled or parallel-reordered run a coin flip.
+2. **`CLAUDE.md` is still wrong about rate limiting.** Line 122 reads "`apiLimiter` (100 req/15min) on
+   `/api/*`, `authLimiter` (10 req/hr) on auth endpoints". `authLimiter` does not exist and no backend
+   auth endpoint exists to limit (sign-in goes from the Expo client straight to Supabase);
+   `userLimiter` and `syncLimiter`, which do exist, are unmentioned. `backend.md` is now correct.
+   This ticket's own Context paragraph in `FEATURES.md` inherits the same error.
+3. **`syncLimiter` hygiene** (`rateLimit.ts:28–32`, untouched by this ticket):
+   - the inline `process.env.NODE_ENV === 'production' ? 20 : 500` is a runtime-behaviour switch with a
+     silent default, read outside `configs/config.ts`, against this repo's "Fail Fast, No Inline
+     Defaults" convention — a missing or misspelled `NODE_ENV` quietly yields a 25× looser cap with no
+     log. Move it into `config.ts` as an explicit validated value (and question the 25× gap itself).
+   - it is the only limiter setting neither `standardHeaders` nor `legacyHeaders`, so it emits
+     `X-RateLimit-*` while the other two emit `RateLimit-*`; a client parsing limiter headers has to
+     know which endpoint it called.
+4. **Tidy `backend.md`'s three non-existent middleware rows** (R5).
+5. **Decide whether 100 req / 15 min per IP is right for a household.** The double-count fix doubled the
+   real budget on write routes (50 → 100), which makes this less urgent but not settled. Arithmetic,
+   taking the ticket's ~10 requests per guest browse-and-rate session: 100 / 10 ≈ **10 sessions per
+   15 minutes per public IP**. A family of four each scanning two or three things after shopping is
+   roughly 8–12 sessions — at the cap, not comfortably under it, and the person who hits it sees "You
+   are doing that too often" with no hint that someone else on the same Wi-Fi caused it. It is worse on
+   mobile: CGNAT shares one egress IP across unrelated customers, and the ADR 0005 Phase 2 CloudFront
+   chain plus `trust proxy = 2` resolves `req.ip` to that shared address, not to a device. Mitigating:
+   `userLimiter` (60 per user) is what a single heavy user hits first on most read paths, and a
+   pull-to-refresh or outbox flush is a handful of requests, not dozens. Options if it is judged too
+   tight: raise `apiLimiter` to ~300/15 min and lean on the per-user limiter plus the WAF's per-IP rule
+   for abuse, or key it on `req.user.id ?? req.ip` so authenticated households stop sharing a bucket.
+   Needs a product/ops decision and a number someone owns — not a test change.
 
 ## Open Questions
 
-- None blocking. F1 is the one item a human may reasonably want closed before merge rather than after;
-  it is a self-contained change to the new test file and does not touch production code.
+None blocking.
 
 ## Reviewer Notes
 
-- The mutation testing above required temporarily editing `server/src`, which the reviewer role
-  otherwise forbids. Each mutation was reverted immediately with `git checkout -- server/src` (plus
-  `rm` for the two untracked probe files), and the final state was verified: `git status --short` and
-  `git diff HEAD` are both empty, and `git diff origin/main...HEAD --stat` is unchanged from the
-  implementer's commit — `docs/architecture/backend.md` (+5/−4) and
-  `server/src/__tests__/rateLimiters.test.ts` (+404). No production code was modified by this review.
-</content>
+Mutation testing required temporarily editing `server/src` (and, for N8, one file in
+`node_modules/router`), which the reviewer role otherwise forbids. Every mutation was reverted
+immediately — `git checkout -- server/src` plus `rm` for untracked probe files, and a byte restore from
+backup for `node_modules/router/lib/layer.js` (verified: `grep -c MUTATION … → 0`). Final state checked:
+`git status --short` and `git diff HEAD` are both empty, and the cumulative diff against `origin/main`
+is exactly `FEATURES.md`, `docs/P9-012-findings.md`, `docs/architecture/backend.md`,
+`server/src/__tests__/rateLimiters.test.ts`, `server/src/routes/productRoutes.ts` and
+`server/src/routes/customProductRoutes.ts`. No production code was modified by this review.
