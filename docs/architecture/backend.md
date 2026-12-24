@@ -550,59 +550,58 @@ are behaviour that only exists in a real Postgres, previously proved only once b
 uncommitted harness (`docs/P6-008-findings.md`). `server/src/__tests__/integration/` promotes that
 harness into the repo and adds the partial-index invariants, so this now runs on every PR.
 
-**Running locally.** Point `TEST_DATABASE_URL` at a disposable Postgres 18 instance (its database
-name must contain `ci`, `test`, `disposable`, `throwaway`, `ephemeral` or `scratch` as a whole word —
-see "Safety" below) and run:
+**Running locally.** Point `TEST_DATABASE_URL` at a disposable Postgres 18 instance — loopback host
+only, database name ending in a disposable-looking word, no query parameters (see "Safety" below) —
+and run:
 
 ```sh
 TEST_DATABASE_URL="postgresql://ci:ci@localhost:5433/ci" npm run test:db
 ```
 
-`npm run test:db` first asserts `TEST_DATABASE_URL` is set (`scripts/require-test-db-env.mjs`) —
-**it fails, loudly, rather than reporting a hollow "0 tests" pass** — then runs only
-`src/__tests__/integration/`. Plain `npm test` needs no database at all: every suite in that folder
-is wrapped in `describe.skipIf(!hasIntegrationDbEnv())`, so without the var it still runs (and is
-visible in the report as **skipped**, not silently excluded from the glob) and the rest of the suite
-is unaffected.
+`npm run test:db` (`scripts/run-db-tests.mjs`) asserts `TEST_DATABASE_URL` is set — **it fails,
+loudly, rather than reporting a hollow "0 tests" pass** — then runs
+`src/__tests__/integration/` with `INTEGRATION_DB_ACTIVE=1` injected into that child process only.
+Plain `npm test` needs no database at all and never sets that var: every suite in the folder is
+wrapped in `describe.skipIf(!hasIntegrationDbEnv())`, which requires **both**
+`TEST_DATABASE_URL` and `INTEGRATION_DB_ACTIVE` — so a developer who merely has
+`TEST_DATABASE_URL` exported in their shell and runs plain `npm test` never triggers the suite (it
+still shows as **skipped**, not silently excluded from the glob), and only `npm run test:db` can
+set `INTEGRATION_DB_ACTIVE`.
 
-**Safety — why the `public` schema is wiped, not a separate database created per run.** The
-textbook-safest design (a brand-new, randomly-named schema per run, dropped afterward) was tried
-first and doesn't survive contact with this repo's actual driver stack:
+**Safety.** The suite runs `DROP SCHEMA public CASCADE` against whatever `TEST_DATABASE_URL`
+names, so `dbTestEnv.ts#assertLooksDisposable` gates every run with three checks (all must pass,
+none of its error messages ever include the raw URL or password):
 
-1. `pg_trgm`'s `gin_trgm_ops` operator class is only visible to connections whose `search_path`
-   includes the schema it was installed into. A `?schema=` connection-string parameter scopes
-   `search_path` to exactly that one schema for Prisma's *migration engine* — so a second,
-   differently-schemad run in the same database fails migrating with
-   `operator class "gin_trgm_ops" does not exist`.
-2. More fundamentally, `src/db.ts` (production code, deliberately never modified by this suite)
-   builds its Prisma Client via `@prisma/adapter-pg`'s `PrismaPg`, which schema-qualifies every
-   generated query using an explicit `schema` **constructor option** — not from the connection
-   string at all, and **defaulting to `public` regardless of the underlying `pg.Pool`'s
-   `search_path`**. Teaching it another schema would mean changing `db.ts` for a test-only
-   concern, which is out of scope for this ticket.
+1. **No query parameters at all.** `pg`/`pg-connection-string` honour several (`host`, `options`,
+   …) that can silently point the real connection somewhere other than what the URL appears to
+   name — simplest robust rule is to refuse all of them.
+2. **Host must be exactly `localhost`, `127.0.0.1`, or `::1`** (case-insensitive), checked against
+   `URL`'s own parsed `hostname` — which already collapses percent-encoding and multi-host
+   `host1,host2` syntax into a string that can't equal a bare loopback literal — so
+   `localhost.evil.com` and a comma-joined host list are both refused.
+3. **The database name's last `_`/`-`-separated word** must be one of `ci`, `test`, `disposable`,
+   `throwaway`, `ephemeral`, `scratch` — `breadsheet_test` passes, `breadsheet_ci_prod` does not
+   (the word isn't last).
 
-So instead, `globalSetup.ts` runs `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` against
-whatever `TEST_DATABASE_URL` names, then `prisma migrate deploy` with that URL **completely
-unmodified** — the same code path, same schema, as every other environment `db.ts` ever runs
-against. This is still "a database created per run and dropped afterward" in substance (a schema
-recreated from nothing is exactly as disposable as a fresh one), it just reuses the existing
-default schema instead of minting a new name. Because this runs a destructive statement directly
-against whatever the env var names, `dbTestEnv.ts#assertLooksDisposable` is an **allowlist**, not a
-denylist — the database name must contain one of a short list of throwaway-sounding words as a
-whole word (`ci`, `test`, `disposable`, `throwaway`, `ephemeral`, `scratch`); anything else is
-refused before any connection is made. The suite also never reads the app's own `DATABASE_URL` —
-only `TEST_DATABASE_URL` — so a developer's real local database can't become the target by
-accident. `teardown()` wipes `public` again once every test file finishes, so a long-lived local
-disposable container (not just a fresh CI service container) is left clean for the next run too.
+Why the `public` schema is wiped rather than a fresh schema/database minted per run: a per-run
+random schema was tried first and doesn't survive contact with this repo's driver stack —
+`pg_trgm`'s operator class is only visible within the schema it was installed into, and (more
+fundamentally) `src/db.ts`'s `@prisma/adapter-pg` client schema-qualifies every generated query
+using a constructor option that **defaults to `public` regardless of the pool's `search_path`**,
+so teaching it another schema would mean changing production code for a test-only concern.
+`globalSetup.ts` instead runs `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` then
+`prisma migrate deploy`, against the URL completely unmodified — same code path as every other
+environment. The suite also never reads the app's own `DATABASE_URL`, only `TEST_DATABASE_URL`.
+`teardown()` wipes `public` again once every test file finishes, so a long-lived local container is
+left clean for the next run too.
 
 **What CI needs** (`.github/workflows/test.yml`, maintained by the coordinator — out of scope for
 this ticket's backend role): a `services: postgres:18-alpine` block on the `server` job with a
-database name that passes the allowlist above (e.g. `POSTGRES_DB: ci`), and
-`TEST_DATABASE_URL=postgresql://<user>:<password>@localhost:<port>/<db>` set for the step that runs
-`npm run test:db` (in addition to the existing `npm test`/`npm run typecheck`/`npm run lint`
-steps, which need no database and are unaffected). No other env var is required — `globalSetup.ts`
-handles migrating and resetting the schema itself; nothing needs to run `prisma migrate deploy`
-as a separate CI step.
+loopback-reachable, disposable-named database (e.g. `POSTGRES_DB: ci`), and
+`TEST_DATABASE_URL=postgresql://<user>:<password>@localhost:<port>/<db>` (no query string) set for
+the step that runs `npm run test:db` only — the existing `npm test`/`npm run typecheck`/
+`npm run lint` steps need no database and must not carry that var. No other env var or separate
+migration step is required; `globalSetup.ts` handles both.
 
 **Coverage.** `src/__tests__/integration/`:
 
@@ -630,6 +629,9 @@ as a separate CI step.
   invisible to it, confirmed empirically while building this suite.) So this file also queries
   `pg_indexes` directly for both hand-written indexes' exact definitions — that assertion, not
   `migrate diff`, is what actually proves they exist.
+- `dbTestEnv.test.ts` — DB-free unit tests for `assertLooksDisposable`/`hasIntegrationDbEnv` (runs
+  under plain `npm test`, not gated by `hasIntegrationDbEnv()`): every case in "Safety" above, plus
+  an assertion that none of the guard's thrown messages ever contain the raw URL or password.
 
 ---
 

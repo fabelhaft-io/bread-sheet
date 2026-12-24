@@ -15,7 +15,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "test:db": "node scripts/require-test-db-env.mjs && vitest run src/__tests__/integration",
+    "test:db": "node scripts/run-db-tests.mjs",
     "measure:gemini": "node --env-file-if-exists=.env scripts/measure-gemini-latency.mjs"
   },
   "keywords": [],

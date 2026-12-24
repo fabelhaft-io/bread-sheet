@@ -2,8 +2,8 @@ import { getScopedDatabaseUrl } from './dbTestEnv.js';
 
 /**
  * TICKET-P9-011 — one place every integration test file goes through to get
- * at the real `src/db.ts` Prisma client, pointed at this run's schema-scoped
- * database URL (never the app's own `DATABASE_URL`).
+ * at the real `src/db.ts` Prisma client, pointed at this run's migrated
+ * database (never the app's own `DATABASE_URL`).
  *
  * `db.ts` builds its connection pool from `process.env` at *import* time
  * (`buildDatabaseConfig()` runs at module top level), so the env vars below

@@ -4,59 +4,27 @@ import path from 'node:path';
 /**
  * TICKET-P9-011 — shared guard/helpers for the real-Postgres integration suite.
  *
- * Exactly one env var gates this whole suite: `TEST_DATABASE_URL`. It is
- * read here and ONLY here as the source of the connection string — nothing
- * in this folder ever falls back to the app's own `DATABASE_URL`, so a
- * developer's local `server/.env` (pointed at their real dev database) can
- * never accidentally become the target of a suite that writes and deletes
- * rows. Every other module in this folder goes through `getScopedDatabaseUrl`
- * rather than reading `process.env` directly.
+ * Two env vars gate this whole suite, both required:
  *
- * **Why the default `public` schema, not a per-run random schema:** an
- * earlier version of this file gave every run its own randomly-named
- * Postgres schema, migrated and dropped per run — in principle stronger
- * isolation. Two real problems with the real `@prisma/adapter-pg` driver
- * made that not worth it:
- *
- *   1. `pg_trgm`'s `gin_trgm_ops` operator class is only visible on the one
- *      schema it was installed into — a second, differently-schemad run
- *      against the same database breaks with "operator class … does not
- *      exist" (reproduced while building this suite).
- *   2. More fundamentally: `PrismaPg` (the driver adapter `src/db.ts`
- *      uses — production code, never modified by this suite) schema-
- *      qualifies its generated SQL using an explicit `schema` constructor
- *      option, which **defaults to `public` regardless of the underlying
- *      `pg.Pool`'s `search_path`**. A connection string's `?schema=`
- *      parameter is read by Prisma's *migration engine* (`migrate deploy`)
- *      but not by the adapter, so `db.ts` — imported completely
- *      unmodified, as the ticket requires — can only ever talk to `public`.
- *      Teaching it another schema would mean changing production code
- *      (`new PrismaPg(pool, { schema })`) for a test-only concern.
- *
- * So instead: `globalSetup.ts` wipes the **default `public` schema**
- * (`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`) at the start of
- * every run, migrates fresh into it, and wipes it again at the end — a
- * schema recreated from nothing is exactly as disposable as a randomly
- * named one, and needs no change to how `db.ts` connects. This is why
- * `assertLooksDisposable` below is a hard **allowlist**, not a denylist:
- * since this now runs destructive `DROP SCHEMA public CASCADE` directly
- * against whatever `TEST_DATABASE_URL` names, that variable must look
- * unmistakably disposable, not merely "not a name we recognise as real".
+ *   - `TEST_DATABASE_URL` — the only source of the connection string. Never
+ *     falls back to the app's own `DATABASE_URL`, so a developer's real
+ *     local database can't become this suite's target by accident.
+ *   - `INTEGRATION_DB_ACTIVE` — set only by `scripts/run-db-tests.mjs` (what
+ *     `npm run test:db` runs), never by a developer's shell. This suite
+ *     runs `DROP SCHEMA public CASCADE` against whatever `TEST_DATABASE_URL`
+ *     names, so merely having that var exported in your environment must
+ *     not be enough to trigger it under a plain `npm test`.
  */
 
 export const DB_TEST_ENV_VAR = 'TEST_DATABASE_URL';
+export const DB_ACTIVE_ENV_VAR = 'INTEGRATION_DB_ACTIVE';
 
 /**
- * The connection URL `globalSetup.ts` confirmed migrated for this run is
- * handed to every integration test file through this small file on disk
- * (not `process.env`) — simple and robust regardless of whatever
- * process/pool model Vitest's `globalSetup` and its workers end up using.
- * `globalSetup` (always a distinct process from the workers) writes it
- * once per run after `migrate deploy` succeeds; every integration test
- * file reads it synchronously in its own `beforeAll`; `teardown()` deletes
- * it. Its presence is also what lets a test file fail loudly rather than
- * silently connect to an unmigrated database if it is somehow exercised
- * outside a `globalSetup`-driven run.
+ * The connection URL `globalSetup.ts` confirmed migrated for this run,
+ * handed to every integration test file through a small file on disk
+ * (not `process.env`, which a `globalSetup` mutation isn't guaranteed to
+ * reach test workers through). Written once `migrate deploy` succeeds; read
+ * by each test file's `beforeAll`; deleted by `teardown()`.
  */
 const HANDOFF_FILE_PATH = path.join(process.cwd(), '.integration-db-handoff.json');
 
@@ -81,39 +49,69 @@ export function clearHandoff(): void {
 }
 
 export function hasIntegrationDbEnv(): boolean {
-  return Boolean(process.env[DB_TEST_ENV_VAR]);
+  return Boolean(process.env[DB_TEST_ENV_VAR]) && Boolean(process.env[DB_ACTIVE_ENV_VAR]);
 }
 
-/**
- * An explicit ALLOWLIST, not a denylist: `globalSetup.ts` runs
- * `DROP SCHEMA public CASCADE` directly against whatever database
- * `TEST_DATABASE_URL` names, so the bar is "this unmistakably looks
- * disposable", not "this isn't a name we happen to recognise as real".
- * The database name must contain one of a short list of throwaway-sounding
- * words — `ci`, `test`, `disposable`, `throwaway`, `ephemeral`, `scratch` —
- * as a whole word (so `breadsheet_ci_prod` still fails, but `ci`,
- * `test_db`, `breadsheet_test` all pass). Anything else is refused before
- * any connection is made.
- */
-const DISPOSABLE_NAME_RE = /(^|[_-])(ci|test|disposable|throwaway|ephemeral|scratch)([_-]|$)/i;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
+/** Database name must END in one of these words (split on `_`/`-`), case-insensitively. */
+const DISPOSABLE_LAST_WORDS = new Set([
+  'ci',
+  'test',
+  'disposable',
+  'throwaway',
+  'ephemeral',
+  'scratch',
+]);
+
+/**
+ * Refuses to let `globalSetup.ts` run `DROP SCHEMA public CASCADE` against
+ * anything that isn't unmistakably a throwaway instance. Three checks, all
+ * must pass; none of this function's error messages ever include the raw
+ * URL or password.
+ *
+ *  1. No query parameters at all. `pg`/`pg-connection-string` honour a
+ *     handful (`host`, `hostaddr`, `options`, …) that can point the actual
+ *     connection somewhere other than what the URL appears to name — this
+ *     suite doesn't need any, so the simplest robust rule is to reject all.
+ *  2. The host must be exactly `localhost`, `127.0.0.1`, or `::1` — not a
+ *     prefix/suffix match, so `localhost.evil.com` fails. Checked against
+ *     `URL`'s own parsed `hostname` (which already collapses percent-
+ *     encoding tricks and multi-host `host1,host2` syntax into a string
+ *     that can't equal a bare loopback literal), lower-cased for
+ *     case-insensitive hostnames.
+ *  3. The database name's LAST `_`/`-`-separated word must be one of
+ *     `DISPOSABLE_LAST_WORDS` — `ci`, `breadsheet_test` pass;
+ *     `breadsheet_ci_prod`, `test_prod`, `contest`, `latest` do not.
+ */
 export function assertLooksDisposable(rawUrl: string): void {
-  let dbName: string;
+  let url: URL;
   try {
-    const url = new URL(rawUrl);
-    dbName = url.pathname.replace(/^\//, '');
+    url = new URL(rawUrl);
   } catch {
-    throw new Error(`${DB_TEST_ENV_VAR} is not a valid URL: "${rawUrl}"`);
+    throw new Error(`${DB_TEST_ENV_VAR} is not a valid URL`);
   }
-  if (!dbName) {
-    throw new Error(`${DB_TEST_ENV_VAR} must include a database name`);
-  }
-  if (!DISPOSABLE_NAME_RE.test(dbName)) {
+
+  if (url.search !== '') {
     throw new Error(
-      `Refusing to run the integration suite against database "${dbName}" — its name doesn't ` +
-        'look disposable (expected one of "ci"/"test"/"disposable"/"throwaway"/"ephemeral"/' +
-        `"scratch" as a whole word). ${DB_TEST_ENV_VAR} must point at a throwaway Postgres ` +
-        'instance: this suite runs `DROP SCHEMA public CASCADE` against it.',
+      `${DB_TEST_ENV_VAR} must not include query parameters — none are needed, and some ` +
+        '(e.g. `host`) can redirect the actual connection elsewhere.',
+    );
+  }
+
+  const hostname = url.hostname.toLowerCase();
+  if (!LOOPBACK_HOSTS.has(hostname)) {
+    throw new Error(
+      `${DB_TEST_ENV_VAR} must point at a loopback host (localhost / 127.0.0.1 / ::1)`,
+    );
+  }
+
+  const dbName = url.pathname.replace(/^\//, '');
+  const lastWord = dbName.split(/[_-]+/).filter(Boolean).pop()?.toLowerCase();
+  if (!lastWord || !DISPOSABLE_LAST_WORDS.has(lastWord)) {
+    throw new Error(
+      `${DB_TEST_ENV_VAR}'s database name must end in a disposable-looking word: ` +
+        `${[...DISPOSABLE_LAST_WORDS].join('/')}`,
     );
   }
 }
