@@ -15,9 +15,8 @@ import {
 } from '../services/categoryService.js';
 import logger from '../logger.js';
 
-// `{ id, name } | null` — TICKET-P6-003. Deliberately not included on
-// `getRatingsForProduct`'s response: a category is private to the rating's
-// own author, and that endpoint lists ratings from potentially many users.
+// `{ id, name } | null` — TICKET-P6-003. A category is private to the rating's
+// own author, so only select it on responses that return the caller's own ratings.
 const RATING_CATEGORY_SELECT = { select: { id: true, name: true } } as const;
 
 // Minimal product shape embedded on a rating response (TICKET-P6-009 decision
@@ -150,34 +149,6 @@ export const createRating = async (req: AuthRequest, res: Response, next: NextFu
     const action = existing ? 'updated' : 'created';
     logger.info(`Rating ${action} by ${userId} for product ${productId}: taste=${tasteNum}`);
     res.status(existing ? 200 : 201).json(withResolvedProductImage(rating));
-  } catch (error) {
-    logger.error(error);
-    next(error);
-  }
-};
-
-// GET /api/ratings/product/:productId
-// Returns all ratings for a product, most recent first
-export const getRatingsForProduct = async (req: AuthRequest, res: Response, next: NextFunction) => {
-  try {
-    const productId = req.params.productId as string;
-
-    const product = await prisma.product.findFirst({
-      where: { id: productId, ...visibleProductWhere(req.user) },
-    });
-    if (!product) {
-      return res.status(404).json({ message: 'Product not found' });
-    }
-
-    const ratings = await prisma.rating.findMany({
-      where: { productId: product.id },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        user: { select: { id: true, username: true, avatar: true } },
-      },
-    });
-
-    res.json(ratings);
   } catch (error) {
     logger.error(error);
     next(error);
