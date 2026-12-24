@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import pg from 'pg';
 import { DB_TEST_ENV_VAR, hasIntegrationDbEnv } from './dbTestEnv.js';
-import { getIntegrationDbUrl } from './testHarness.js';
+import { fixtureToken, getIntegrationDbUrl } from './testHarness.js';
 import * as globalSetupModule from './globalSetup.js';
 
 const { Client } = pg;
@@ -22,19 +22,21 @@ const { Client } = pg;
 describe.skipIf(!hasIntegrationDbEnv())('globalSetup safety — real Postgres', () => {
   let admin: InstanceType<typeof Client>;
   let baseUrl: URL;
-  const canaryDbName = 'canary_prod'; // "prod" — the guard must refuse this name
+  // Ends in "prod", so the guard must refuse it. Unique per run, and only ever dropped once this
+  // file has created it: an existing database is never touched.
+  const canaryDbName = `canary_${fixtureToken()}_prod`;
+  let canaryCreated = false;
 
   beforeAll(async () => {
     // Confirms the real `npm run test:db` globalSetup actually ran before
     // this file opens any connection of its own — same structural guard as
     // every other integration test file (`loadIntegrationDb`), so this file
     // is just as inert as the rest under plain `npm test` (review finding F2).
-    getIntegrationDbUrl();
-    baseUrl = new URL(process.env[DB_TEST_ENV_VAR]!);
+    baseUrl = new URL(getIntegrationDbUrl());
     admin = new Client({ connectionString: baseUrl.toString() });
     await admin.connect();
-    await admin.query(`DROP DATABASE IF EXISTS "${canaryDbName}"`);
     await admin.query(`CREATE DATABASE "${canaryDbName}"`);
+    canaryCreated = true;
 
     const canaryUrl = new URL(baseUrl.toString());
     canaryUrl.pathname = `/${canaryDbName}`;
@@ -48,8 +50,8 @@ describe.skipIf(!hasIntegrationDbEnv())('globalSetup safety — real Postgres', 
   }, 30_000);
 
   afterAll(async () => {
-    await admin.query(`DROP DATABASE IF EXISTS "${canaryDbName}"`);
-    await admin.end();
+    if (canaryCreated) await admin.query(`DROP DATABASE "${canaryDbName}"`);
+    await admin?.end();
   });
 
   async function canaryTableSurvives(): Promise<boolean> {
