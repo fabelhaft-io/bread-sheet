@@ -165,6 +165,11 @@ export interface QueuedRatingIntent {
  * supplies the fields the queued item has no opinion on (product metadata,
  * and a category it never touched). Once nothing is queued for a product,
  * the server's entry passes through untouched.
+ *
+ * A queued product neither the server nor `previousCached` has anything for
+ * (a cold start, or a cache that was lost or overwritten) falls back to the
+ * `products` cache for enough to render — id, name, brand, image — and is
+ * only dropped if that device has never seen the product at all either.
  */
 export function reconcileRatingsWithOutbox(
   serverRatings: RatingEntry[],
@@ -186,12 +191,38 @@ export function reconcileRatingsWithOutbox(
   const newlyQueued = queuedItems
     .filter((item) => !serverIds.has(item.productId))
     .map((item) => {
-      const cached = previousByProduct.get(item.productId);
-      return cached ? overlayQueuedIntent(cached, item, cached.category) : null;
+      const base = previousByProduct.get(item.productId) ?? fallbackRatingBase(item.productId);
+      return base ? overlayQueuedIntent(base, item, base.category) : null;
     })
     .filter((entry): entry is RatingEntry => entry != null);
 
   return newlyQueued.length ? [...newlyQueued, ...merged] : merged;
+}
+
+/**
+ * A minimal, unsynced-looking rating entry built purely from the `products`
+ * cache — the last resort when a queued product has no entry anywhere else.
+ * `null` when this device has never cached the product either, at which
+ * point there is nothing left to render it with.
+ */
+function fallbackRatingBase(productId: string): RatingEntry | null {
+  const product = productCache(productId).peek();
+  if (!product) return null;
+  return {
+    id: `local:${productId}`,
+    score: 0,
+    taste: 0,
+    comment: null,
+    createdAt: new Date().toISOString(),
+    product: {
+      id: product.id,
+      kind: product.kind,
+      name: product.name,
+      brand: product.brand,
+      image: product.image,
+    },
+    category: null,
+  };
 }
 
 /** Applies a queued intent's taste/comment/category decision onto a base entry. */
@@ -215,7 +246,10 @@ function overlayQueuedIntent(
  * omitting both fields means the category was never touched this session,
  * so whatever the base entry already has stands. An existing-category id
  * has no name on the outbox item itself — the cached entry written
- * alongside the same enqueue usually already carries the matching name.
+ * alongside the same enqueue usually carries the matching name; if neither
+ * that nor the base entry can name it, showing the base's (different,
+ * possibly stale) category would misrepresent the queued choice, so this
+ * reads as uncategorised instead.
  */
 function resolveQueuedCategory(
   queued: QueuedRatingIntent,
@@ -227,7 +261,7 @@ function resolveQueuedCategory(
   if (queued.categoryId === null) return null;
   if (cachedCategory?.id === queued.categoryId) return cachedCategory;
   if (baseCategory?.id === queued.categoryId) return baseCategory;
-  return baseCategory;
+  return null;
 }
 
 // ─── Recently opened ──────────────────────────────────────────────────────────

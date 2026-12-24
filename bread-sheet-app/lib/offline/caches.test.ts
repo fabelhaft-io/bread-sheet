@@ -204,11 +204,6 @@ describe('offline caches', () => {
       expect(merged[0].taste).toBe(8);
     });
 
-    it('builds the overlay from the queued item itself, not the cache, when there is nothing cached', () => {
-      const merged = reconcileRatingsWithOutbox([rating('111', 5)], [queued('111', 8)], null);
-      expect(merged[0].taste).toBe(8);
-    });
-
     it('overlays a comment-only change and leaves the taste alone', () => {
       const merged = reconcileRatingsWithOutbox(
         [rating('111', 8)],
@@ -243,6 +238,43 @@ describe('offline caches', () => {
         null,
       );
       expect(merged[0].category).toBeNull();
+    });
+
+    // A queued categoryId with no name anywhere on this device (neither the
+    // cached entry nor the base) must not fall back to showing whatever
+    // category the base entry happens to have — that would misrepresent the
+    // queued choice as something the user never made.
+    it('shows a queued categoryId nobody can name as uncategorised, not the old category', () => {
+      const base = rating('111', 5, { id: 'old', name: 'Beer' });
+      const merged = reconcileRatingsWithOutbox(
+        [base],
+        [queued('111', 5, { categoryId: 'cat-wine' })],
+        [base],
+      );
+      expect(merged[0].category).toBeNull();
+    });
+
+    it('falls back to the products cache when a queued rating has no entry anywhere else', async () => {
+      await productCache('new').write({
+        id: 'new',
+        kind: 'PACKAGED',
+        name: 'Negroni',
+        brand: 'Artisan',
+        image: null,
+        description: null,
+        packaged: null,
+      });
+
+      const merged = reconcileRatingsWithOutbox([rating('other', 4)], [queued('new', 9)], null);
+
+      expect(merged.map((entry) => entry.product.id)).toEqual(['new', 'other']);
+      const recovered = merged.find((entry) => entry.product.id === 'new');
+      expect(recovered).toMatchObject({ taste: 9, product: { name: 'Negroni', brand: 'Artisan' } });
+    });
+
+    it('still drops a queued rating this device has never cached anywhere, including the products cache', () => {
+      const merged = reconcileRatingsWithOutbox([rating('other', 4)], [queued('new', 9)], null);
+      expect(merged.map((entry) => entry.product.id)).toEqual(['other']);
     });
 
     it('returns the server list unchanged when nothing is queued', () => {

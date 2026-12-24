@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
@@ -75,9 +76,20 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
   const [failures, setFailures] = useState<OutboxFailure[]>([]);
   const [ratingsVersion, setRatingsVersion] = useState(0);
 
+  // Always the latest `userId`, independent of which render's `flush`
+  // closure is still awaiting its own `flushOutbox()` call.
+  const userIdRef = useRef(userId);
+  useEffect(() => {
+    userIdRef.current = userId;
+  }, [userId]);
+
   const flush = useCallback(async () => {
     if (!userId) return;
+    const startedFor = userId;
     const result = await flushOutbox();
+    // The signed-in user changed while this flush was in flight — the result
+    // belongs to whoever it started for, not to whoever is signed in now.
+    if (userIdRef.current !== startedFor) return;
     setQueued(result.remaining);
     if (result.dropped.length) {
       setFailures((prev) => [...prev, ...result.dropped]);

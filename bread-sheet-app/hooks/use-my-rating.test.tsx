@@ -114,9 +114,14 @@ describe('useMyRating', () => {
     expect(mockApiGet).not.toHaveBeenCalled();
   });
 
-  it('ignores a ratingsVersion that was already nonzero at mount (no redundant resync)', async () => {
+  // The hook skips treating the version already current at mount as "a
+  // change" (it was already reflected by the mount-time fetch) — but a
+  // *later* bump, even starting from an already-nonzero baseline, must
+  // still resync. A guard that instead ignored every version once it had
+  // ever been nonzero would pass the naive "same version twice" check but
+  // fail this one.
+  it('still resyncs on a later ratingsVersion bump, even starting from an already-nonzero baseline', async () => {
     await ratingsCache.write([rating('111', 7)]);
-    mockUseOutbox.mockReturnValue({ ratingsVersion: 5 });
     const { result, rerender } = await renderHook(
       ({ version }: { version: number }) => {
         mockUseOutbox.mockReturnValue({ ratingsVersion: version });
@@ -124,12 +129,14 @@ describe('useMyRating', () => {
       },
       { initialProps: { version: 5 } },
     );
-
     await waitFor(() => expect(result.current.rating?.taste).toBe(7));
 
-    // Rerendering with the *same* version must not re-trigger anything.
-    await rerender({ version: 5 });
-    expect(result.current.rating?.taste).toBe(7);
+    // Something else (the outbox's post-flush revalidation) rewrites the
+    // cache and bumps the version again.
+    await ratingsCache.write([rating('111', 42)]);
+    await rerender({ version: 6 });
+
+    await waitFor(() => expect(result.current.rating?.taste).toBe(42));
   });
 
   it('applies a locally-submitted rating immediately, without waiting on the cache', async () => {

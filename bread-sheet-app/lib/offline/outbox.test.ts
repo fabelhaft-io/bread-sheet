@@ -10,7 +10,7 @@ import {
   peekOutbox,
   readOutbox,
 } from './outbox';
-import { __resetOfflineStoreForTests, setActiveCacheUser } from './store';
+import { __resetOfflineStoreForTests, getActiveCacheUser, setActiveCacheUser } from './store';
 
 jest.mock('@/lib/api');
 
@@ -41,6 +41,12 @@ const files = (require('expo-file-system/legacy') as { __files: Map<string, stri
 
 const mockPost = api.post as jest.Mock;
 const mockGet = api.get as jest.Mock;
+
+/** Waits for a condition driven by a microtask queue outside this test's control. */
+async function until(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !condition(); i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  if (!condition()) throw new Error('condition never became true');
+}
 
 function savedRating(
   productId: string,
@@ -391,6 +397,92 @@ describe('rating outbox', () => {
       expect(result).toEqual({ synced: [], dropped: [], remaining: [] });
       expect(mockPost).not.toHaveBeenCalled();
       expect(mockGet).not.toHaveBeenCalled();
+    });
+
+    it('leaves the ratings cache alone when the revalidating GET itself fails', async () => {
+      mockPost.mockResolvedValue(savedRating('111', 8));
+      mockGet.mockRejectedValue(new NetworkError());
+      await enqueueRating({ productId: '111', taste: 8, comment: null });
+
+      await flushOutbox();
+
+      // The per-item write made during the loop itself already landed; a
+      // failed revalidation GET must not wipe or otherwise touch it.
+      expect((await ratingsCache.read())?.[0]).toMatchObject({ id: 'r-111', taste: 8 });
+    });
+
+    it('survives a cold memory mirror by reading the previous list from disk, not peek()', async () => {
+      await ratingsCache.write([savedRating('bad', 99), savedRating('good', 7)]);
+      await enqueueRating({ productId: 'bad', taste: 99, comment: null });
+      await enqueueRating({ productId: 'good', taste: 7, comment: null });
+
+      // A process restart: the queue and the ratings doc are still on disk,
+      // but nothing has read either into memory yet — the exact state a
+      // flush triggered on mount or app foreground can run in, ahead of any
+      // screen that would normally warm the memory mirror first.
+      __resetOfflineStoreForTests();
+      setActiveCacheUser('u1');
+      expect(ratingsCache.peek()).toBeNull();
+
+      mockPost.mockImplementation((_path: string, body: { productId: string }) =>
+        body.productId === 'bad'
+          ? Promise.reject(new ApiError(400, 'taste must be between 0 and 10', {}))
+          : Promise.reject(new ApiError(503, 'Service unavailable', {})),
+      );
+      mockGet.mockResolvedValue([]); // the server has neither yet
+
+      await flushOutbox();
+
+      // 'bad' was dropped, 'good' is still queued — and must still be
+      // listed, which only works if the previous cache was read from disk.
+      expect((await readOutbox()).map((item) => item.productId)).toEqual(['good']);
+      expect((await ratingsCache.read())?.map((entry) => entry.product.id)).toEqual(['good']);
+    });
+  });
+
+  describe('user switch mid-flush', () => {
+    it('does not write user A’s synced rating into user B’s ratings cache', async () => {
+      await enqueueRating({ productId: 'p', taste: 5, comment: null });
+      let release: (value: RatingEntry) => void = () => {};
+      mockPost.mockImplementation(() => new Promise<RatingEntry>((resolve) => { release = resolve; }));
+      mockGet.mockResolvedValue([savedRating('p', 5)]);
+
+      const flushing = flushOutbox();
+      await until(() => mockPost.mock.calls.length > 0);
+      // The session changes while A's POST is still in flight.
+      setActiveCacheUser('B');
+      release(savedRating('p', 5));
+      await flushing;
+
+      expect(getActiveCacheUser()).toBe('B');
+      expect(ratingsCache.peek()).toBeNull();
+      expect(await ratingsCache.read()).toBeNull();
+    });
+
+    it('does not write user A’s leftover queue into user B’s namespace on a network failure mid-flight', async () => {
+      await enqueueRating({ productId: 'p', taste: 5, comment: null });
+      await enqueueRating({ productId: 'q', taste: 6, comment: null });
+      let reject: (err: unknown) => void = () => {};
+      mockPost.mockImplementationOnce(() => new Promise((_resolve, rej) => { reject = rej; }));
+
+      const flushing = flushOutbox();
+      await until(() => mockPost.mock.calls.length > 0);
+      setActiveCacheUser('B');
+      reject(new NetworkError());
+      await flushing;
+
+      expect(getActiveCacheUser()).toBe('B');
+      expect(await readOutbox()).toEqual([]);
+    });
+
+    it('does not POST A’s queue once the session is gone before the flush starts', async () => {
+      await enqueueRating({ productId: 'p', taste: 5, comment: null });
+      setActiveCacheUser(null);
+
+      const result = await flushOutbox();
+
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(result.remaining).toEqual([]);
     });
   });
 });
