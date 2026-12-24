@@ -8,7 +8,7 @@ import globals from 'globals';
 export default tseslint.config(
   {
     // Generated Prisma client and build output are not ours to lint.
-    ignores: ['src/generated/**', 'dist/**'],
+    ignores: ['src/generated/**', '**/dist/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -28,6 +28,13 @@ export default tseslint.config(
           caughtErrorsIgnorePattern: '^_',
         },
       ],
+    },
+  },
+  {
+    // Node tooling outside src/: maintenance scripts and the Lambda's bundler.
+    files: ['scripts/**/*.{js,mjs}', 'lambda/**/*.{js,mjs}'],
+    languageOptions: {
+      globals: { ...globals.node },
     },
   },
   {

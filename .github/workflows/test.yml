@@ -17,7 +17,8 @@ concurrency:
 jobs:
   # Each job below runs only when its area changed. Gated per *job* (a skipped job reports as
   # passing), not with workflow-level `paths:` — a workflow that never starts leaves a required
-  # check pending forever, should main ever get one. Pushes to main always run everything, so
+  # check pending forever. The required check is `Merge gate`, the last job in this file; it
+  # looks up each job's output here by the job's own name, so the two must match. Pushes to main always run everything, so
   # main stays fully tested whatever a PR's filter decided. Every filter includes this file.
   changes:
     name: Detect changed areas
@@ -29,6 +30,9 @@ jobs:
       app: ${{ github.event_name != 'pull_request' || steps.filter.outputs.app == 'true' }}
       e2e: ${{ github.event_name != 'pull_request' || steps.filter.outputs.e2e == 'true' }}
       ops: ${{ github.event_name != 'pull_request' || steps.filter.outputs.ops == 'true' }}
+      image: ${{ github.event_name != 'pull_request' || steps.filter.outputs.image == 'true' }}
+      lambda: ${{ github.event_name != 'pull_request' || steps.filter.outputs.lambda == 'true' }}
+      agent-team: ${{ github.event_name != 'pull_request' || steps.filter.outputs.agent-team == 'true' }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: github.event_name == 'pull_request'
@@ -47,6 +51,16 @@ jobs:
               - '.github/workflows/test.yml'
             ops:
               - 'scripts/ops/**'
+              - 'scripts/ci/**'
+              - '.github/workflows/test.yml'
+            image:
+              - 'server/**'
+              - '.github/workflows/test.yml'
+            lambda:
+              - 'server/lambda/**'
+              - '.github/workflows/test.yml'
+            agent-team:
+              - 'agent-team/**'
               - '.github/workflows/test.yml'
 
   server:
@@ -75,6 +89,9 @@ jobs:
         env:
           DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
 
+      - name: Lint
+        run: npm run lint
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -102,6 +119,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Lint
+        run: npm run lint
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -109,7 +129,7 @@ jobs:
         run: npm test
 
   ops:
-    name: Ops script tests (dev auto-teardown)
+    name: Ops & CI script tests
     needs: changes
     if: needs.changes.outputs.ops == 'true'
     runs-on: ubuntu-latest
@@ -121,9 +141,10 @@ jobs:
           node-version: 24
 
       # Dependency-free (node:test), so no npm ci. Covers the gate, plan-assertion and
-      # snapshot-prune decisions behind .github/workflows/dev-auto-teardown.yml.
+      # snapshot-prune decisions behind .github/workflows/dev-auto-teardown.yml, and the merge
+      # gate's own verdict logic.
       - name: Run tests
-        run: node --test 'scripts/ops/*.test.mjs'
+        run: node --test 'scripts/ops/*.test.mjs' 'scripts/ci/*.test.mjs'
 
   e2e:
     name: App E2E tests (Playwright, Expo web)
@@ -243,3 +264,81 @@ jobs:
           path: bread-sheet-app/playwright-report/
           retention-days: 14
 
+  # build-image.yml builds this Dockerfile only after a merge, when a broken build is already on
+  # main. Build it here without pushing.
+  image:
+    name: Server image builds
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: docker build ./server
+
+  lambda:
+    name: Image-resizer Lambda typecheck & build
+    needs: changes
+    if: needs.changes.outputs.lambda == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server/lambda/imageResizer
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/lambda/imageResizer/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+  agent-team:
+    name: Agent-team typecheck
+    needs: changes
+    if: needs.changes.outputs.agent-team == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-team
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: agent-team/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+  # The single check the ruleset on main requires. `always()` is load-bearing: without it a
+  # failed job would skip this one, and a skipped required check counts as passing. The verdict
+  # rules and their reasons are in scripts/ci/merge-gate.mjs. Its test fails if a job is added
+  # to this file but not to `needs` here. Renaming this job means updating the ruleset.
+  merge-gate:
+    name: Merge gate
+    needs: [changes, server, app, ops, e2e, image, lambda, agent-team]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check every job's result
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci/merge-gate.mjs
