@@ -1184,9 +1184,14 @@ Keyless throughout: GitHub Actions assumes an AWS IAM **deployer role** via OIDC
 
 ### CI/CD (GitHub Actions)
 
-1. **Test** — `npm test` in `server/` and `bread-sheet-app/` (`.github/workflows/test.yml`). On a
-   PR each job runs only when its area changed (a `changes` job using `dorny/paths-filter`; a
-   skipped job counts as passing); a push to `main` runs every job.
+1. **Test** (`.github/workflows/test.yml`) — lint, typecheck and `npm test` in `server/` and
+   `bread-sheet-app/`, Playwright, the ops/CI script tests, a no-push build of `server/Dockerfile`,
+   and typechecks of the image-resizer Lambda and `agent-team/`. On a PR each job runs only when
+   its area changed (a `changes` job using `dorny/paths-filter`); a push to `main` runs every job.
+   The last job, **`Merge gate`**, is the one check a ruleset should require. It passes only if
+   every affected job succeeded and every skipped job was explicitly marked unaffected
+   (`scripts/ci/merge-gate.mjs`). Not covered: Terraform, the billing kill switch, and Maestro,
+   which is a separate workflow because it needs the dev stack running.
 2. **Build & push** — the `build` job in `build-image.yml` builds `server/Dockerfile` and pushes
    `ghcr.io/<owner>/bread-sheet-server` at `:<git-sha>` (immutable) + `:latest`, using the built-in
    `GITHUB_TOKEN`.

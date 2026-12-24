@@ -1681,10 +1681,10 @@ implement adr 0003, but make changes for dev - target is identical setup for dev
 - **No workflow runs lint at all** (`grep -rn "run lint\|eslint" .github/workflows/` is empty), which is
   how both packages went red unnoticed. Add a lint step to the `server` and `app` jobs in `test.yml`.
 **Acceptance Criteria:**
-- [ ] `npx eslint .` in `server/` exits 0.
-- [ ] `npm run lint` and `npx eslint .` report the same result.
-- [ ] `npm run lint` in `bread-sheet-app/` exits 0.
-- [ ] CI runs lint for both packages and fails the PR on an error.
+- [x] `npx eslint .` in `server/` exits 0.
+- [x] `npm run lint` and `npx eslint .` report the same result.
+- [x] `npm run lint` in `bread-sheet-app/` exits 0.
+- [x] CI runs lint for both packages and fails the PR on an error.
 
 ### [TICKET-P9-009] Scheduled Tier 3 Teardown of the Dev Stack
 **Goal:** A dev stack left running is torn down automatically after 3 days of uptime, so it can never quietly bill RDS + Fargate for weeks.

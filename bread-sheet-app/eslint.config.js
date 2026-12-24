@@ -3,6 +3,7 @@ const { defineConfig } = require('eslint/config');
 const expoConfig = require('eslint-config-expo/flat');
 
 const nodeGlobals = {
+  Buffer: 'readonly',
   __dirname: 'readonly',
   console: 'readonly',
   module: 'writable',

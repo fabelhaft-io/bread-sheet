@@ -152,6 +152,23 @@ message. After the reviewer, it commits `filterCommittableReviewerFiles`'s resul
 `FEATURES.md`). On `PASS` it pushes the branch and runs `gh pr create` itself using the
 reviewer's `prTitle`/`prBody`, returning the real URL `gh` prints — not a model-reported one.
 
+## Merging
+
+No implementer or reviewer agent merges, on either harness. A coordinator session may merge a
+ticket's PR when the repo owner has authorised that session to, and only when all of these hold:
+
+- `Merge gate` is green on the PR's current head, the branch is up to date with `main`, and no
+  other check that ran is red. Maestro is not part of the gate, so a red run blocks separately.
+- The reviewer passed the ticket and nothing was pushed after that review except its findings doc.
+- The PR touches none of the owner-merged paths: `terraform/`, `.github/`, `scripts/`, `.claude/`,
+  `agent-team/`, `CLAUDE.md`, `server/prisma/migrations/`, or auth code (`server/src/middlewares/`,
+  `bread-sheet-app/lib/supabase.ts`, `bread-sheet-app/features/auth/`).
+
+Never merge with an admin bypass (`gh pr merge --admin`). An agent session acts through the
+owner's GitHub account, so GitHub can't tell the two apart: the required check is enforced by the
+ruleset, while the path list and the reviewer condition are enforced by this instruction only.
+Merging a `server/` change also deploys it to dev and runs its migrations when dev is up.
+
 ## Harness A — Claude Code
 
 `.claude/agents/dev-frontend.md`, `dev-backend.md`, `dev-reviewer.md` implement the three roles
