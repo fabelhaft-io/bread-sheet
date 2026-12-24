@@ -1,0 +1,6 @@
+# TICKET-P9-011 — real-Postgres integration suite's globalSetup -> test-file
+# handoff (the migrated TEST_DATABASE_URL for one `npm run test:db` run).
+# Written by src/__tests__/integration/globalSetup.ts, deleted by its own
+# teardown() on every normal exit; this entry only guards against a crashed
+# run leaving it behind.
+.integration-db-handoff.json

@@ -541,6 +541,98 @@ A Postman collection covering every endpoint lives at `docs/postman/breadsheet.p
 
 ---
 
+## Real-database integration tests (TICKET-P9-011)
+
+Every other server test mocks `../db.js` — `pg_trgm` typo tolerance, the `REJECTED`/`PENDING_REVIEW`
+visibility rule enforced in raw SQL, the GIN trigram index actually being used, and the two
+hand-written partial unique indexes (`custom_product_name_unique`, `one_pending_edit_per_product`)
+are behaviour that only exists in a real Postgres, previously proved only once by a reviewer's
+uncommitted harness (`docs/P6-008-findings.md`). `server/src/__tests__/integration/` promotes that
+harness into the repo and adds the partial-index invariants, so this now runs on every PR.
+
+**Running locally.** Point `TEST_DATABASE_URL` at a disposable Postgres 18 instance (its database
+name must contain `ci`, `test`, `disposable`, `throwaway`, `ephemeral` or `scratch` as a whole word —
+see "Safety" below) and run:
+
+```sh
+TEST_DATABASE_URL="postgresql://ci:ci@localhost:5433/ci" npm run test:db
+```
+
+`npm run test:db` first asserts `TEST_DATABASE_URL` is set (`scripts/require-test-db-env.mjs`) —
+**it fails, loudly, rather than reporting a hollow "0 tests" pass** — then runs only
+`src/__tests__/integration/`. Plain `npm test` needs no database at all: every suite in that folder
+is wrapped in `describe.skipIf(!hasIntegrationDbEnv())`, so without the var it still runs (and is
+visible in the report as **skipped**, not silently excluded from the glob) and the rest of the suite
+is unaffected.
+
+**Safety — why the `public` schema is wiped, not a separate database created per run.** The
+textbook-safest design (a brand-new, randomly-named schema per run, dropped afterward) was tried
+first and doesn't survive contact with this repo's actual driver stack:
+
+1. `pg_trgm`'s `gin_trgm_ops` operator class is only visible to connections whose `search_path`
+   includes the schema it was installed into. A `?schema=` connection-string parameter scopes
+   `search_path` to exactly that one schema for Prisma's *migration engine* — so a second,
+   differently-schemad run in the same database fails migrating with
+   `operator class "gin_trgm_ops" does not exist`.
+2. More fundamentally, `src/db.ts` (production code, deliberately never modified by this suite)
+   builds its Prisma Client via `@prisma/adapter-pg`'s `PrismaPg`, which schema-qualifies every
+   generated query using an explicit `schema` **constructor option** — not from the connection
+   string at all, and **defaulting to `public` regardless of the underlying `pg.Pool`'s
+   `search_path`**. Teaching it another schema would mean changing `db.ts` for a test-only
+   concern, which is out of scope for this ticket.
+
+So instead, `globalSetup.ts` runs `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` against
+whatever `TEST_DATABASE_URL` names, then `prisma migrate deploy` with that URL **completely
+unmodified** — the same code path, same schema, as every other environment `db.ts` ever runs
+against. This is still "a database created per run and dropped afterward" in substance (a schema
+recreated from nothing is exactly as disposable as a fresh one), it just reuses the existing
+default schema instead of minting a new name. Because this runs a destructive statement directly
+against whatever the env var names, `dbTestEnv.ts#assertLooksDisposable` is an **allowlist**, not a
+denylist — the database name must contain one of a short list of throwaway-sounding words as a
+whole word (`ci`, `test`, `disposable`, `throwaway`, `ephemeral`, `scratch`); anything else is
+refused before any connection is made. The suite also never reads the app's own `DATABASE_URL` —
+only `TEST_DATABASE_URL` — so a developer's real local database can't become the target by
+accident. `teardown()` wipes `public` again once every test file finishes, so a long-lived local
+disposable container (not just a fresh CI service container) is left clean for the next run too.
+
+**What CI needs** (`.github/workflows/test.yml`, maintained by the coordinator — out of scope for
+this ticket's backend role): a `services: postgres:18-alpine` block on the `server` job with a
+database name that passes the allowlist above (e.g. `POSTGRES_DB: ci`), and
+`TEST_DATABASE_URL=postgresql://<user>:<password>@localhost:<port>/<db>` set for the step that runs
+`npm run test:db` (in addition to the existing `npm test`/`npm run typecheck`/`npm run lint`
+steps, which need no database and are unaffected). No other env var is required — `globalSetup.ts`
+handles migrating and resetting the schema itself; nothing needs to run `prisma migrate deploy`
+as a separate CI step.
+
+**Coverage.** `src/__tests__/integration/`:
+
+- `search.integration.test.ts` — "nutela" finds "Nutella" via `pg_trgm`, `REJECTED` excluded /
+  `PENDING_REVIEW` included (via the real `searchProductsHandler` controller, not just the
+  service), keyset paging over 25 matches with no gaps or duplicates, and the GIN trigram index
+  actually being used (`EXPLAIN` with `enable_seqscan = off`, asserting `Product_name_idx` appears
+  in the plan).
+- `productEdit.integration.test.ts` — two concurrent `createEdit()` calls for the same product:
+  exactly one succeeds, the other is turned into `PendingEditExistsError` by the database's own
+  `P2002` on `one_pending_edit_per_product`, not merely by `createEdit`'s app-level pre-check
+  (which has a race window on its own).
+- `customProduct.integration.test.ts` — three concurrent `createCustomProductHandler` calls for
+  "Negroni" / "negroni" / "Négroni " leave exactly one row and two `409 duplicate_name` responses
+  carrying the winner's id (`custom_product_name_unique`); a `REJECTED` custom product's name is
+  free to reuse; and a name taken by another product between an edit's proposal and its resolving
+  vote auto-`REJECTS` the edit at apply time (`castEditVote`) rather than applying it — the one
+  path `docs/P6-007-findings.md` F6 flagged as unit-tested but never reproduced live.
+- `migrationDrift.integration.test.ts` — `prisma migrate diff --from-config-datasource --to-schema
+  prisma/schema.prisma` reports no difference. **Investigated finding, not papered over:** this
+  comparison is structurally blind to `custom_product_name_unique` and
+  `one_pending_edit_per_product` in *either* direction — dropping one by hand and re-running the
+  diff still reports "No difference detected." (Prisma's schema-diff only compares what the Prisma
+  schema language can represent; a partial index with no `@@index`/`@@unique` equivalent is simply
+  invisible to it, confirmed empirically while building this suite.) So this file also queries
+  `pg_indexes` directly for both hand-written indexes' exact definitions — that assertion, not
+  `migrate diff`, is what actually proves they exist.
+
+---
+
 ## Environment Variable Policy
 
 **No inline defaults for runtime-behaviour variables.** All environment variables that control runtime behaviour must be read and validated in `server/src/configs/config.ts` at startup. If a required variable is absent or has an unexpected value the process must throw a descriptive error — never fall back silently to a local-dev default in application code.

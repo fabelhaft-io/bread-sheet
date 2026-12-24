@@ -16,5 +16,20 @@ export default defineConfig({
       include: ['src/**'],
       exclude: ['src/generated/**'],
     },
+    // TICKET-P9-011 — real-Postgres integration suite under
+    // `src/__tests__/integration/`. A no-op when `TEST_DATABASE_URL` is
+    // unset (the only case `npm test` runs in by default): every suite in
+    // that folder self-skips via `describe.skipIf`, so this adds no DB
+    // dependency to the default run. When it IS set, `setup()` wipes the
+    // target database's `public` schema and migrates fresh into it (see
+    // `src/__tests__/integration/globalSetup.ts` / `dbTestEnv.ts`).
+    globalSetup: ['./src/__tests__/integration/globalSetup.ts'],
+    // Every integration test file shares the one `public` schema
+    // `globalSetup` just migrated. Fixtures are namespaced with a random
+    // per-test token so concurrent files can't collide, but serialising
+    // file execution only when the suite is actually active is the
+    // simpler, more deterministic choice for a four-file suite — and keeps
+    // the normal (DB-free) `npm test` run at full parallelism.
+    fileParallelism: !process.env.TEST_DATABASE_URL,
   },
 });
