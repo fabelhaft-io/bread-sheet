@@ -1756,8 +1756,8 @@ no test in the repo has ever driven one to `429`. P6-008 could only prove that `
 - A table of `(method, path, limiter)` for every limited route, so a newly added route without its limiter
   fails the test.
 **Acceptance Criteria:**
-- [ ] Each limiter is driven to `429` in a test.
-- [ ] Every route that should be rate-limited is listed, and removing a limiter from one fails the suite.
+- [x] Each limiter is driven to `429` in a test.
+- [x] Every route that should be rate-limited is listed, and removing a limiter from one fails the suite.
 
 # Future Plans and Ideas
 
