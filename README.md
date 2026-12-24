@@ -220,12 +220,13 @@ flows run against a hosted Supabase project and the deployed dev API (CI's Maest
 dedicated throwaway project is the sensible choice. **Budget 10–40 minutes for the first run:** the initial `expo prebuild` +
 Gradle build downloads the Android toolchain. Later runs are far quicker.
 
-A local backend does **not** currently work as that reachable backend: there is no
-`usesCleartextTraffic` override or network security config anywhere in this repo's
-`app.json`/`expo-build-properties` config, so Android's default (blocking plain `http://`
-traffic on a targetSdkVersion this high) applies to the debug build the same as a release one —
-pointing `EXPO_PUBLIC_API_URL` at `http://10.0.2.2:3000` fails at the socket, not at the app. Use
-a hosted dev/throwaway backend (as above) until that config is added as its own change.
+**A local backend instead of the dev API** should work with the debug build this runner makes, but
+hasn't been run yet. From the emulator, the host machine is `10.0.2.2`, so export
+`EXPO_PUBLIC_API_URL=http://10.0.2.2:3000` and the local Supabase stack's URL as
+`http://10.0.2.2:54321`, with its publishable key. The server has to verify tokens against that same
+stack (`SUPABASE_URL`). Plain HTTP is allowed because Expo's template sets
+`android:usesCleartextTraffic="true"` in its **debug** manifests only. A release build (the EAS
+`preview` APK) blocks it and needs HTTPS.
 
 **On Apple Silicon (macOS, arm64):** the same two commands work. The runner follows the host
 architecture on its own — it looks for and installs **arm64-v8a** system images (not x86_64),
