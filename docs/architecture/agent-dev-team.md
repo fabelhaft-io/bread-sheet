@@ -27,7 +27,8 @@ harness (or the LLM behind it) a config change, not a rewrite:
 - **Output on failure:** no PR. The findings doc is marked `BLOCKED` with concrete open
   questions, and the branch is left in place for a human to pick up.
 - **Guardrails:** no `terraform apply`/mutating cloud CLI calls; no editing
-  `.github/workflows/*`, secrets, or `.env` files; no direct commits to `main`, no force-push,
+  `.github/workflows/*` (a coordinator session may, when the owner authorises it), secrets, or
+  `.env` files; no direct commits to `main`, no force-push,
   no `--no-verify`; only the reviewer may open the PR (never merge it); ticket scope stays as
   written — extra ideas go into the findings doc as follow-ups, not into the diff; a `BLOCKED`
   review gets at most **2** fix cycles with the implicated implementer before the run stops and
@@ -163,16 +164,18 @@ ticket's PR when the repo owner has authorised that session to, and only when al
 - `Merge gate` is green on the PR's current head, the branch is up to date with `main`, and no
   other check that ran is red. Maestro is not part of the gate, so a red run blocks separately.
 - The reviewer passed the ticket and nothing was pushed after that review except its findings doc.
-- The PR touches none of the owner-merged paths: `terraform/`, `.github/`, `scripts/`, `.claude/`,
+- Unless the owner authorised it (below), the PR touches none of the owner-merged paths: `terraform/`, `.github/`, `scripts/`, `.claude/`,
   `agent-team/`, `CLAUDE.md`, `server/prisma/migrations/`, or auth code (`server/src/middlewares/`,
   `bread-sheet-app/lib/supabase.ts`, `bread-sheet-app/features/auth/`).
 
-Never merge with an admin bypass (`gh pr merge --admin`) or merge an owner-merged path, unless the
-owner has explicitly authorised that in the current session, for the work at hand. The green gate and
-the independent review are still required then. Terraform, destructive migrations and sign-in changes
-always go to the owner. An agent session acts through the
-owner's GitHub account, so GitHub can't tell the two apart: the required check is enforced by the
-ruleset, while the path list and the reviewer condition are enforced by this instruction only.
+Don't use the admin bypass or merge an owner-merged path unless the owner has explicitly authorised
+that in the current session, for the work at hand. The green gate and the independent review are
+still required then. Terraform, destructive migrations and sign-in changes always go to the owner.
+
+`.claude/settings.json` denies `gh pr merge` in every Claude Code session here, so agents can't merge
+by accident. That rule stays. An agent session acts through the owner's GitHub account, so GitHub
+can't tell the two apart: the required check is enforced by the ruleset, while the path list and the
+reviewer condition are enforced by this instruction only.
 Merging a `server/` change also deploys it to dev and runs its migrations when dev is up.
 
 ## Harness A — Claude Code

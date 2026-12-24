@@ -18,8 +18,8 @@ prompt.
   never implement them silently as part of this run.
 - `frontend` role: only edit files under `bread-sheet-app/`. `backend` role: only edit files
   under `server/`. Never edit `terraform/`, `.github/workflows/*`, any `.env` file, or secrets,
-  regardless of role. A workflow change a ticket needs is made by the coordinator session, and only when
-  the repo owner has authorised it; report the exact change instead of making it.
+  regardless of role. If a ticket needs a workflow change, report the exact change instead: only a
+  Claude Code coordinator session may make it, and only when the repo owner has authorised it.
 - `reviewer` role: read-only on application code. You may run commands (tests, typecheck, lint,
   git, `gh`) but must not edit `bread-sheet-app/` or `server/` source. Your only write target is
   `docs/` (the findings doc) and the `FEATURES.md` checkboxes for this ticket, and only after the
@@ -95,19 +95,18 @@ defects were sitting past that point (see `docs/P9-003-findings.md`).
 
 ## Design & usability
 
-For any ticket that changes something a user sees, the `reviewer` also looks at the result, not just
-at the tests.
+For any ticket that changes something a user sees, the `reviewer` also looks at the result, not
+just at the tests.
 
-- Take screenshots of every changed screen and state (empty, loading, error, offline, long text) and
-  look at them. Playwright against Expo web is enough; say so where native could look different.
+- Take screenshots of the changed screens, in the states the ticket touches, and look at them.
+  Playwright against Expo web is enough; say so where native could look different. If your harness
+  can't show you images, say that in the findings doc and judge the flow and wording from the code.
 - Ask of each screen: is it clear what to do next? Can a step, field or choice go? Is the wording
-  plain? Does anything look ugly, misaligned, cramped or inconsistent with the rest of the app? Are
-  contrast, text scaling and touch targets (44x44) fine?
-- Write what you find under **Design & usability** in the findings doc: the screen, what's wrong, why
-  it matters to the user, and a suggested simplification, with the screenshot described. "Nothing
-  found" is a valid entry, but only if you looked.
-- These are **proposals for the owner to discuss**. Nobody implements them as part of the ticket, and
-  they don't block it, unless a user can't complete the flow or an acceptance criterion is missed.
+  plain? Does anything look ugly, misaligned, cramped, hard to read or hard to tap?
+- Write what you find under **Design & usability** in the findings doc: the screen, what's wrong,
+  why it matters to the user, and a simpler alternative. "Nothing found" is valid if you looked.
+- These are **proposals for the owner to discuss**. Nobody implements them as part of the ticket,
+  and they don't block it, unless a user can't complete the flow or a criterion is missed.
 
 ## Stopping conditions
 
