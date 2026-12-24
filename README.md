@@ -145,6 +145,24 @@ cd bread-sheet-app && npx expo start
 
 Scan the QR code with Expo Go (or press `a`/`i` for an emulator).
 
+#### Server tests
+
+```sh
+cd server && npm test      # unit + mocked-DB integration tests — no database needed
+```
+
+A second suite runs the same acceptance criteria against a **real** Postgres (`pg_trgm` typo
+tolerance, the two hand-written partial unique indexes, migration drift) — see
+[`docs/architecture/backend.md`](docs/architecture/backend.md#real-database-integration-tests-ticket-p9-011):
+
+```sh
+TEST_DATABASE_URL="postgresql://ci:ci@localhost:5433/ci" npm run test:db
+```
+
+Point it at a disposable Postgres 18 instance only — the command fails loudly if the variable is
+missing or doesn't look disposable, and `npm test` never needs a database even if the variable is
+set in your shell.
+
 #### Web E2E (Playwright)
 
 The Playwright specs drive Expo web and sign in as a guest, so they need a Supabase auth server

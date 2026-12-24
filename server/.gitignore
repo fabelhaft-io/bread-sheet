@@ -1,0 +1,5 @@
+# TICKET-P9-011 — no longer written (superseded by Vitest's own provide/inject,
+# review finding F7). Kept ignored defensively: globalSetup.ts deletes any
+# leftover of this path unconditionally, in case an older checkout left one
+# behind — it would have carried a password.
+.integration-db-handoff.json

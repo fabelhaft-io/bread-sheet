@@ -15,6 +15,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:db": "tsx scripts/run-db-tests.mjs",
     "measure:gemini": "node --env-file-if-exists=.env scripts/measure-gemini-latency.mjs"
   },
   "keywords": [],

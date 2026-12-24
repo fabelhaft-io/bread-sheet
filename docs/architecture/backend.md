@@ -542,6 +542,126 @@ A Postman collection covering every endpoint lives at `docs/postman/breadsheet.p
 
 ---
 
+## Real-database integration tests (TICKET-P9-011)
+
+Every other server test mocks `../db.js` — `pg_trgm` typo tolerance, the `REJECTED`/`PENDING_REVIEW`
+visibility rule enforced in raw SQL, the GIN trigram index actually being used, and the two
+hand-written partial unique indexes (`custom_product_name_unique`, `one_pending_edit_per_product`)
+are behaviour that only exists in a real Postgres, previously proved only once by a reviewer's
+uncommitted harness (`docs/P6-008-findings.md`). `server/src/__tests__/integration/` promotes that
+harness into the repo and adds the partial-index invariants, so this now runs on every PR.
+
+**Running locally.** Point `TEST_DATABASE_URL` at a disposable Postgres 18 instance — loopback host
+only, database name ending in a disposable-looking word, no query parameters (see "Safety" below) —
+and run:
+
+```sh
+TEST_DATABASE_URL="postgresql://ci:ci@localhost:5433/ci" npm run test:db
+```
+
+`npm run test:db` (`tsx scripts/run-db-tests.mjs`) checks `TEST_DATABASE_URL` is set and passes
+the same disposability guard the suite itself uses (see "Safety" below) — **before vitest ever
+starts**, so a missing or refused URL fails loudly with a plain, readable reason on the terminal,
+never a hollow "0 tests" pass or vitest's own stack trace (review finding F3: vitest's error
+reporter garbles an error thrown from inside `globalSetup`, so validating earlier, in the script
+that owns the terminal, is what actually surfaces it). It then runs
+`vitest run --config vitest.integration.config.ts src/__tests__/integration`, with
+`INTEGRATION_DB_ACTIVE=1` set on that child process only.
+
+Plain `vitest`/`npm test` uses `vitest.config.ts`, which **never wires up `globalSetup.ts` at
+all** — so the destructive step is structurally unreachable from it, not merely gated by an env
+var a shell could export by accident (review finding F2; an earlier version of this suite gated
+purely on `INTEGRATION_DB_ACTIVE`, which a developer exporting both vars by hand could still trip).
+The five `*.integration.test.ts` files are still collected under the default config: in the normal
+case they self-skip via `describe.skipIf(!hasIntegrationDbEnv())` (both `TEST_DATABASE_URL` and
+`INTEGRATION_DB_ACTIVE` required — visible as **skipped**, never silently excluded from the glob);
+if both vars happen to be set anyway, they fail loudly instead, since with no `globalSetup` run
+there is no migrated database URL to inject — never anything destructive.
+
+**Safety.** The suite runs `DROP SCHEMA public CASCADE` against whatever `TEST_DATABASE_URL`
+names. `dbTestEnv.ts#assertLooksDisposable` lives **inside** `globalSetup.ts`'s one
+`wipePublicSchema` function — the only place that statement is issued — so no caller, now or added
+later, can reach it without the check running first (review finding F1: the check used to be
+called separately by each caller, and `teardown()` was one that skipped it). Three checks, all
+must pass; none of this function's error messages ever include the raw URL or password:
+
+1. **No query parameters at all.** `pg`/`pg-connection-string` honour several (`host`, `options`,
+   …) that can silently point the real connection somewhere other than what the URL appears to
+   name — simplest robust rule is to refuse all of them.
+2. **Host must be exactly `localhost`, `127.0.0.1`, or `::1`** (case-insensitive), checked against
+   `URL`'s own parsed `hostname` — which already collapses percent-encoding and multi-host
+   `host1,host2` syntax into a string that can't equal a bare loopback literal — so
+   `localhost.evil.com` and a comma-joined host list are both refused.
+3. **The database name's last `_`/`-`-separated word** must be one of `ci`, `test`, `disposable`,
+   `throwaway`, `ephemeral`, `scratch` — `breadsheet_test` passes, `breadsheet_ci_prod` does not
+   (the word isn't last).
+
+`globalSetup.ts#setup()` only ever sets a module-level `validatedUrl` **after** the guard and
+`prisma migrate deploy` both succeed; `teardown()` acts on `validatedUrl` alone — never
+`process.env`, never a file — so a `setup()` that threw (refused URL, failed migration, or never
+ran at all) leaves `teardown()` a guaranteed no-op, even though Vitest still calls it (review
+finding F1's actual trigger: a refused run's `teardown()` used to re-read the environment and wipe
+the target anyway). `globalSetupSafety.integration.test.ts` reproduces this directly against a
+real, disposable second database standing in for something a refused run must not touch.
+
+Why the `public` schema is wiped rather than a fresh schema/database minted per run: a per-run
+random schema was tried first and doesn't survive contact with this repo's driver stack —
+`pg_trgm`'s operator class is only visible within the schema it was installed into, and (more
+fundamentally) `src/db.ts`'s `@prisma/adapter-pg` client schema-qualifies every generated query
+using a constructor option that **defaults to `public` regardless of the pool's `search_path`**,
+so teaching it another schema would mean changing production code for a test-only concern. The
+suite also never reads the app's own `DATABASE_URL`, only `TEST_DATABASE_URL`. The confirmed,
+migrated URL is handed to test files via Vitest's own `provide`/`inject` (`testHarness.ts`'s
+`getIntegrationDbUrl()`), never a file on disk — an earlier version wrote one, and review finding
+F7 flagged that it carried the password with it.
+
+**What CI needs** (`.github/workflows/test.yml`, maintained by the coordinator — out of scope for
+this ticket's backend role): a `services: postgres:18-alpine` block on the `server` job with a
+loopback-reachable, disposable-named database (e.g. `POSTGRES_DB: ci`), and
+`TEST_DATABASE_URL=postgresql://<user>:<password>@localhost:<port>/<db>` (no query string) set for
+the step that runs `npm run test:db` only — the existing `npm test`/`npm run typecheck`/
+`npm run lint` steps need no database and must not carry that var. No other env var or separate
+migration step is required; `globalSetup.ts` handles both.
+
+**Coverage.** `src/__tests__/integration/`:
+
+- `search.integration.test.ts` — "nutela" finds "Nutella" via `pg_trgm`, `REJECTED` excluded /
+  `PENDING_REVIEW` included (via the real `searchProductsHandler` controller, not just the
+  service), keyset paging over 25 matches with no gaps or duplicates, and the GIN trigram index
+  actually being used (`EXPLAIN` with `enable_seqscan = off`, asserting `Product_name_idx` appears
+  in the plan).
+- `productEdit.integration.test.ts` — two concurrent `createEdit()` calls for the same product:
+  exactly one succeeds, the other is turned into `PendingEditExistsError`. **Two separate proofs**
+  (review finding F4): the concurrency test alone can't tell "the database's `P2002` on
+  `one_pending_edit_per_product` caught it" apart from "`createEdit`'s own app-level `findFirst`
+  pre-check won the race" — both produce the same error, and measured, with the index removed the
+  concurrency test still passed ~1 run in 5. So a second test inserts the second `PENDING` row
+  directly via Prisma, bypassing `createEdit` (and its pre-check) entirely — only the index can
+  possibly reject that one.
+- `customProduct.integration.test.ts` — three concurrent `createCustomProductHandler` calls for
+  "Negroni" / "negroni" / "Négroni " leave exactly one row and two `409 duplicate_name` responses
+  carrying the winner's id (`custom_product_name_unique`); a `REJECTED` custom product's name is
+  free to reuse; and a name taken by another product between an edit's proposal and its resolving
+  vote auto-`REJECTS` the edit at apply time (`castEditVote`) rather than applying it — the one
+  path `docs/P6-007-findings.md` F6 flagged as unit-tested but never reproduced live.
+- `migrationDrift.integration.test.ts` — `prisma migrate diff --from-config-datasource --to-schema
+  prisma/schema.prisma` reports no difference. **Investigated finding, not papered over:** this
+  comparison is structurally blind to `custom_product_name_unique` and
+  `one_pending_edit_per_product` in *either* direction — dropping one by hand and re-running the
+  diff still reports "No difference detected." (Prisma's schema-diff only compares what the Prisma
+  schema language can represent; a partial index with no `@@index`/`@@unique` equivalent is simply
+  invisible to it, confirmed empirically while building this suite.) So this file also queries
+  `pg_indexes` directly for both hand-written indexes' exact definitions — that assertion, not
+  `migrate diff`, is what actually proves they exist.
+- `dbTestEnv.test.ts` — DB-free unit tests for `assertLooksDisposable`/`hasIntegrationDbEnv` (runs
+  under plain `npm test`, not gated by `hasIntegrationDbEnv()`): every case in "Safety" above, plus
+  an assertion that none of the guard's thrown messages ever contain the raw URL or password.
+- `globalSetupSafety.integration.test.ts` — the F1 regression tests: a refused database name and a
+  non-loopback host each reproduce "`setup()` throws, Vitest calls `teardown()` anyway" against a
+  real, disposable second database, and assert it survives untouched.
+
+---
+
 ## Environment Variable Policy
 
 **No inline defaults for runtime-behaviour variables.** All environment variables that control runtime behaviour must be read and validated in `server/src/configs/config.ts` at startup. If a required variable is absent or has an unexpected value the process must throw a descriptive error — never fall back silently to a local-dev default in application code.
