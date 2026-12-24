@@ -1226,6 +1226,13 @@ Profiles are defined in `bread-sheet-app/eas.json` — `preview` and `developmen
 `distribution: internal` + `android.buildType: apk` (installable `.apk`, not a Play Store `.aab`);
 `production` is reserved for a future signed store build.
 
+The app's settings come from the repo variables `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_SUPABASE_URL` and
+`EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY`, the same ones the Maestro job uses. EAS can't see the
+workflow's environment, so `scripts/ci/eas-build-env.mjs` writes them into the `preview` profile of
+that checkout's `eas.json`, and derives `EXPO_PUBLIC_AUTH_REDIRECT_URL` from the API URL. The job fails
+if one is missing or not `https://`, or if the finished APK doesn't contain them: an app without them
+crashes on every launch. A local `eas build` needs the same values exported to `eas-build-env.mjs`.
+
 **One-time setup required before this workflow can run (not done by CI):**
 1. `npx eas login` + `npx eas init` from `bread-sheet-app/` — creates the project on expo.dev and
    writes `extra.eas.projectId` into `app.json`. This step is interactive and must be run locally, then
