@@ -212,7 +212,6 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `POST` | `/ratings` | Auth | Upsert the caller's rating for a product. Body `{ productId, taste, comment?, categoryId?, seedSlug? }` (TICKET-P6-009, was `{ barcode, taste, comment? }`; `categoryId`/`seedSlug` added by TICKET-P6-003, see Categories below); `productId` must be a valid UUID (`400` otherwise). `201` on first submission, `200` on update of an existing `(userId, productId)` row. |
-| `GET` | `/ratings/product/:productId` | Auth | All ratings for a product (most recent first) with author id / username / avatar. `:productId` validated as a UUID (`400 invalid_product_id`). |
 | `DELETE` | `/ratings/:id` | Owner | Delete own rating |
 
 `GET /ratings/me/:barcode` was **deleted** in TICKET-P6-009 (unused by the app since P8-002 — the product screen reads "my rating" out of the cached `/users/me/ratings` payload instead), not re-keyed.
@@ -354,7 +353,7 @@ Every mutating route 404s with `{ error: 'category_not_found' }` for an unknown 
 - **Both fields omitted** — the rating's `categoryId` is left **untouched**. This is the semantics that matters for the offline rating outbox (`bread-sheet-app/lib/offline/outbox.ts`, TICKET-P8-004): a stale queued replay of `POST /api/ratings` that predates a category assignment must not silently wipe it on last-write-wins delivery. The controller only ever includes a `categoryId` key in the Prisma `upsert`'s `create`/`update` objects when the request actually said something about it (`resolveRatingCategory` returns a `{ kind: 'unset' } | { kind: 'set'; categoryId: string | null }` discriminated union specifically so "don't know" and "clear it" can never be confused) — omitting the key from a Prisma update leaves the column as-is, by construction, rather than relying on an extra read-modify-write.
 - `categoryId` and `seedSlug` together is `400` (ambiguous).
 
-`GET /api/ratings/product/:productId` deliberately does **not** include `category` on its embedded ratings — that endpoint lists ratings from potentially many users, and a category is private to its own author.
+A category is private to its own author, so it is only ever returned with the caller's own ratings. No endpoint lists other users' ratings: `GET /api/ratings/product/:productId`, which did, was removed ahead of TICKET-P6-002.
 
 **`Product.suggestedCategory` (machine-derived, never a fact).** Filled from, in priority order:
 

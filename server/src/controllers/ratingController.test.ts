@@ -393,39 +393,20 @@ describe('POST /api/ratings', () => {
   });
 });
 
-describe('GET /api/ratings/product/:productId', () => {
-  beforeEach(() => {
-    mockProductFindFirst.mockReset();
+// Removed ahead of TICKET-P6-002: it returned every rater's id, username, avatar and
+// comment to any signed-in caller, guests included.
+describe('GET /api/ratings/product/:productId (removed)', () => {
+  it('is 404 and never queries ratings', async () => {
     mockRatingFindMany.mockReset();
-  });
-
-  it('returns 400 for a non-UUID productId', async () => {
-    const res = await request(app)
-      .get('/api/ratings/product/1234567890123')
-      .set('Authorization', 'Bearer token');
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe('invalid_product_id');
-  });
-
-  it('returns 404 when the product does not exist', async () => {
-    mockProductFindFirst.mockResolvedValue(null);
-    const res = await request(app)
-      .get(`/api/ratings/product/${PRODUCT_ID}`)
-      .set('Authorization', 'Bearer token');
-    expect(res.status).toBe(404);
-  });
-
-  it('returns the list of ratings for a known product', async () => {
-    const ratings = [{ id: 1, taste: 8.5, score: 8.5, user: { id: 'user-1', username: 'Jano', avatar: null } }];
+    mockProductFindFirst.mockReset();
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindMany.mockResolvedValue(ratings);
 
     const res = await request(app)
       .get(`/api/ratings/product/${PRODUCT_ID}`)
       .set('Authorization', 'Bearer token');
 
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual(ratings);
+    expect(res.status).toBe(404);
+    expect(mockRatingFindMany).not.toHaveBeenCalled();
   });
 });
 

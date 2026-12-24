@@ -66,12 +66,11 @@
     "winston": "^3.19.0"
   },
   "allowScripts": {
-    "@google/genai@2.31.0": true,
     "@prisma/engines@7.10.1": true,
     "esbuild@0.28.2": true,
     "prisma@7.10.1": true,
     "protobufjs@7.6.6": true,
-    "sharp@0.35.5": true
+    "@google/genai@2.32.0": true
   },
   "overrides": {
     "@google/genai": {
