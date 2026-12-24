@@ -1581,6 +1581,19 @@ ticket is blocked on it and should not be started first.
 - **Session storage adapter (P8-001).** AsyncStorage — the path Supabase documents and tests. `@react-native-async-storage/async-storage` is a hard dependency now (a native rebuild is required); `jest.config.js` maps it to the package's in-memory jest mock.
 - **Cache substrate.** JSON documents via `expo-file-system` (`lib/offline/store.ts`), with AsyncStorage as the fallback where there is no document directory (web, tests). Not SQLite — see the substrate decision above.
 
+### [TICKET-P8-005] Close the Remaining Offline-Queue Timing Gaps
+**Goal:** Switching accounts or restarting at an unlucky moment can never show, hide or misfile a queued rating.
+**Context:** PR #249 fixed offline ratings that vanished or reverted. Its final review passed and left four narrow gaps, each reproduced with a probe or a surviving mutation.
+**Implementation:**
+- `runFlush` returns `remaining: []` both for "queue is empty" and "abandoned because the user changed". Give `FlushResult` an explicit `aborted` flag, so an abandoned pass can't clear the "Not synced yet" badges. The post-loop user check has no test today.
+- `upsertCachedRating` re-reads the active user after its own disk read. Pass the flush's user down to it, so user A's rating can't land in user B's cache in that window.
+- `flushOutbox`'s shared `inFlight` promise isn't per user: a flush requested by B while A's is running returns A's.
+- `fallbackRatingBase` only looks at the in-memory products cache, so it doesn't help on a cold start. Read from disk, or correct `frontend.md`, which says "cached anywhere".
+**Acceptance Criteria:**
+- [ ] A user switch at any await during a flush leaves both users' caches, queues and badges correct, covered by tests.
+- [ ] Removing any single active-user check fails a test.
+- [ ] A queued rating whose product is only cached on disk still shows after a cold start.
+
 ## Phase 9: Agentic Dev Team Infrastructure
 
 Follow-ups from setting up the agentic dev team (`docs/architecture/agent-dev-team.md`,
