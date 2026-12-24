@@ -959,9 +959,10 @@ JBR or a Homebrew `openjdk` default can easily be newer than AGP supports, same 
 `resolveAndroidSdk()` also tries `~/Library/Android/sdk` (Android Studio's macOS default) ahead
 of the Linux `~/Android/Sdk` path. The emulator's `-gpu` boot flag follows platform too
 (`gpuModeForPlatform`): `swiftshader_indirect` (pure software rendering — correct for a
-GitHub-hosted runner with no GPU) on Linux, `auto` on macOS (lets the emulator pick its own
-best headless-capable backend on real hardware instead of forcing software rendering onto a
-host that has a GPU to offer); `MAESTRO_EMULATOR_GPU` overrides either.
+GitHub-hosted runner with no GPU) on Linux, `auto` on macOS — expected to let the emulator pick
+its own best headless-capable backend on real hardware instead of forcing software rendering onto
+a host that has a GPU to offer, though that expectation about the emulator's own `auto` behaviour
+has not been confirmed against a real boot; `MAESTRO_EMULATOR_GPU` overrides either regardless.
 
 All of this is structured as pure decision functions taking `platform`/`arch`/`homedir` (and, for
 the filesystem-scanning ones, an injectable `fsImpl`) rather than reading `os`/`fs` directly —
@@ -980,39 +981,99 @@ A developer running this on a Mac normally already has an emulator open — star
 Android Studio, since this script cannot assume cmdline-tools or "the right AVD" exist there the
 way CI's image guarantees. `listBootedEmulatorSerials(sdk)` (filtered to `emulator-*` serials
 only — a physical phone's serial never matches that prefix, so one is never a candidate, with or
-without `sys.boot_completed`) finds any already-booted emulator, and
-`shouldReuseRunningEmulator({ bootedSerials, explicitAvdRequested })` is the pure decision: reuse
-the first one found, unless `MAESTRO_AVD` was set — naming an AVD is a request for *that* AVD,
-which already opts `ensureAvd()`'s own "fall back to whatever AVD exists" out, and does the same
-here. On reuse, the target ABI is read straight off the live device
-(`abiFromRunningDevice` → `adb shell getprop ro.product.cpu.abi`) rather than an AVD config file
-on disk, since the AVD that produced it isn't necessarily one this script knows anything about;
-`ensureAvd()`/`bootEmulator()` are skipped entirely, and only the debug APK still gets built
-(unless `MAESTRO_APK` supplies one) and installed.
+without `sys.boot_completed`) finds any already-booted emulator, and `decideEmulatorReuse({
+bootedSerials, explicitAvdRequested, explicitSerial })` is the pure decision, returning one of four
+shapes: `{ mode: 'boot' }` (nothing running, or `MAESTRO_AVD` was set — naming an AVD is a request
+for *that* AVD, which already opts `ensureAvd()`'s own "fall back to whatever AVD exists" out, and
+does the same here), `{ mode: 'reuse', serial }` (exactly one candidate — either the sole booted
+emulator, or `MAESTRO_SERIAL` matched one of several), `{ mode: 'ambiguous', serials }` (more than
+one emulator booted and `MAESTRO_SERIAL` wasn't set to pick among them — the run fails rather than
+guessing which one to install onto and clear app data on), and `{ mode: 'serial-not-found', serial
+}` (`MAESTRO_SERIAL` named something not currently booted). `main()` additionally short-circuits
+an `explicitAvdRequested` case before `ensureAvd()`/`waitForBoot()` would otherwise spend the full
+boot timeout on it: `avdNameOfRunningDevice(sdk, serial)` (`adb emu avd name`) is checked against
+every already-booted serial, and a name collision with `MAESTRO_AVD` fails immediately with a hint
+(use `MAESTRO_SERIAL=<serial>` instead, or stop that emulator first) rather than waiting out
+`BOOT_TIMEOUT_MS` only to find the AVD can't be started twice.
+
+On reuse, the target ABI is read straight off the live device (`abiFromRunningDevice` → `adb shell
+getprop ro.product.cpu.abi`) rather than an AVD config file on disk, since the AVD that produced it
+isn't necessarily one this script knows anything about; `ensureAvd()`/`bootEmulator()` are skipped
+entirely, and only the debug APK still gets built (unless `MAESTRO_APK` supplies one) and
+installed. This is accepted identically for a Play Store–enabled system image (Android Studio's
+default recommendation, and the owner's actual running device in practice) as for a
+`google_apis`-only one — reuse never inspects which kind of image produced the device, only that
+it answers as a booted `emulator-*` serial. The two only differ in things this script doesn't
+touch: a Play Store image's own on-screen keyboard/IME can behave slightly differently from
+`google_apis`'s during the flows' text-input steps (the reason `ensureAvd()` deliberately excludes
+Play Store images when it has to *create* one itself — a fresh AVD needs predictable IME
+behaviour; a reused one is whatever the user already had running).
+
+Installing onto a reused emulator every run also **clears BreadSheet's own app data**
+(`installDebugApk` → `adb shell pm clear <package>`, after the install) so each run starts
+logged-out — nothing else on that emulator is touched. If the emulator already has an **EAS
+preview/production** build of BreadSheet installed, the plain `adb install -r` fails with
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE`/"signatures do not match" (a preview/production build is
+signed with a different keystore than this debug build, and Android refuses to install over a
+differently-signed package); `installDebugApk` recognises that specific failure
+(`SIGNATURE_MISMATCH_INSTALL_FAILURE`) and raises a dedicated error naming the exact
+`adb -s <serial> uninstall <package>` command to run — the script never issues that command
+itself, on a reused emulator or otherwise.
 
 The flip side is `teardown()`'s `startedEmulator` flag: `adb emu kill` only runs when this
 script itself booted the emulator (`startedEmulator = true` in every branch that calls
 `bootEmulator()`; reuse never sets it). A reused emulator is left running exactly as the user
 left it, whether the flows passed, failed, or the run died partway through — this is enforced by
-the `finally` block unconditionally calling `teardown()` with that flag, the same path that
-already guaranteed Metro's process group always gets killed.
+`finishOnce()` (see below) unconditionally calling `teardown()` with that flag, the same path that
+already guaranteed Metro's process group always gets killed. When `startedEmulator` is false,
+`teardown()` additionally runs `adb reverse --remove tcp:<METRO_PORT>` on the reused serial — the
+port-forward Metro needed is this script's to clean up even though the emulator itself isn't.
 
 ### qa-output capture
 
-Every run — pass or fail, reached once the runner gets past prerequisites and starts the actual
-flows — writes a readable record to **`qa-output/<timestamp>/`** at the *repo root* (a sibling of
-`bread-sheet-app/`, `server/` and `terraform/`, gitignored there, not inside the app package):
-Maestro's own screenshots + view hierarchies (copied from its newest `~/.maestro/tests/<run>/`
-directory), its JUnit report (`maestro test` is now invoked with `--format junit --output`
-pointed at `e2e/maestro/artifacts/maestro-report.xml`, copied in alongside), this runner's own
-`logs/emulator.log` + `logs/metro.log`, and a `summary.json` built by `collectQaOutput()`:
-Node/Maestro/Java versions, host `platform`/`arch`, the AVD label (or `reused:<serial>`)/ABI/API
-level the flows actually ran against, `reusedExistingEmulator`, and per-flow pass/fail parsed out
-of the JUnit XML by a small hand-rolled `parseJUnitFlowResults` (no XML dependency for one small,
-fixed shape). Deliberately **never** an env var's value, a token, or a full command line — only
-identifiers. `collectQaOutput()` is wrapped in its own try/catch and called from `main`'s
-`finally`, so a problem writing qa-output (a full disk, a permissions issue) can never mask the
-run's real exit code or crash a passing run. **Unverified:** the `--format junit` flag's effect
-on Maestro's live console progress output has not been observed against a real Maestro CLI
-install (no Android SDK/Maestro available in the environment this was built in); the run's exit
-code is unaffected either way, since that always reflects Maestro's own process exit status.
+Every run — pass, fail, or interrupted — writes a readable record to
+**`qa-output/<timestamp>/`** at the *repo root* (a sibling of `bread-sheet-app/`, `server/` and
+`terraform/`, gitignored there, not inside the app package): Maestro's own screenshots + view
+hierarchies, its JUnit report, this runner's own `logs/emulator.log` + `logs/metro.log`, and a
+`summary.json` built by `collectQaOutput()`. It is written exactly once per invocation, by
+`finishOnce()` — a `didFinish`-guarded function reached either from `main`'s normal `finally`
+block (the run completed, however it went) or from a `SIGINT`/`SIGTERM` handler (`onSignal`,
+registered once near the top of `main`) — so a run that gets interrupted still leaves a record
+(`exitCode: 130`/`143`) instead of silently vanishing, and a *second* signal or an error inside the
+`finally` block can't write it twice or race `teardown()`. `finishOnce()` probes the API level off
+the live device (`probeApiLevel`) **before** calling `teardown()`, since killing the emulator makes
+its serial unreadable afterwards — the order is load-bearing, not incidental.
+
+Two guards specifically target stale results — a crashed run reporting *yesterday's* passes.
+First, `main` deletes any pre-existing `maestro-report.xml` immediately before invoking Maestro, so
+`collectQaOutput()` finding one afterwards always means this run produced it. Second, Maestro's own
+screenshots are only copied from its `~/.maestro/tests/<run>/` directories whose **mtime** is at or
+after a timestamp (`maestroRunNotBefore`) captured right before Maestro was invoked, and only when
+`ranFlows` is true — a run that crashed before Maestro ever started, or before it got far enough to
+write anything new, copies nothing rather than a previous run's screenshots. Log files
+(`logs/emulator.log`/`logs/metro.log`) are opened in truncate (`'w'`), not append, mode per run, and
+`resetArtifactLogs()` additionally blanks both at the very start of `main` — covering the reuse
+case, where `bootEmulator()` (and so the first `openLogFd` call) never runs at all, but a stale
+`emulator.log` from a previous invocation could otherwise still be sitting there.
+
+`summary.json` carries Node/Maestro/Java versions, host `platform`/`arch`, the AVD label (`reused:
+<serial>` on a reused emulator, the created/supplied AVD name otherwise)/ABI/API level/
+`reusedExistingEmulator`, `ranFlows`, `exitCode` (always the process's real exit code — `130`/`143`
+on a signal, not a generic non-zero), and per-flow pass/fail parsed out of the JUnit XML by a small
+hand-rolled `parseJUnitFlowResults` (no XML dependency for one small, fixed shape; a `status`
+attribute, where the report carries one, is checked explicitly so a *skipped* flow is never
+reported as a pass just because it has no `<failure>`/`<error>` child). The object is built from an
+explicit, fixed key set — not a spread of anything — which is what makes `summary.json` the **one**
+file in `qa-output/` guaranteed free of env values, tokens, or a raw command line; the copied
+`logs/` and `maestro-report.xml` are raw tool output and are not scrubbed. `collectQaOutput()` is
+wrapped in its own try/catch, so a problem writing qa-output (a full disk, a permissions issue) can
+never mask the run's real exit code or crash a passing run; its filesystem roots
+(`outputRoot`/`maestroTestsRoot`/`artifactsDir`/`junitReportPath`) are all injectable parameters
+specifically so `scripts/test-maestro-wiring.test.js` can exercise it against temp directories and
+never touch the real repo's `qa-output/` or the real `~/.maestro/tests` during `npm test`.
+**Unverified:** the `--format junit` flag's effect on Maestro's live console progress output has
+not been observed against a real Maestro CLI install; the run's exit code is unaffected either way,
+since that always reflects Maestro's own process exit status. Reuse, a fresh own-boot, a mid-run
+`SIGINT`, and a simulated-`darwin`/`arm64` process have all been exercised against a fake
+SDK/`adb`/Maestro harness (not part of this repo) to confirm the end-to-end wiring above; none of
+that substitutes for a real device or a real Mac.

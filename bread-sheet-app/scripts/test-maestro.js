@@ -942,7 +942,10 @@ function listDeviceSerials(sdk) {
 }
 
 /**
- * A log file descriptor a child can be spawned onto.
+ * A log file descriptor a child can be spawned onto. Truncates (`'w'`, not `'a'`) — these logs
+ * are read per run (console pointer, and copied into qa-output/<timestamp>/), and an append
+ * mode here meant a crashed run's emulator.log still held every earlier run's boot log too, so
+ * "the log for this run" actually meant "scroll to the bottom".
  *
  * Deliberately `openSync` and not `fs.createWriteStream`: a WriteStream opens
  * its file asynchronously, so its `fd` is still `null` on the next line and
@@ -950,7 +953,24 @@ function listDeviceSerials(sdk) {
  * invalid`. That crashed the runner the moment it tried to boot the emulator.
  */
 function openLogFd(name) {
-  return fs.openSync(path.join(ARTIFACTS_DIR, name), 'a');
+  return fs.openSync(path.join(ARTIFACTS_DIR, name), 'w');
+}
+
+/**
+ * Empties `emulator.log`/`metro.log` at the very start of a run, before anything decides
+ * whether it will even write to them this time. Covers the case `openLogFd` alone cannot: a
+ * run that reuses an already-running emulator never calls `bootEmulator()` (so `emulator.log`
+ * is never reopened), and without this, a stale boot log from a previous own-boot run would
+ * still sit there and get copied into this run's qa-output as if it were current.
+ */
+function resetArtifactLogs() {
+  for (const name of ['emulator.log', 'metro.log']) {
+    try {
+      fs.writeFileSync(path.join(ARTIFACTS_DIR, name), '');
+    } catch {
+      // first run — nothing to clear yet
+    }
+  }
 }
 
 /**
@@ -1070,17 +1090,33 @@ function listBootedEmulatorSerials(sdk) {
 }
 
 /**
- * Which emulator serial to reuse, or `null` to boot/create our own — a pure decision given
- * what is already running and whether the caller asked for a *specific* AVD by name.
+ * What to do about reuse — a pure decision given what is already running and whatever the
+ * caller asked for explicitly. One of:
+ *   `{ mode: 'boot' }`                     — nothing to reuse, or MAESTRO_AVD opted out
+ *   `{ mode: 'reuse', serial }`            — exactly one usable candidate
+ *   `{ mode: 'ambiguous', serials }`       — more than one booted emulator, no explicit pick
+ *   `{ mode: 'serial-not-found', serial }` — MAESTRO_SERIAL named one that isn't booted
  *
- * `explicitAvdRequested` (MAESTRO_AVD set) overrides reuse the same way it already overrides
- * `ensureAvd()`'s own "fall back to whatever AVD exists" behaviour: naming an AVD is a request
- * for *that* AVD, not "whatever happens to be running". With nothing explicit asked for,
- * reusing the first already-booted emulator is the default — see the section comment above.
+ * `explicitAvdRequested` (MAESTRO_AVD set) opts out of reuse entirely, the same way it already
+ * opts `ensureAvd()` out of its own "fall back to whatever AVD exists" behaviour: naming an AVD
+ * is a request for *that* AVD, not "whatever happens to be running" — checked first, so it also
+ * takes priority over an explicit MAESTRO_SERIAL (contradictory input; MAESTRO_AVD wins since
+ * `ensureAvd()` is what will actually act on it). `explicitSerial` (MAESTRO_SERIAL) is the
+ * disambiguator for the case this exists for: a developer with more than one emulator open.
+ * With neither set, more than one booted emulator is `ambiguous` rather than silently guessing
+ * — guessing wrong means installing/clearing app data on, and later maybe shutting down, an
+ * emulator the developer didn't mean to touch.
  */
-function shouldReuseRunningEmulator({ bootedSerials, explicitAvdRequested }) {
-  if (explicitAvdRequested) return null;
-  return bootedSerials.length > 0 ? bootedSerials[0] : null;
+function decideEmulatorReuse({ bootedSerials, explicitAvdRequested, explicitSerial }) {
+  if (explicitAvdRequested) return { mode: 'boot' };
+  if (explicitSerial) {
+    return bootedSerials.includes(explicitSerial)
+      ? { mode: 'reuse', serial: explicitSerial }
+      : { mode: 'serial-not-found', serial: explicitSerial };
+  }
+  if (bootedSerials.length === 0) return { mode: 'boot' };
+  if (bootedSerials.length === 1) return { mode: 'reuse', serial: bootedSerials[0] };
+  return { mode: 'ambiguous', serials: bootedSerials };
 }
 
 /** The ABI a live device is actually running, read from the device itself — no AVD config file
@@ -1091,6 +1127,27 @@ function abiFromRunningDevice(sdk, serial) {
     if (status !== 0) return null;
     const abi = stdout.trim();
     return KNOWN_ABIS.includes(abi) ? abi : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The AVD name a running emulator reports, via the emulator console's `avd name` command
+ * (routed through `adb emu`) — not a config file, since the point is finding out what a
+ * *running* device is, which may not be anything this script created or knows the AVD
+ * directory for. Used only to fail fast when an explicitly-requested MAESTRO_AVD is already
+ * running: booting a second instance of the same AVD is refused by the emulator itself, and
+ * without this check that refusal would otherwise only surface as a boot-timeout failure
+ * `BOOT_TIMEOUT_MS` later with a much less actionable message.
+ */
+function avdNameOfRunningDevice(sdk, serial) {
+  try {
+    const { status, stdout } = adb(sdk, ['emu', 'avd', 'name'], serial);
+    if (status !== 0) return null;
+    // Typical output is the name on its own line, then "OK".
+    const first = stdout.split('\n').map((l) => l.trim()).find(Boolean);
+    return first && first !== 'OK' ? first : null;
   } catch {
     return null;
   }
@@ -1266,13 +1323,33 @@ function apkHasAbi(apk, abi) {
  * well as the status — a silently failed install would surface much later as a flow timing
  * out on a screen belonging to the previous build.
  */
+/**
+ * Signature-mismatch install failures Android reports when a differently-signed build of the
+ * same app is already on the device. The case this exists for: reusing a developer's own
+ * emulator (TICKET — Apple Silicon) means it may already carry an EAS `preview`/production
+ * build, which is NOT signed with the debug keystore this script's APK is.
+ */
+const SIGNATURE_MISMATCH_INSTALL_FAILURE = /INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match/i;
+
 function installDebugApk(sdk, serial, apk = DEBUG_APK) {
   log(`installing debug APK ${apk}…`);
   const res = adb(sdk, ['install', '-r', '-d', apk], serial);
   const output = `${res.stdout || ''}${res.stderr || ''}`;
-  if (res.status !== 0 || /Failure|Error:/i.test(output)) {
-    fail(`adb install of the debug APK failed. ${output.trim()}`);
+  if (res.status === 0 && !/Failure|Error:/i.test(output)) return;
+
+  if (SIGNATURE_MISMATCH_INSTALL_FAILURE.test(output)) {
+    // Never uninstalled automatically: whatever is on there (an EAS preview build, say) may be
+    // something the developer still wants, and this script has no way to tell the difference
+    // between "stale test leftover" and "the build I'm actually using right now".
+    fail(
+      `Could not install the debug build on ${serial}: it already has a BreadSheet install ` +
+        `signed with a different certificate (most likely an EAS preview/production build — ` +
+        'those use a different keystore from this debug build). This script never uninstalls ' +
+        `anything automatically — remove it yourself first: \`adb -s ${serial} uninstall ${APP_ID}\`, ` +
+        `then re-run. (${output.trim()})`
+    );
   }
+  fail(`adb install of the debug APK failed. ${output.trim()}`);
 }
 
 function startMetro() {
@@ -1327,12 +1404,22 @@ function timestampSlug(date = new Date()) {
  */
 function parseJUnitFlowResults(xml) {
   const results = [];
-  const testcaseRe = /<testcase\b[^>]*\bname="([^"]*)"[^>]*?(\/>|>([\s\S]*?)<\/testcase>)/g;
+  // Captures the opening tag's attributes separately from the body, so a `status="skipped"`
+  // attribute (one shape JUnit emitters use) and a `<skipped>`/`<failure>`/`<error>` child
+  // element (the other shape) are both checked — a prior version only checked for a
+  // `<failure`/`<error` child, so a skipped flow (no failure, no error, just never run) read
+  // as a pass.
+  const testcaseRe = /<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g;
   let match;
   while ((match = testcaseRe.exec(xml || '')) !== null) {
-    const [, name, , body] = match;
-    const passed = !body || !/<(failure|error)\b/.test(body);
-    results.push({ name, passed });
+    const [, attrs, body] = match;
+    const nameMatch = /\bname="([^"]*)"/.exec(attrs);
+    const statusMatch = /\bstatus="([^"]*)"/.exec(attrs);
+    const status = statusMatch ? statusMatch[1].toLowerCase() : null;
+    const passed = status
+      ? /^(passed|pass|success)$/.test(status)
+      : !(body && /<(failure|error|skipped)\b/.test(body));
+    results.push({ name: nameMatch ? nameMatch[1] : '', passed });
   }
   return results;
 }
@@ -1352,47 +1439,64 @@ function collectQaOutput({
   maestroPath,
   javaPath,
   serial,
-  sdk,
+  apiLevel = null,
   avdLabel,
   targetAbi,
   exitCode,
   reusedExistingEmulator,
   ranFlows,
+  maestroRunNotBefore = null,
+  // Injected so tests never touch the real home directory or the real repo's qa-output/ —
+  // production call sites rely on the defaults.
+  maestroTestsRoot = path.join(os.homedir(), '.maestro', 'tests'),
+  outputRoot = QA_OUTPUT_ROOT,
+  artifactsDir = ARTIFACTS_DIR,
+  junitReportPath = JUNIT_REPORT_PATH,
 }) {
   try {
-    const dir = path.join(QA_OUTPUT_ROOT, timestamp);
+    const dir = path.join(outputRoot, timestamp);
     fs.mkdirSync(dir, { recursive: true });
 
-    // Our own emulator/Metro logs.
+    // Our own emulator/Metro logs. Raw tool output, copied verbatim — unlike summary.json
+    // below, these are NOT scrubbed, so they are not the guaranteed-secret-free part of this
+    // directory (see README.md / frontend.md).
     const logsDir = path.join(dir, 'logs');
     fs.mkdirSync(logsDir, { recursive: true });
     for (const name of ['emulator.log', 'metro.log']) {
-      const src = path.join(ARTIFACTS_DIR, name);
+      const src = path.join(artifactsDir, name);
       if (fs.existsSync(src)) fs.copyFileSync(src, path.join(logsDir, name));
     }
 
-    // Maestro's own JUnit report, if the run got far enough to produce one.
+    // Maestro's own JUnit report, if the run got far enough to produce one. The caller deletes
+    // any pre-existing report before invoking Maestro, so finding one here means THIS run wrote
+    // it — never a stale report left over from a previous invocation.
     let junitXml = null;
-    if (fs.existsSync(JUNIT_REPORT_PATH)) {
-      junitXml = fs.readFileSync(JUNIT_REPORT_PATH, 'utf8');
-      fs.copyFileSync(JUNIT_REPORT_PATH, path.join(dir, 'maestro-report.xml'));
+    if (fs.existsSync(junitReportPath)) {
+      junitXml = fs.readFileSync(junitReportPath, 'utf8');
+      fs.copyFileSync(junitReportPath, path.join(dir, 'maestro-report.xml'));
     }
 
     // Maestro's own per-step screenshots + view hierarchies, from its own run directory
-    // (~/.maestro/tests/<its-own-timestamp>/) — the newest one, which is this run's.
-    const maestroTestsRoot = path.join(os.homedir(), '.maestro', 'tests');
-    try {
-      const runs = fs
-        .readdirSync(maestroTestsRoot)
-        .map((name) => ({ name, mtime: fs.statSync(path.join(maestroTestsRoot, name)).mtimeMs }))
-        .sort((a, b) => b.mtime - a.mtime);
-      if (runs.length > 0) {
-        fs.cpSync(path.join(maestroTestsRoot, runs[0].name), path.join(dir, 'screenshots'), {
-          recursive: true,
-        });
+    // (~/.maestro/tests/<its-own-timestamp>/). Guarded two ways against crediting a STALE
+    // directory to this run: `ranFlows` (Maestro was never even invoked this run) and
+    // `maestroRunNotBefore` (a timestamp captured right before invoking it — only a directory
+    // Maestro itself created at or after that moment is eligible, so a run that crashed before
+    // Maestro wrote anything new copies nothing rather than a previous run's screenshots).
+    if (ranFlows && maestroRunNotBefore != null) {
+      try {
+        const runs = fs
+          .readdirSync(maestroTestsRoot)
+          .map((name) => ({ name, mtime: fs.statSync(path.join(maestroTestsRoot, name)).mtimeMs }))
+          .filter((r) => r.mtime >= maestroRunNotBefore)
+          .sort((a, b) => b.mtime - a.mtime);
+        if (runs.length > 0) {
+          fs.cpSync(path.join(maestroTestsRoot, runs[0].name), path.join(dir, 'screenshots'), {
+            recursive: true,
+          });
+        }
+      } catch {
+        // No Maestro run directory yet — nothing ran far enough to produce screenshots.
       }
-    } catch {
-      // No Maestro run directory yet — nothing ran far enough to produce screenshots.
     }
 
     const versions = {
@@ -1400,9 +1504,11 @@ function collectQaOutput({
       maestro: maestroPath ? safeVersionOf(maestroPath) : null,
       java: javaPath ? safeVersionOf(javaPath, '-version') : null,
     };
-    const apiLevel =
-      serial && sdk ? (adb(sdk, ['shell', 'getprop', 'ro.build.version.sdk'], serial).stdout.trim() || null) : null;
 
+    // Exactly these keys, and no others: this is the one guaranteed-secret-free file in
+    // qa-output/, so a future change that spreads `process.env` or a raw command line into it
+    // must be an explicit, reviewed decision — not something that slips in unnoticed the way
+    // an added `env: process.env` field would.
     const summary = {
       timestamp,
       platform: os.platform(),
@@ -1430,10 +1536,27 @@ function safeVersionOf(bin, flag = '--version') {
   }
 }
 
+/**
+ * `ro.build.version.sdk` off the live device. Deliberately called BEFORE `teardown()`: an
+ * emulator this script started is killed there, and a property read against a serial that no
+ * longer exists comes back empty — so a successful run's own summary.json would otherwise
+ * report its own API level as unknown.
+ */
+function probeApiLevel(sdk, serial) {
+  if (!serial || !sdk) return null;
+  try {
+    const { status, stdout } = adb(sdk, ['shell', 'getprop', 'ro.build.version.sdk'], serial);
+    return status === 0 ? stdout.trim() || null : null;
+  } catch {
+    return null;
+  }
+}
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
   fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+  resetArtifactLogs();
   if (!fs.existsSync(FLOWS_DIR) || !fs.readdirSync(FLOWS_DIR).some((f) => f.endsWith('.yaml'))) {
     fail(`no Maestro flows found under ${FLOWS_DIR}`);
   }
@@ -1451,20 +1574,51 @@ async function main() {
 
   // Prefer whatever emulator is already running (e.g. started by hand from Android Studio,
   // the normal way to have one open on a Mac) over booting/creating our own — see the section
-  // comment above listBootedEmulatorSerials(). An explicit MAESTRO_AVD is a request for a
-  // *specific* AVD and opts out of reuse, same as it already opts ensureAvd() out of falling
-  // back to "whatever exists".
+  // comment above listBootedEmulatorSerials(). An explicit MAESTRO_AVD opts out of reuse, same
+  // as it already opts ensureAvd() out of falling back to "whatever exists"; MAESTRO_SERIAL
+  // disambiguates when more than one emulator is already running (silently picking one would
+  // mean installing/clearing app data on, and maybe later shutting down, the wrong device).
   const explicitAvdRequested = Boolean(process.env.MAESTRO_AVD);
-  const reuseSerial = shouldReuseRunningEmulator({
-    bootedSerials: listBootedEmulatorSerials(sdk),
-    explicitAvdRequested,
-  });
+  const explicitSerial = process.env.MAESTRO_SERIAL || null;
+  const bootedSerials = listBootedEmulatorSerials(sdk);
+  const reuseDecision = decideEmulatorReuse({ bootedSerials, explicitAvdRequested, explicitSerial });
+
+  if (reuseDecision.mode === 'ambiguous') {
+    fail(
+      `More than one emulator is already running (${reuseDecision.serials.join(', ')}) — set ` +
+        'MAESTRO_SERIAL=<one of these> to pick one, or stop the others first. Guessing which ' +
+        'one to install onto and clear app data on is not a decision this script will make for you.'
+    );
+  }
+  if (reuseDecision.mode === 'serial-not-found') {
+    fail(
+      `MAESTRO_SERIAL=${reuseDecision.serial} is not an already-booted emulator. Booted: ` +
+        `${bootedSerials.length ? bootedSerials.join(', ') : '(none)'}.`
+    );
+  }
+
+  // An explicitly-requested AVD that is already running would otherwise only fail once
+  // BOOT_TIMEOUT_MS has elapsed waiting on a second instance the emulator itself refuses to
+  // start — catch it here instead, where the fix is one sentence.
+  if (explicitAvdRequested) {
+    for (const s of bootedSerials) {
+      const runningAvd = avdNameOfRunningDevice(sdk, s);
+      if (runningAvd === AVD_NAME) {
+        fail(
+          `AVD "${AVD_NAME}" is already running as ${s}. Omit MAESTRO_AVD to reuse it ` +
+            `(or set MAESTRO_SERIAL=${s} to be explicit), or stop it first.`
+        );
+      }
+    }
+  }
+
+  const reuseSerial = reuseDecision.mode === 'reuse' ? reuseDecision.serial : null;
 
   let avd = null;
   let avdLabel;
   let targetAbi;
   if (reuseSerial) {
-    avdLabel = `(reusing already-running emulator ${reuseSerial})`;
+    avdLabel = `reused:${reuseSerial}`;
     targetAbi = abiFromRunningDevice(sdk, reuseSerial);
     log(`emulator: reusing already-running ${reuseSerial} — this run will not shut it down`);
   } else {
@@ -1492,7 +1646,48 @@ async function main() {
   let exitCode = 1;
   let startedEmulator = false;
   let ranFlows = false;
+  let flowsStartedAt = null;
+  let apiLevel = null;
   const runTimestamp = timestampSlug();
+
+  // Runs teardown + qa-output capture exactly once, however the run ends — normal completion
+  // below, or a signal. `didFinish` makes the two paths mutually exclusive: a signal that
+  // arrives while the normal `finally` is already running teardown must not run it a second
+  // time (double `adb emu kill`/SIGTERM is harmless, but a double qa-output write is not —
+  // it would stomp the same timestamp directory mid-write).
+  let didFinish = false;
+  function finishOnce() {
+    if (didFinish) return;
+    didFinish = true;
+    // Probe BEFORE teardown: an emulator this script started no longer answers once
+    // `adb emu kill` has run, so apiLevel would otherwise read as unknown on every successful
+    // own-boot run — it's only still readable because we grab it first.
+    apiLevel = probeApiLevel(sdk, serial);
+    teardown(sdk, serial, metroChild, emulatorChild, { startedEmulator });
+    collectQaOutput({
+      timestamp: runTimestamp,
+      maestroPath: maestro,
+      javaPath: java,
+      serial,
+      apiLevel,
+      avdLabel,
+      targetAbi,
+      exitCode,
+      reusedExistingEmulator: Boolean(reuseSerial),
+      ranFlows,
+      maestroRunNotBefore: flowsStartedAt,
+    });
+  }
+  function onSignal(signal, code) {
+    return () => {
+      log(`received ${signal} — tearing down and recording qa-output before exiting ${code}`);
+      exitCode = code;
+      finishOnce();
+      process.exit(code);
+    };
+  }
+  process.on('SIGINT', onSignal('SIGINT', 130));
+  process.on('SIGTERM', onSignal('SIGTERM', 143));
 
   try {
     if (reuseSerial) {
@@ -1528,7 +1723,8 @@ async function main() {
     // exist. Run before the install and they fail silently on a fresh device
     // (no CAMERA pre-grant) and never wipe anything on a repeat run — leaving
     // the previous run's guest session behind, which lands the app in the tabs
-    // and stalls both flows on "Continue as Guest".
+    // and stalls both flows on "Continue as Guest". The only device state this script ever
+    // touches, reused emulator or not, is BreadSheet's own app data — nothing device-wide.
     installDebugApk(sdk, serial, prebuiltApk || DEBUG_APK);
 
     // Fresh app data (wipes any leftover session from a previous run)…
@@ -1559,6 +1755,16 @@ async function main() {
       ? path.join(FLOWS_DIR, process.env.MAESTRO_FLOW)
       : FLOWS_DIR;
     log(`running Maestro flows: ${flowTarget}`);
+    // Deleted, not merely overwritten-on-success: a crashed run (Maestro killed, hung past its
+    // own timeout, or this process signalled) must never leave a PASSING report from a
+    // previous invocation sitting there for collectQaOutput to pick up and misreport as this
+    // run's result.
+    try {
+      fs.rmSync(JUNIT_REPORT_PATH, { force: true });
+    } catch {
+      // nothing to remove
+    }
+    flowsStartedAt = Date.now();
     ranFlows = true;
     const res = await runStreaming(
       maestro,
@@ -1567,19 +1773,7 @@ async function main() {
     );
     exitCode = res.code === 0 ? 0 : 1;
   } finally {
-    teardown(sdk, serial, metroChild, emulatorChild, { startedEmulator });
-    collectQaOutput({
-      timestamp: runTimestamp,
-      maestroPath: maestro,
-      javaPath: java,
-      serial,
-      sdk,
-      avdLabel,
-      targetAbi,
-      exitCode,
-      reusedExistingEmulator: Boolean(reuseSerial),
-      ranFlows,
-    });
+    finishOnce();
   }
 
   if (exitCode === 0) {
@@ -1610,6 +1804,14 @@ function teardown(sdk, serial, metroChild, emulatorChild, { startedEmulator = tr
       // emulator already gone
     }
   } else if (serial) {
+    // The emulator itself is left exactly as the user had it — but the `adb reverse` port
+    // forward this run added is ours to clean up, not theirs to inherit: left in place, it
+    // would keep pointing :METRO_PORT on the device at a Metro process that is about to die.
+    try {
+      adb(sdk, ['reverse', '--remove', `tcp:${METRO_PORT}`], serial);
+    } catch {
+      // already gone, or was never set up (e.g. the run died before reaching it)
+    }
     log(`leaving emulator ${serial} running — this run reused it rather than starting it`);
   }
   // Both children are `detached`, so they lead their own process groups: expo
@@ -1682,12 +1884,19 @@ if (require.main === module) {
     javaInstallHint,
     gpuModeForPlatform,
     listBootedEmulatorSerials,
-    shouldReuseRunningEmulator,
+    decideEmulatorReuse,
     abiFromRunningDevice,
+    avdNameOfRunningDevice,
     parseJUnitFlowResults,
     timestampSlug,
     collectQaOutput,
+    probeApiLevel,
+    resetArtifactLogs,
+    installDebugApk,
+    SIGNATURE_MISMATCH_INSTALL_FAILURE,
     REPO_ROOT,
     QA_OUTPUT_ROOT,
+    JUNIT_REPORT_PATH,
+    ARTIFACTS_DIR,
   };
 }

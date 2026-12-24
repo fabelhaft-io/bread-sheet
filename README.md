@@ -233,19 +233,44 @@ architecture on its own — it looks for and installs **arm64-v8a** system image
 finds the Android SDK at Android Studio's macOS default (`~/Library/Android/sdk`), and probes
 macOS's own JDK locations (`/usr/libexec/java_home`, `/Library/Java/JavaVirtualMachines`,
 Homebrew's `openjdk` formulae, and Android Studio's bundled JBR) in addition to `JAVA_HOME`/`PATH`.
-If you already have an AVD **booted** (the normal way to have one open on a Mac — start it by
-hand from Android Studio first), the runner finds and reuses it instead of booting a second one,
-and will not be the one to shut it down when the run ends, pass or fail — only an emulator this
-script itself started gets torn down. `MAESTRO_AVD=<name>` still opts out of reuse and
-boots/creates that specific AVD instead. Install Maestro the same way (`curl -Ls
+
+**If you already have an AVD booted** (the normal way to have one open on a Mac — start it by hand
+from Android Studio first), the runner finds and reuses it instead of booting a second one, and
+will not be the one to shut it down when the run ends, pass or fail — only an emulator this script
+itself started gets torn down. This is accepted the same way for **a Play Store–enabled AVD**
+(Android Studio's default image recommendation) as for a `google_apis`-only one the runner would
+have created itself; the two differ in ways the runner neither needs nor controls on a reused
+device — notably the Play Store image's own on-screen keyboard/IME behaviour (the reason the
+runner excludes Play Store images when it has to *create* an AVD itself), which can affect how
+the flows' text-input steps render, though not whether they pass. What **does** happen to a reused
+emulator, every run: the debug APK gets installed (`adb install -r`) and **BreadSheet's own app
+data gets cleared** (`adb shell pm clear <package>`) so each run starts from a logged-out, empty
+state — nothing else on the device is touched, and the emulator itself is left exactly as you
+started it. If that emulator already has an **EAS `preview` or production build** of BreadSheet
+installed, the install fails outright — a preview/production build is signed with a different
+keystore than this runner's debug build, and Android refuses to install over a package signed with
+a different certificate. The runner surfaces this as a specific, actionable error (not the generic
+"install failed") telling you to run `adb -s <serial> uninstall <package>` yourself; it **never**
+uninstalls anything on your behalf.
+
+More than one emulator already running is refused rather than guessed at — the runner lists the
+serials and asks you to either stop the others or set `MAESTRO_SERIAL=emulator-NNNN` to pick one.
+`MAESTRO_AVD=<name>` opts out of reuse entirely and boots/creates that specific AVD instead — if
+one by that name is *already* running, this fails immediately with a hint (rather than waiting out
+the full boot timeout only to collide with it). Install Maestro the same way (`curl -Ls
 "https://get.maestro.mobile.dev" | bash`) — it adds `~/.maestro/bin` to your shell's `PATH` the
 same as on Linux.
 
 > **Unverified:** the Apple Silicon path above (arm64-v8a image selection, macOS JDK discovery,
-> emulator reuse, the `-gpu auto` boot flag) was written and unit-tested (`npm test` —
+> the `-gpu auto` boot flag — expected to enable host GPU acceleration on macOS the way
+> `swiftshader_indirect`'s software rendering is the safe default everywhere else, though this has
+> not been confirmed against a real emulator window) was written and unit-tested (`npm test` —
 > `scripts/test-maestro-wiring.test.js`, which fakes the filesystem/`adb`/platform rather than
-> needing a real Mac) on a Linux machine with no Android SDK available, so it has not been
-> exercised end-to-end against a real Android Studio install. To verify on the Mac itself:
+> needing a real Mac) on a Linux machine with no Android SDK available. Emulator reuse, the
+> SIGINT/SIGTERM teardown path, and the fixes above have additionally been exercised end-to-end
+> against a fake Android SDK/adb/Maestro harness (reuse, a fresh own-boot, a mid-run SIGINT, and a
+> simulated-`darwin`/`arm64` process) — but none of that stands in for a real Android Studio
+> install on real Apple Silicon hardware. To verify on the Mac itself:
 > ```sh
 > # One-time setup
 > # 1. Install Android Studio, open its SDK Manager once (installs an arm64-v8a system image +
@@ -253,7 +278,7 @@ same as on Linux.
 > curl -Ls "https://get.maestro.mobile.dev" | bash
 > export EXPO_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
 > export EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY=<publishable-key>
-> export EXPO_PUBLIC_API_URL=<hosted dev API URL>   # a local backend does not work — see above
+> export EXPO_PUBLIC_API_URL=<hosted dev API URL>   # or a local backend — see above
 >
 > cd bread-sheet-app
 > MAESTRO_PREREQS_ONLY=1 npm run test:maestro   # should resolve SDK/JDK/Maestro/AVD in ~1s
@@ -262,14 +287,18 @@ same as on Linux.
 > Confirm: (a) it reuses the already-running emulator rather than booting a second one, and does
 > not shut it down afterwards; (b) `java -version` resolution picks a 17–21 JDK even if your
 > Android Studio JBR or Homebrew default is newer; (c) `qa-output/<timestamp>/` appears at the
-> repo root afterwards with screenshots, `maestro-report.xml`, `logs/`, and `summary.json` (no
-> env values or keys in any of them) whether the run passed or failed.
+> repo root afterwards with screenshots, `maestro-report.xml`, `logs/`, and `summary.json`
+> whether the run passed or failed; (d) Ctrl-C mid-run leaves the (reused) emulator running and
+> still writes `qa-output/`, exiting the process with code 130.
 
 Every run — pass or fail — leaves a record at **`qa-output/<timestamp>/`** at the repo root
 (git-ignored): Maestro's own screenshots/view hierarchies, its JUnit report
 (`maestro-report.xml`), this runner's `logs/emulator.log` + `logs/metro.log`, and a
 `summary.json` (tool versions, host platform/arch, the AVD/ABI/API level the flows ran against,
-and per-flow pass/fail) — never an env value or key.
+and per-flow pass/fail). Only **`summary.json`** is built field-by-field from an explicit
+allowlist and is guaranteed free of env values or keys, however the run went — the copied
+`logs/` and `maestro-report.xml` are raw tool output, unscrubbed, so don't paste those into a
+public bug report without checking them first.
 
 See [`docs/architecture/frontend.md`](docs/architecture/frontend.md) for how the suite is built
 and the full set of `MAESTRO_*` overrides.
