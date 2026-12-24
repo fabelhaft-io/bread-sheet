@@ -1,7 +1,7 @@
 import type { RatingEntry } from '@/features/ratings/types';
 import { ApiError, NetworkError, api } from '@/lib/api';
 
-import { ratingsCache } from './caches';
+import { ratingsCache, reconcileRatingsWithOutbox } from './caches';
 import {
   BASE_BACKOFF_MS,
   __resetOutboxFlushForTests,
@@ -10,7 +10,7 @@ import {
   peekOutbox,
   readOutbox,
 } from './outbox';
-import { __resetOfflineStoreForTests, setActiveCacheUser } from './store';
+import { __resetOfflineStoreForTests, getActiveCacheUser, setActiveCacheUser } from './store';
 
 jest.mock('@/lib/api');
 
@@ -40,6 +40,13 @@ jest.mock('expo-file-system/legacy', () => {
 const files = (require('expo-file-system/legacy') as { __files: Map<string, string> }).__files;
 
 const mockPost = api.post as jest.Mock;
+const mockGet = api.get as jest.Mock;
+
+/** Waits for a condition driven by a microtask queue outside this test's control. */
+async function until(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !condition(); i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  if (!condition()) throw new Error('condition never became true');
+}
 
 function savedRating(
   productId: string,
@@ -65,6 +72,11 @@ describe('rating outbox', () => {
     __resetOfflineStoreForTests();
     __resetOutboxFlushForTests();
     setActiveCacheUser('u1');
+    // Default: the post-flush revalidation GET (see `revalidateRatingsAfterFlush`
+    // in outbox.ts) mirrors whatever is already cached, i.e. "nothing changed
+    // server-side beyond what this flush itself just did" — the realistic
+    // default for tests that aren't specifically exercising that race.
+    mockGet.mockImplementation(async () => (await ratingsCache.read()) ?? []);
   });
 
   it('queues a rating and exposes it synchronously', async () => {
@@ -258,5 +270,219 @@ describe('rating outbox', () => {
     setActiveCacheUser('u1');
 
     expect(await readOutbox()).toMatchObject([{ productId: '111', taste: 7, comment: 'kept' }]);
+  });
+
+  // A queued *change* to a rating the server already has: as long as it's
+  // still queued, it must win over whatever a concurrent GET reports, in
+  // every ordering.
+  describe('queued changes to an already-synced rating', () => {
+    it('keeps the queued change visible after a 503 on the flush, not the stale GET value', async () => {
+      await ratingsCache.write([savedRating('111', 5)]); // the server's existing rating
+      mockPost.mockRejectedValue(new ApiError(503, 'Service unavailable', {}));
+      await enqueueRating({ productId: '111', taste: 8, comment: null });
+
+      const result = await flushOutbox();
+
+      expect(result.remaining).toHaveLength(1);
+      // A concurrent GET answering with the server's still-old value must
+      // not win over what's still queued.
+      const merged = reconcileRatingsWithOutbox([savedRating('111', 5)], peekOutbox(), ratingsCache.peek());
+      expect(merged[0].taste).toBe(8);
+    });
+
+    it('wins regardless of whether the GET or the POST lands first', async () => {
+      await ratingsCache.write([savedRating('111', 5)]);
+      await enqueueRating({ productId: '111', taste: 8, comment: null });
+
+      // GET before the POST has even been sent.
+      const beforePost = reconcileRatingsWithOutbox([savedRating('111', 5)], peekOutbox(), ratingsCache.peek());
+      expect(beforePost[0].taste).toBe(8);
+
+      mockPost.mockResolvedValue(savedRating('111', 8));
+      await flushOutbox();
+
+      // POST before the next GET — the server itself now agrees, and
+      // nothing is queued any more.
+      const afterPost = reconcileRatingsWithOutbox([savedRating('111', 8)], peekOutbox(), ratingsCache.peek());
+      expect(afterPost[0].taste).toBe(8);
+    });
+
+    it('keeps a newer edit made while its predecessor’s request is still in flight', async () => {
+      let resolvePost!: (value: RatingEntry) => void;
+      mockPost.mockImplementation(() => new Promise((resolve) => { resolvePost = resolve; }));
+      await enqueueRating({ productId: '111', taste: 5, comment: null });
+
+      const flushPromise = flushOutbox();
+      // The user changes the rating again before that in-flight POST resolves.
+      await enqueueRating({ productId: '111', taste: 8, comment: null });
+      resolvePost(savedRating('111', 5));
+      await flushPromise;
+
+      // The attempted request was for taste 5; the newer edit must survive
+      // both the queue and the display, not be wiped by the stale request's
+      // own "it synced" outcome.
+      expect((await readOutbox())[0]).toMatchObject({ productId: '111', taste: 8 });
+      expect((await ratingsCache.read())?.[0]).toMatchObject({ taste: 8 });
+    });
+  });
+
+  // A flush that actually changed server state (synced or dropped) must
+  // revalidate the ratings list once, from inside the flush itself.
+  describe('post-flush ratings revalidation', () => {
+    it('revalidates the ratings list exactly once after a successful sync', async () => {
+      mockPost.mockResolvedValue(savedRating('111', 7));
+      await enqueueRating({ productId: '111', taste: 7, comment: null });
+
+      await flushOutbox();
+
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(mockGet).toHaveBeenCalledWith('/api/users/me/ratings');
+    });
+
+    it('reverts the cache to the server’s state when a rating is permanently dropped, instead of leaving it looking saved', async () => {
+      // What the product screen wrote optimistically on submit — the server
+      // never actually accepted it.
+      await ratingsCache.write([savedRating('111', 99)]);
+      mockPost.mockRejectedValue(new ApiError(400, 'taste must be between 0 and 10', {}));
+      mockGet.mockResolvedValue([]); // the server has nothing for this product
+      await enqueueRating({ productId: '111', taste: 99, comment: null });
+
+      const result = await flushOutbox();
+
+      expect(result.dropped).toEqual([
+        { productId: '111', message: 'taste must be between 0 and 10' },
+      ]);
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(await ratingsCache.read()).toEqual([]);
+    });
+
+    it('keeps a *different* product still sitting in the queue through the revalidation', async () => {
+      mockPost.mockImplementation((_path: string, body: { productId: string; taste: number }) =>
+        body.productId === '111'
+          ? Promise.resolve(savedRating('111', 7))
+          : Promise.reject(new NetworkError()),
+      );
+      await ratingsCache.write([savedRating('222', 4)]);
+      await enqueueRating({ productId: '111', taste: 7, comment: null });
+      await enqueueRating({ productId: '222', taste: 4, comment: null });
+      // The revalidation GET reflects the server having just accepted 111 —
+      // 222 never got attempted this flush (the loop broke on its
+      // NetworkError), so the server still has nothing for it.
+      mockGet.mockResolvedValue([savedRating('111', 7)]);
+
+      const result = await flushOutbox();
+
+      expect(result.synced).toEqual(['111']);
+      expect(result.remaining.map((item) => item.productId)).toEqual(['222']);
+      const cached = await ratingsCache.read();
+      // 111 came back from the server itself; 222 is still queued, so its
+      // last-known entry must survive the revalidation rather than being
+      // wiped by a GET that (correctly) doesn't mention it yet.
+      expect(cached?.find((entry) => entry.product.id === '111')).toBeTruthy();
+      expect(cached?.find((entry) => entry.product.id === '222')).toMatchObject({ taste: 4 });
+    });
+
+    it('does not revalidate when a flush only backs off a transient failure', async () => {
+      mockPost.mockRejectedValue(new ApiError(503, 'Service unavailable', {}));
+      await enqueueRating({ productId: '111', taste: 7, comment: null });
+
+      await flushOutbox();
+
+      expect(mockGet).not.toHaveBeenCalled();
+    });
+
+    it('makes no request at all when the queue is empty', async () => {
+      const result = await flushOutbox();
+
+      expect(result).toEqual({ synced: [], dropped: [], remaining: [] });
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(mockGet).not.toHaveBeenCalled();
+    });
+
+    it('leaves the ratings cache alone when the revalidating GET itself fails', async () => {
+      mockPost.mockResolvedValue(savedRating('111', 8));
+      mockGet.mockRejectedValue(new NetworkError());
+      await enqueueRating({ productId: '111', taste: 8, comment: null });
+
+      await flushOutbox();
+
+      // The per-item write made during the loop itself already landed; a
+      // failed revalidation GET must not wipe or otherwise touch it.
+      expect((await ratingsCache.read())?.[0]).toMatchObject({ id: 'r-111', taste: 8 });
+    });
+
+    it('survives a cold memory mirror by reading the previous list from disk, not peek()', async () => {
+      await ratingsCache.write([savedRating('bad', 99), savedRating('good', 7)]);
+      await enqueueRating({ productId: 'bad', taste: 99, comment: null });
+      await enqueueRating({ productId: 'good', taste: 7, comment: null });
+
+      // A process restart: the queue and the ratings doc are still on disk,
+      // but nothing has read either into memory yet — the exact state a
+      // flush triggered on mount or app foreground can run in, ahead of any
+      // screen that would normally warm the memory mirror first.
+      __resetOfflineStoreForTests();
+      setActiveCacheUser('u1');
+      expect(ratingsCache.peek()).toBeNull();
+
+      mockPost.mockImplementation((_path: string, body: { productId: string }) =>
+        body.productId === 'bad'
+          ? Promise.reject(new ApiError(400, 'taste must be between 0 and 10', {}))
+          : Promise.reject(new ApiError(503, 'Service unavailable', {})),
+      );
+      mockGet.mockResolvedValue([]); // the server has neither yet
+
+      await flushOutbox();
+
+      // 'bad' was dropped, 'good' is still queued — and must still be
+      // listed, which only works if the previous cache was read from disk.
+      expect((await readOutbox()).map((item) => item.productId)).toEqual(['good']);
+      expect((await ratingsCache.read())?.map((entry) => entry.product.id)).toEqual(['good']);
+    });
+  });
+
+  describe('user switch mid-flush', () => {
+    it('does not write user A’s synced rating into user B’s ratings cache', async () => {
+      await enqueueRating({ productId: 'p', taste: 5, comment: null });
+      let release: (value: RatingEntry) => void = () => {};
+      mockPost.mockImplementation(() => new Promise<RatingEntry>((resolve) => { release = resolve; }));
+      mockGet.mockResolvedValue([savedRating('p', 5)]);
+
+      const flushing = flushOutbox();
+      await until(() => mockPost.mock.calls.length > 0);
+      // The session changes while A's POST is still in flight.
+      setActiveCacheUser('B');
+      release(savedRating('p', 5));
+      await flushing;
+
+      expect(getActiveCacheUser()).toBe('B');
+      expect(ratingsCache.peek()).toBeNull();
+      expect(await ratingsCache.read()).toBeNull();
+    });
+
+    it('does not write user A’s leftover queue into user B’s namespace on a network failure mid-flight', async () => {
+      await enqueueRating({ productId: 'p', taste: 5, comment: null });
+      await enqueueRating({ productId: 'q', taste: 6, comment: null });
+      let reject: (err: unknown) => void = () => {};
+      mockPost.mockImplementationOnce(() => new Promise((_resolve, rej) => { reject = rej; }));
+
+      const flushing = flushOutbox();
+      await until(() => mockPost.mock.calls.length > 0);
+      setActiveCacheUser('B');
+      reject(new NetworkError());
+      await flushing;
+
+      expect(getActiveCacheUser()).toBe('B');
+      expect(await readOutbox()).toEqual([]);
+    });
+
+    it('does not POST A’s queue once the session is gone before the flush starts', async () => {
+      await enqueueRating({ productId: 'p', taste: 5, comment: null });
+      setActiveCacheUser(null);
+
+      const result = await flushOutbox();
+
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(result.remaining).toEqual([]);
+    });
   });
 });

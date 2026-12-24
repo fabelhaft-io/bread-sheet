@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
@@ -44,6 +45,13 @@ interface OutboxContextValue {
   }) => Promise<void>;
   flush: () => Promise<void>;
   dismissFailures: () => void;
+  /**
+   * Bumped once per flush that synced or permanently dropped something — the
+   * only time the ratings cache was rewritten with fresh server state. A
+   * mounted consumer (the Home tab, `useMyRating`) watches this to resync
+   * from the cache with no request of its own.
+   */
+  ratingsVersion: number;
 }
 
 const OutboxContext = createContext<OutboxContextValue>({
@@ -53,6 +61,7 @@ const OutboxContext = createContext<OutboxContextValue>({
   enqueue: async () => {},
   flush: async () => {},
   dismissFailures: () => {},
+  ratingsVersion: 0,
 });
 
 export function useOutbox() {
@@ -65,13 +74,32 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
 
   const [queued, setQueued] = useState<OutboxRating[]>(() => peekOutbox());
   const [failures, setFailures] = useState<OutboxFailure[]>([]);
+  const [ratingsVersion, setRatingsVersion] = useState(0);
+
+  // Always the latest `userId`, independent of which render's `flush`
+  // closure is still awaiting its own `flushOutbox()` call.
+  const userIdRef = useRef(userId);
+  useEffect(() => {
+    userIdRef.current = userId;
+  }, [userId]);
 
   const flush = useCallback(async () => {
     if (!userId) return;
+    const startedFor = userId;
     const result = await flushOutbox();
+    // The signed-in user changed while this flush was in flight — the result
+    // belongs to whoever it started for, not to whoever is signed in now.
+    if (userIdRef.current !== startedFor) return;
     setQueued(result.remaining);
     if (result.dropped.length) {
       setFailures((prev) => [...prev, ...result.dropped]);
+    }
+    // The flush itself already rewrote the ratings cache with authoritative
+    // server state whenever something synced or was dropped (see
+    // `lib/offline/outbox.ts`) — this just tells any mounted consumer to
+    // notice, without a second request.
+    if (result.synced.length || result.dropped.length) {
+      setRatingsVersion((prev) => prev + 1);
     }
   }, [userId]);
 
@@ -104,6 +132,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
     if (!userId) {
       setQueued([]);
       setFailures([]);
+      setRatingsVersion(0);
       return;
     }
     let cancelled = false;
@@ -129,7 +158,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
 
   return (
     <OutboxContext.Provider
-      value={{ queued, failures, isQueued, enqueue, flush, dismissFailures }}
+      value={{ queued, failures, isQueued, enqueue, flush, dismissFailures, ratingsVersion }}
     >
       {children}
     </OutboxContext.Provider>

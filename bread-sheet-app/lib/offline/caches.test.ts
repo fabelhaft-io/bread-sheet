@@ -3,11 +3,13 @@ import type { RatingEntry } from '@/features/ratings/types';
 
 import {
   PRODUCT_CACHE_LIMIT,
+  type QueuedRatingIntent,
   findCachedRating,
   peekProductIdByGtin,
   productCache,
   ratingsCache,
   readProductIdByGtin,
+  reconcileRatingsWithOutbox,
   upsertCachedRating,
 } from './caches';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from './store';
@@ -63,7 +65,11 @@ function product(id: string, gtin?: string, kind: 'PACKAGED' | 'CUSTOM' = 'PACKA
   };
 }
 
-function rating(productId: string, taste: number): RatingEntry {
+function rating(
+  productId: string,
+  taste: number,
+  category: RatingEntry['category'] = null,
+): RatingEntry {
   return {
     id: `r-${productId}`,
     score: taste,
@@ -71,8 +77,16 @@ function rating(productId: string, taste: number): RatingEntry {
     comment: null,
     createdAt: '2026-07-29T00:00:00.000Z',
     product: { id: productId, kind: 'PACKAGED', name: `Product ${productId}`, brand: null, image: null },
-    category: null,
+    category,
   };
+}
+
+function queued(
+  productId: string,
+  taste: number,
+  overrides: Partial<Pick<QueuedRatingIntent, 'comment' | 'categoryId' | 'seedSlug'>> = {},
+): QueuedRatingIntent {
+  return { productId, taste, comment: null, ...overrides };
 }
 
 describe('offline caches', () => {
@@ -168,6 +182,112 @@ describe('offline caches', () => {
     it('adds a rating when the cache is empty', async () => {
       await upsertCachedRating(rating('111', 5));
       expect(await ratingsCache.read()).toHaveLength(1);
+    });
+  });
+
+  describe('reconcileRatingsWithOutbox', () => {
+    it('keeps a still-queued product’s previous cached entry when the server list lacks it', () => {
+      const previousCached = [rating('111', 8), rating('222', 3)];
+      const merged = reconcileRatingsWithOutbox([rating('222', 3)], [queued('111', 8)], previousCached);
+
+      expect(merged.map((entry) => entry.product.id)).toEqual(['111', '222']);
+      expect(merged.find((entry) => entry.product.id === '111')?.taste).toBe(8);
+    });
+
+    // A product rated 5 and changed to 8 offline: as long as the change is
+    // still queued, 8 must win even though the server still answers with 5.
+    it('lets the queued change win over a stale server entry', () => {
+      const previousCached = [rating('111', 8)];
+      const merged = reconcileRatingsWithOutbox([rating('111', 5)], [queued('111', 8)], previousCached);
+
+      expect(merged).toHaveLength(1);
+      expect(merged[0].taste).toBe(8);
+    });
+
+    it('overlays a comment-only change and leaves the taste alone', () => {
+      const merged = reconcileRatingsWithOutbox(
+        [rating('111', 8)],
+        [queued('111', 8, { comment: 'still great' })],
+        [rating('111', 8)],
+      );
+      expect(merged[0]).toMatchObject({ taste: 8, comment: 'still great' });
+    });
+
+    it('shows an explicit category clear made offline even though the server still has one', () => {
+      const merged = reconcileRatingsWithOutbox(
+        [rating('111', 8, { id: 'cat-1', name: 'Wine' })],
+        [queued('111', 8, { categoryId: null })],
+        [rating('111', 8, { id: 'cat-1', name: 'Wine' })],
+      );
+      expect(merged[0].category).toBeNull();
+    });
+
+    it('leaves the category untouched when the queued item never decided one', () => {
+      const merged = reconcileRatingsWithOutbox(
+        [rating('111', 9, { id: 'cat-1', name: 'Wine' })],
+        [queued('111', 9)],
+        [rating('111', 8, { id: 'cat-1', name: 'Wine' })],
+      );
+      expect(merged[0]).toMatchObject({ taste: 9, category: { id: 'cat-1', name: 'Wine' } });
+    });
+
+    it('shows a seed chosen offline as uncategorised until the flush materialises it', () => {
+      const merged = reconcileRatingsWithOutbox(
+        [rating('111', 7, { id: 'cat-beer', name: 'Beer' })],
+        [queued('111', 9, { seedSlug: 'wine' })],
+        null,
+      );
+      expect(merged[0].category).toBeNull();
+    });
+
+    // A queued categoryId with no name anywhere on this device (neither the
+    // cached entry nor the base) must not fall back to showing whatever
+    // category the base entry happens to have — that would misrepresent the
+    // queued choice as something the user never made.
+    it('shows a queued categoryId nobody can name as uncategorised, not the old category', () => {
+      const base = rating('111', 5, { id: 'old', name: 'Beer' });
+      const merged = reconcileRatingsWithOutbox(
+        [base],
+        [queued('111', 5, { categoryId: 'cat-wine' })],
+        [base],
+      );
+      expect(merged[0].category).toBeNull();
+    });
+
+    it('falls back to the products cache when a queued rating has no entry anywhere else', async () => {
+      await productCache('new').write({
+        id: 'new',
+        kind: 'PACKAGED',
+        name: 'Negroni',
+        brand: 'Artisan',
+        image: null,
+        description: null,
+        packaged: null,
+      });
+
+      const merged = reconcileRatingsWithOutbox([rating('other', 4)], [queued('new', 9)], null);
+
+      expect(merged.map((entry) => entry.product.id)).toEqual(['new', 'other']);
+      const recovered = merged.find((entry) => entry.product.id === 'new');
+      expect(recovered).toMatchObject({ taste: 9, product: { name: 'Negroni', brand: 'Artisan' } });
+    });
+
+    it('still drops a queued rating this device has never cached anywhere, including the products cache', () => {
+      const merged = reconcileRatingsWithOutbox([rating('other', 4)], [queued('new', 9)], null);
+      expect(merged.map((entry) => entry.product.id)).toEqual(['other']);
+    });
+
+    it('returns the server list unchanged when nothing is queued', () => {
+      const server = [rating('111', 8)];
+      expect(reconcileRatingsWithOutbox(server, [], [rating('111', 8)])).toBe(server);
+    });
+
+    it('does not inject anything for a queued product this device never cached', () => {
+      // Defensive: a queued id with nothing in `previousCached` (should not
+      // happen in practice — the optimistic write always precedes the
+      // enqueue — but must not crash or inject a hole).
+      const merged = reconcileRatingsWithOutbox([rating('222', 3)], [queued('999', 4)], [rating('222', 3)]);
+      expect(merged).toEqual([rating('222', 3)]);
     });
   });
 });

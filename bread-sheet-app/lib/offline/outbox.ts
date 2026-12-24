@@ -1,8 +1,8 @@
 import type { RatingEntry } from '@/features/ratings/types';
 import { ApiError, NetworkError, api } from '@/lib/api';
 
-import { upsertCachedRating } from './caches';
-import { peekCache, readCache, writeCache } from './store';
+import { ratingsCache, reconcileRatingsWithOutbox, upsertCachedRating } from './caches';
+import { getActiveCacheUser, peekCache, readCache, writeCache } from './store';
 
 /**
  * Persisted write queue for ratings (P8-004).
@@ -78,6 +78,21 @@ function isPermanent(err: unknown): err is ApiError {
   return err.status >= 400 && err.status < 500;
 }
 
+/** Whether two queued items represent the same user intent. */
+function sameIntent(a: OutboxRating, b: OutboxRating): boolean {
+  return (
+    a.taste === b.taste &&
+    a.comment === b.comment &&
+    a.categoryId === b.categoryId &&
+    a.seedSlug === b.seedSlug
+  );
+}
+
+type FlushOutcome =
+  | { kind: 'synced' }
+  | { kind: 'dropped' }
+  | { kind: 'retry'; attempts: number; nextAttemptAt: number };
+
 /** Synchronous view of the queue, for first-frame "not yet synced" markers. */
 export function peekOutbox(): OutboxRating[] {
   return peekCache<OutboxRating[]>(OUTBOX_DOC) ?? [];
@@ -135,19 +150,25 @@ export function flushOutbox(): Promise<FlushResult> {
 }
 
 async function runFlush(): Promise<FlushResult> {
+  // Captured once: every write this pass makes must be checked against it,
+  // and attempting further items must stop the moment it no longer matches
+  // — a session change mid-flush must never let one user's rating land in
+  // another's cache or outbox.
+  const flushUserId = getActiveCacheUser();
   const queue = await readOutbox();
   if (queue.length === 0) return { synced: [], dropped: [], remaining: [] };
 
   const now = Date.now();
   const synced: string[] = [];
   const dropped: OutboxFailure[] = [];
-  const remaining: OutboxRating[] = [];
+  // Keyed by productId, applied onto a fresh re-read of the queue below —
+  // never onto this snapshot directly, so a re-enqueue that lands while this
+  // item's own request is still in flight is never discarded.
+  const outcomes = new Map<string, FlushOutcome>();
 
   for (const item of queue) {
-    if (item.nextAttemptAt > now) {
-      remaining.push(item);
-      continue;
-    }
+    if (getActiveCacheUser() !== flushUserId) break;
+    if (item.nextAttemptAt > now) continue;
     try {
       const saved = await api.post<RatingEntry>('/api/ratings', {
         productId: item.productId,
@@ -156,30 +177,97 @@ async function runFlush(): Promise<FlushResult> {
         categoryId: item.categoryId,
         seedSlug: item.seedSlug,
       });
+      if (getActiveCacheUser() !== flushUserId) break;
       synced.push(item.productId);
+      outcomes.set(item.productId, { kind: 'synced' });
       // Replace the optimistic local entry with what the server stored, so ids
       // and timestamps stop being made up.
       if (saved?.product?.id) await upsertCachedRating(saved);
     } catch (err) {
+      if (getActiveCacheUser() !== flushUserId) break;
       if (err instanceof NetworkError) {
         // Still offline — stop early, the rest of the queue would fail too.
-        remaining.push(item, ...queue.slice(queue.indexOf(item) + 1));
         break;
       }
       if (isPermanent(err)) {
         dropped.push({ productId: item.productId, message: err.message });
+        outcomes.set(item.productId, { kind: 'dropped' });
         continue;
       }
-      remaining.push({
-        ...item,
+      outcomes.set(item.productId, {
+        kind: 'retry',
         attempts: item.attempts + 1,
         nextAttemptAt: Date.now() + backoffFor(item.attempts),
       });
     }
   }
 
+  if (getActiveCacheUser() !== flushUserId) {
+    // The session moved on mid-flush. This pass's bookkeeping belongs to the
+    // user it started for; leave their on-disk queue exactly as it was
+    // (a synced item simply gets re-sent next time, which the server's
+    // upsert makes harmless) rather than writing a mix of the two users'
+    // state into either one's namespace.
+    return { synced, dropped, remaining: [] };
+  }
+
+  const attempted = new Map(queue.map((item) => [item.productId, item]));
+  const latest = await readOutbox();
+  const remaining = latest.flatMap((current) => {
+    const attemptedItem = attempted.get(current.productId);
+    const outcome =
+      attemptedItem && sameIntent(attemptedItem, current) ? outcomes.get(current.productId) : undefined;
+    if (!outcome) return [current];
+    if (outcome.kind === 'retry') {
+      return [{ ...current, attempts: outcome.attempts, nextAttemptAt: outcome.nextAttemptAt }];
+    }
+    return [];
+  });
+
   await writeCache(OUTBOX_DOC, remaining);
+
+  // A sync or a drop is the only time server state actually changed, so it's
+  // the only time an extra request is worth it. Doing this here — inside the
+  // flush — keeps the ratings cache authoritative regardless of which
+  // screen, if any, is mounted.
+  if (synced.length > 0 || dropped.length > 0) {
+    await revalidateRatingsAfterFlush(remaining, flushUserId);
+  }
+
   return { synced, dropped, remaining };
+}
+
+/**
+ * Re-fetches the ratings list once and reconciles it against whatever is
+ * still queued — replacing a synced rating's made-up local id with the
+ * server's real one, and reverting a dropped rating to the server's actual
+ * state (no longer queued, so nothing re-injects it).
+ */
+async function revalidateRatingsAfterFlush(
+  remaining: OutboxRating[],
+  flushUserId: string | null,
+): Promise<void> {
+  if (!flushUserId) return;
+  let fresh: RatingEntry[];
+  try {
+    fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
+  } catch {
+    // The next natural revalidation (a mount, a foreground, a pull-to-refresh)
+    // will retry this; must not throw, or it would take down a flush that
+    // already succeeded.
+    return;
+  }
+  // The active user may have changed while the request was in flight — never
+  // let one user's ratings land in another's cache.
+  if (getActiveCacheUser() !== flushUserId) return;
+  // Disk, not the memory mirror: this can run before any screen has ever
+  // read the ratings cache this process (a flush on mount or app foreground,
+  // ahead of the screen that would normally warm it), and an empty mirror
+  // read as "nothing was cached" would erase a still-queued rating that is
+  // in fact sitting on disk.
+  const previousCached = await ratingsCache.read();
+  const merged = reconcileRatingsWithOutbox(fresh, remaining, previousCached);
+  await ratingsCache.write(merged);
 }
 
 /** Reset the shared flush guard. Tests only. */

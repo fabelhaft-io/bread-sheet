@@ -40,7 +40,8 @@ import { useProductSearch } from '@/hooks/use-product-search';
 import { useSession } from '@/hooks/use-session';
 import { useRecentProducts, RecentProduct } from '@/hooks/use-recent-products';
 import { api } from '@/lib/api';
-import { categoryFilterCache, ratingsCache } from '@/lib/offline/caches';
+import { categoryFilterCache, ratingsCache, reconcileRatingsWithOutbox } from '@/lib/offline/caches';
+import { peekOutbox } from '@/lib/offline/outbox';
 import { formatApiError, OFFLINE_MESSAGE } from '@/lib/format-error';
 
 /** TICKET-P6-008 — the search bar's scope toggle. Defaults to "Mine". */
@@ -543,11 +544,17 @@ export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const { session, isAnonymous } = useSession();
   const { recentProducts } = useRecentProducts();
-  const { isQueued, failures, dismissFailures, flush } = useOutbox();
+  const { isQueued, failures, dismissFailures, flush, ratingsVersion } = useOutbox();
 
   const userId = session?.user.id ?? null;
 
-  const fetchRatings = useCallback(() => api.get<RatingEntry[]>('/api/users/me/ratings'), []);
+  // A rating still queued — new, or a change to one the server already has —
+  // must survive this fetch regardless of request ordering; reads the queue
+  // and cache synchronously at response time, not a value captured earlier.
+  const fetchRatings = useCallback(async () => {
+    const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
+    return reconcileRatingsWithOutbox(fresh, peekOutbox(), ratingsCache.peek());
+  }, []);
 
   // Anonymous sessions are no longer skipped (P8-003): their ratings live on
   // the server under their anonymous user id, and now that the session survives
@@ -558,11 +565,24 @@ export default function HomeScreen() {
     isOffline,
     error: ratingsError,
     refresh,
+    reseed,
   } = useCachedResource<RatingEntry[]>({
     key: userId ? `ratings:${userId}` : null,
     cache: ratingsCache,
     fetcher: fetchRatings,
   });
+
+  // The outbox's own post-flush revalidation already rewrote the cache
+  // whenever a flush synced or dropped something — this just notices and
+  // re-paints from it, no request of its own. The ref skips the very first
+  // render, since a version already nonzero at mount was already picked up
+  // by the fetch above.
+  const seenRatingsVersion = useRef(ratingsVersion);
+  useEffect(() => {
+    if (seenRatingsVersion.current === ratingsVersion) return;
+    seenRatingsVersion.current = ratingsVersion;
+    reseed();
+  }, [ratingsVersion, reseed]);
 
   const [refreshing, setRefreshing] = useState(false);
   // Manual barcode entry (P6-006) — an add path that never touches the camera.
@@ -672,9 +692,14 @@ export default function HomeScreen() {
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
-    // A pull-to-refresh is also the clearest "I expect to be online now"
-    // signal we get without a connectivity library — drain the outbox too.
-    await Promise.all([refresh(), flush()]);
+    // Drain the outbox *before* refreshing, not concurrently with it, and
+    // refresh regardless of whether the flush itself rejects.
+    try {
+      await flush();
+    } catch {
+      // refresh() below runs either way.
+    }
+    await refresh();
     setRefreshing(false);
   }, [refresh, flush]);
 
