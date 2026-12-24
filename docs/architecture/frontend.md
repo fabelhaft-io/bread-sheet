@@ -938,3 +938,81 @@ restricted-native-access rule. A floor-only check accepted JDK 26 and spent 10m3
 on a build that could not succeed. `MAESTRO_MAX_JAVA` raises the ceiling if a newer
 AGP supports it. On a machine missing a prerequisite the runner names
 exactly which one and how to fix it (exit 2).
+
+### Apple Silicon (macOS/arm64) support
+
+The runner follows the host's own architecture rather than assuming the CI/Linux default —
+`abiForArch(os.arch())` maps `arm64` → `arm64-v8a`, `x64` → `x86_64`; `defaultSystemImage()` and
+`installedSystemImages(sdk, abi)` both key off that result (`HOST_ABI`), so an Apple Silicon
+Mac installs/discovers `system-images;android-35;google_apis;arm64-v8a` and never reaches for an
+x86_64 image that would only run there under Rosetta. `MAESTRO_SYSTEM_IMAGE` still overrides
+either default outright. **JDK discovery** gained macOS-specific sources, tried in addition to
+(not instead of) `JAVA_HOME`/`PATH`/the existing Linux `/usr/lib/jvm` scan: every entry under
+`/Library/Java/JavaVirtualMachines` (the `.jdk` bundle layout —
+`<name>.jdk/Contents/Home/bin/java`, not the flat `<name>/bin/java` of `/usr/lib/jvm`), every
+Homebrew `openjdk`/`openjdk@<N>` formula under `/opt/homebrew`, `/usr/local` and
+`~/.homebrew` (`libexec/openjdk.jdk/Contents/Home/bin/java`), and `/usr/libexec/java_home -V`'s
+own JVM registry (parsed by `parseJavaHomeDashV`, since that's a subprocess call rather than a
+filesystem read and so isn't part of the pure candidate list below). The same 17–21 range check
+(`isUsableJavaMajor`) applies to every candidate regardless of source — Android Studio's bundled
+JBR or a Homebrew `openjdk` default can easily be newer than AGP supports, same as on Linux.
+`resolveAndroidSdk()` also tries `~/Library/Android/sdk` (Android Studio's macOS default) ahead
+of the Linux `~/Android/Sdk` path. The emulator's `-gpu` boot flag follows platform too
+(`gpuModeForPlatform`): `swiftshader_indirect` (pure software rendering — correct for a
+GitHub-hosted runner with no GPU) on Linux, `auto` on macOS (lets the emulator pick its own
+best headless-capable backend on real hardware instead of forcing software rendering onto a
+host that has a GPU to offer); `MAESTRO_EMULATOR_GPU` overrides either.
+
+All of this is structured as pure decision functions taking `platform`/`arch`/`homedir` (and, for
+the filesystem-scanning ones, an injectable `fsImpl`) rather than reading `os`/`fs` directly —
+`abiForArch`, `defaultSystemImage`, `androidSdkCandidates`, `macJvmCandidates`,
+`homebrewJavaCandidates`, `javaCandidateList`, `gpuModeForPlatform` — so macOS-arm64, a Mac with
+no JDK installed at all, and Linux x64 are each exercised directly from `jest`
+(`scripts/test-maestro-wiring.test.js`) without needing the hardware in question. **Unverified
+end-to-end:** this was written and unit-tested on a Linux machine with no Android SDK available
+at all, so it has not been exercised against a real Android Studio install, a real
+`/usr/libexec/java_home`, or a real arm64-v8a emulator boot. See README.md § Native E2E for the
+exact commands to verify on the Mac itself.
+
+### Reusing an already-running emulator
+
+A developer running this on a Mac normally already has an emulator open — started by hand from
+Android Studio, since this script cannot assume cmdline-tools or "the right AVD" exist there the
+way CI's image guarantees. `listBootedEmulatorSerials(sdk)` (filtered to `emulator-*` serials
+only — a physical phone's serial never matches that prefix, so one is never a candidate, with or
+without `sys.boot_completed`) finds any already-booted emulator, and
+`shouldReuseRunningEmulator({ bootedSerials, explicitAvdRequested })` is the pure decision: reuse
+the first one found, unless `MAESTRO_AVD` was set — naming an AVD is a request for *that* AVD,
+which already opts `ensureAvd()`'s own "fall back to whatever AVD exists" out, and does the same
+here. On reuse, the target ABI is read straight off the live device
+(`abiFromRunningDevice` → `adb shell getprop ro.product.cpu.abi`) rather than an AVD config file
+on disk, since the AVD that produced it isn't necessarily one this script knows anything about;
+`ensureAvd()`/`bootEmulator()` are skipped entirely, and only the debug APK still gets built
+(unless `MAESTRO_APK` supplies one) and installed.
+
+The flip side is `teardown()`'s `startedEmulator` flag: `adb emu kill` only runs when this
+script itself booted the emulator (`startedEmulator = true` in every branch that calls
+`bootEmulator()`; reuse never sets it). A reused emulator is left running exactly as the user
+left it, whether the flows passed, failed, or the run died partway through — this is enforced by
+the `finally` block unconditionally calling `teardown()` with that flag, the same path that
+already guaranteed Metro's process group always gets killed.
+
+### qa-output capture
+
+Every run — pass or fail, reached once the runner gets past prerequisites and starts the actual
+flows — writes a readable record to **`qa-output/<timestamp>/`** at the *repo root* (a sibling of
+`bread-sheet-app/`, `server/` and `terraform/`, gitignored there, not inside the app package):
+Maestro's own screenshots + view hierarchies (copied from its newest `~/.maestro/tests/<run>/`
+directory), its JUnit report (`maestro test` is now invoked with `--format junit --output`
+pointed at `e2e/maestro/artifacts/maestro-report.xml`, copied in alongside), this runner's own
+`logs/emulator.log` + `logs/metro.log`, and a `summary.json` built by `collectQaOutput()`:
+Node/Maestro/Java versions, host `platform`/`arch`, the AVD label (or `reused:<serial>`)/ABI/API
+level the flows actually ran against, `reusedExistingEmulator`, and per-flow pass/fail parsed out
+of the JUnit XML by a small hand-rolled `parseJUnitFlowResults` (no XML dependency for one small,
+fixed shape). Deliberately **never** an env var's value, a token, or a full command line — only
+identifiers. `collectQaOutput()` is wrapped in its own try/catch and called from `main`'s
+`finally`, so a problem writing qa-output (a full disk, a permissions issue) can never mask the
+run's real exit code or crash a passing run. **Unverified:** the `--format junit` flag's effect
+on Maestro's live console progress output has not been observed against a real Maestro CLI
+install (no Android SDK/Maestro available in the environment this was built in); the run's exit
+code is unaffected either way, since that always reflects Maestro's own process exit status.

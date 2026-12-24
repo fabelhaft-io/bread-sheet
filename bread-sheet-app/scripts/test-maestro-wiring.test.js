@@ -633,4 +633,322 @@ describe('runner regressions (TICKET-P9-003)', () => {
     });
   });
 
+  // Apple Silicon / macOS support — the runner was hardcoded to x86_64 (default image,
+  // discovery, sdkmanager hints) and only probed Linux-shaped JDK/SDK locations. These three
+  // scenarios are the ones that matter: macOS arm64 (the owner's actual machine), macOS with no
+  // JDK at all (so the failure path stays clear, never silently empty), and Linux x64 unchanged
+  // (so CI, which never sets a platform override, keeps its existing behaviour byte-for-byte).
+  describe('host arch awareness (Apple Silicon)', () => {
+    test('the default system image follows the host ABI, not a hardcoded x86_64', () => {
+      expect(runner.abiForArch('arm64')).toBe('arm64-v8a');
+      expect(runner.abiForArch('x64')).toBe('x86_64');
+      expect(runner.abiForArch('ia32')).toBeNull();
+
+      expect(runner.defaultSystemImage('arm64')).toBe('system-images;android-35;google_apis;arm64-v8a');
+      // Linux x64 (and CI) unchanged: the exact string this suite always booted.
+      expect(runner.defaultSystemImage('x64')).toBe('system-images;android-35;google_apis;x86_64');
+    });
+
+    test('installedSystemImages discovers arm64-v8a images when asked for that ABI', () => {
+      const sdk = fs.mkdtempSync(path.join(os.tmpdir(), 'arm-sdk-'));
+      fs.mkdirSync(path.join(sdk, 'system-images', 'android-35', 'google_apis', 'arm64-v8a'), { recursive: true });
+      fs.mkdirSync(path.join(sdk, 'system-images', 'android-35', 'google_apis', 'x86_64'), { recursive: true });
+
+      expect(runner.installedSystemImages(sdk, 'arm64-v8a').map((i) => i.image)).toEqual([
+        'system-images;android-35;google_apis;arm64-v8a',
+      ]);
+      // Default (no abi argument) is unchanged — still x86_64, the historical/CI behaviour.
+      expect(runner.installedSystemImages(sdk).map((i) => i.image)).toEqual([
+        'system-images;android-35;google_apis;x86_64',
+      ]);
+    });
+
+    test('Android SDK candidates add the macOS default path ahead of the Linux one', () => {
+      const home = '/Users/dev';
+      const mac = runner.androidSdkCandidates('darwin', home);
+      expect(mac[0]).toBe(path.join(home, 'Library', 'Android', 'sdk'));
+      expect(mac).toEqual(expect.arrayContaining([path.join(home, 'Android', 'Sdk')]));
+
+      // Linux unchanged: the exact candidate list this suite always probed.
+      const linux = runner.androidSdkCandidates('linux', home);
+      expect(linux).toEqual([
+        path.join(home, 'Android', 'Sdk'),
+        '/usr/local/lib/android/sdk',
+        '/usr/local/android-sdk',
+        '/opt/android-sdk',
+        '/opt/android/sdk',
+      ]);
+      expect(linux).not.toContain(path.join(home, 'Library', 'Android', 'sdk'));
+    });
+
+    function fakeFs(tree) {
+      // `tree`: Map of dir -> array of entry names (readdirSync), plus a Set of paths that exist.
+      return {
+        readdirSync: (p) => {
+          if (tree.dirs.has(p)) return tree.dirs.get(p);
+          const err = new Error(`ENOENT: ${p}`);
+          err.code = 'ENOENT';
+          throw err;
+        },
+        existsSync: (p) => tree.files.has(p),
+      };
+    }
+
+    test('macOS JVM discovery reads /Library/Java/JavaVirtualMachines, the .jdk bundle layout', () => {
+      const root = '/Library/Java/JavaVirtualMachines';
+      const java = path.join(root, 'temurin-21.jdk', 'Contents', 'Home', 'bin', 'java');
+      const fsImpl = fakeFs({
+        dirs: new Map([[root, ['temurin-21.jdk', 'not-a-jdk']]]),
+        files: new Set([java]),
+      });
+      expect(runner.macJvmCandidates(fsImpl)).toEqual([java]);
+    });
+
+    test('macOS without a JDK at all: every macOS source comes back empty, not an error', () => {
+      const fsImpl = fakeFs({ dirs: new Map(), files: new Set() });
+      expect(runner.macJvmCandidates(fsImpl)).toEqual([]);
+      expect(runner.homebrewJavaCandidates('/Users/dev', fsImpl)).toEqual([]);
+      // The full composed list falls back to the static candidates only — no crash, no
+      // fabricated path — when platform is darwin, env carries no JAVA_HOME, and fs finds
+      // nothing anywhere this function looks.
+      const list = runner.javaCandidateList('darwin', '/Users/dev', {}, fsImpl);
+      expect(list).toEqual([
+        'java',
+        path.join('/Users/dev', 'android-studio', 'jbr', 'bin', 'java'),
+        '/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/java',
+      ]);
+    });
+
+    test('Homebrew JVM discovery covers Apple Silicon, Intel and a home-directory prefix', () => {
+      const home = '/Users/dev';
+      for (const prefix of runner.homebrewPrefixes(home)) {
+        expect([ '/opt/homebrew', '/usr/local', path.join(home, '.homebrew') ]).toContain(prefix);
+      }
+      const prefix = '/opt/homebrew';
+      const javaBundle = path.join(prefix, 'opt', 'openjdk@21', 'libexec', 'openjdk.jdk', 'Contents', 'Home', 'bin', 'java');
+      const fsImpl = fakeFs({
+        dirs: new Map([[path.join(prefix, 'opt'), ['openjdk@21', 'something-else']]]),
+        files: new Set([javaBundle]),
+      });
+      expect(runner.homebrewJavaCandidates(home, fsImpl)).toEqual([javaBundle]);
+    });
+
+    test('javaCandidateList on Linux x64 is unchanged — no macOS-only sources leak in', () => {
+      const list = runner.javaCandidateList('linux', '/home/dev', { JAVA_HOME: '/usr/lib/jvm/x' });
+      expect(list[0]).toBe(path.join('/usr/lib/jvm/x', 'bin', 'java'));
+      expect(list).toContain('java');
+      expect(list).toContain('/opt/android-studio/jbr/bin/java');
+      // No Homebrew/.jdk-bundle paths — those only make sense on macOS.
+      expect(list.some((p) => p.includes('Library/Java/JavaVirtualMachines'))).toBe(false);
+      expect(list.some((p) => p.includes('openjdk.jdk'))).toBe(false);
+    });
+
+    test('parses /usr/libexec/java_home -V output into JAVA_HOME paths', () => {
+      const output = [
+        'Matching Java Virtual Machines (2):',
+        '    21.0.1 (arm64) "Eclipse Adoptium" - "OpenJDK 21.0.1" /Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home',
+        '    17.0.9 (arm64) "Eclipse Adoptium" - "OpenJDK 17.0.9" /Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home',
+        '/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home',
+        '',
+      ].join('\n');
+      expect(runner.parseJavaHomeDashV(output)).toEqual([
+        '/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home',
+        '/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home',
+      ]);
+    });
+
+    test('a platform-aware JDK install hint distinguishes macOS from Linux', () => {
+      expect(runner.javaInstallHint('darwin')).toMatch(/brew install/);
+      expect(runner.javaInstallHint('linux')).toMatch(/apt install|pacman/);
+    });
+
+    test('GPU mode: software rendering on Linux/CI, host-accelerated "auto" on macOS, override wins either way', () => {
+      expect(runner.gpuModeForPlatform('linux', undefined)).toBe('swiftshader_indirect');
+      expect(runner.gpuModeForPlatform('darwin', undefined)).toBe('auto');
+      expect(runner.gpuModeForPlatform('darwin', 'swiftshader_indirect')).toBe('swiftshader_indirect');
+      expect(runner.gpuModeForPlatform('linux', 'host')).toBe('host');
+    });
+  });
+
+  // Reusing an already-running emulator (Apple Silicon support): a Mac owner starts the AVD
+  // themselves from Android Studio, so this script must find and use it rather than booting a
+  // second one — and must never be the one to shut down an emulator it did not start.
+  describe('reusing an already-running emulator', () => {
+    test('prefers the first already-booted emulator when none is explicitly requested', () => {
+      expect(
+        runner.shouldReuseRunningEmulator({ bootedSerials: ['emulator-5554'], explicitAvdRequested: false })
+      ).toBe('emulator-5554');
+    });
+
+    test('an explicit MAESTRO_AVD opts out of reuse, same as it opts ensureAvd() out of its own fallback', () => {
+      expect(
+        runner.shouldReuseRunningEmulator({ bootedSerials: ['emulator-5554'], explicitAvdRequested: true })
+      ).toBeNull();
+    });
+
+    test('nothing running means nothing to reuse', () => {
+      expect(
+        runner.shouldReuseRunningEmulator({ bootedSerials: [], explicitAvdRequested: false })
+      ).toBeNull();
+    });
+
+    /** A fake `adb` binary whose behaviour depends on the arguments it was called with. */
+    function fakeAdbSdk({ devicesOutput, bootedSerials = [], abiBySerial = {} }) {
+      const sdk = fs.mkdtempSync(path.join(os.tmpdir(), 'reuse-sdk-'));
+      fs.mkdirSync(path.join(sdk, 'platform-tools'), { recursive: true });
+      const bin = path.join(sdk, 'platform-tools', 'adb');
+      const script = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'devices') {
+  process.stdout.write(${JSON.stringify(devicesOutput)});
+  process.exit(0);
+}
+// args: [-s, <serial>, shell, getprop, <prop>]
+const serial = args[0] === '-s' ? args[1] : null;
+const prop = args[args.length - 1];
+if (prop === 'sys.boot_completed') {
+  process.stdout.write(${JSON.stringify(bootedSerials)}.includes(serial) ? '1\\n' : '0\\n');
+  process.exit(0);
+}
+if (prop === 'ro.product.cpu.abi') {
+  process.stdout.write((${JSON.stringify(abiBySerial)}[serial] || '') + '\\n');
+  process.exit(0);
+}
+process.exit(1);
+`;
+      fs.writeFileSync(bin, script);
+      fs.chmodSync(bin, 0o755);
+      return sdk;
+    }
+
+    test('listBootedEmulatorSerials only reports emulator-* serials that answer boot_completed=1', () => {
+      const sdk = fakeAdbSdk({
+        devicesOutput: 'List of devices attached\nemulator-5554\tdevice\nemulator-5556\tdevice\n\n',
+        bootedSerials: ['emulator-5554'],
+      });
+      expect(runner.listBootedEmulatorSerials(sdk)).toEqual(['emulator-5554']);
+    });
+
+    test('a physical phone (a non emulator-* serial) is never offered for reuse', () => {
+      const sdk = fakeAdbSdk({
+        devicesOutput: 'List of devices attached\nR58N90ABCDE\tdevice\n\n',
+        bootedSerials: ['R58N90ABCDE'], // even if it answered boot_completed, it is not emulator-*
+      });
+      expect(runner.listBootedEmulatorSerials(sdk)).toEqual([]);
+    });
+
+    test('abiFromRunningDevice reads the live device, not an AVD config file on disk', () => {
+      const sdk = fakeAdbSdk({
+        devicesOutput: 'List of devices attached\nemulator-5554\tdevice\n\n',
+        bootedSerials: ['emulator-5554'],
+        abiBySerial: { 'emulator-5554': 'arm64-v8a' },
+      });
+      expect(runner.abiFromRunningDevice(sdk, 'emulator-5554')).toBe('arm64-v8a');
+    });
+
+    test('abiFromRunningDevice returns null for a value Gradle would not accept, not a crash', () => {
+      const sdk = fakeAdbSdk({
+        devicesOutput: 'List of devices attached\nemulator-5554\tdevice\n\n',
+        bootedSerials: ['emulator-5554'],
+        abiBySerial: { 'emulator-5554': 'nonsense' },
+      });
+      expect(runner.abiFromRunningDevice(sdk, 'emulator-5554')).toBeNull();
+    });
+
+    test('teardown only kills the emulator this run started', () => {
+      // Structural guard: reuse must gate the `adb emu kill` call, not just skip tracking a
+      // child process (a reused emulator has no emulatorChild either way).
+      const code = codeOnly(RUNNER_SRC);
+      const fn = code.slice(code.indexOf('function teardown('), code.indexOf('function teardown(') + 600);
+      expect(fn).toMatch(/if \(startedEmulator\)/);
+      expect(fn).toMatch(/'emu', 'kill'/);
+    });
+
+    test("main() never boots when reuse is available, and never leaves a reused emulator's ABI unread", () => {
+      const code = codeOnly(RUNNER_SRC);
+      expect(code).toMatch(/const reuseSerial = shouldReuseRunningEmulator\(/);
+      expect(code).toMatch(/if \(reuseSerial\) \{/);
+      expect(code).toMatch(/targetAbi = abiFromRunningDevice\(sdk, reuseSerial\)/);
+    });
+  });
+
+  // qa-output/<timestamp>/ at the repo root — a readable run record (screenshots, Maestro's
+  // own report, our emulator/Metro logs, a secrets-free summary.json) for every run, pass or
+  // fail, without hunting through ~/.maestro or the gitignored e2e/maestro/artifacts/.
+  describe('qa-output capture', () => {
+    test('timestamps are filesystem-safe (no colons)', () => {
+      const slug = runner.timestampSlug(new Date('2026-12-24T10:30:00.000Z'));
+      expect(slug).toBe('2026-12-24T10-30-00-000Z');
+      expect(slug).not.toMatch(/[:]/);
+    });
+
+    test('parses pass/fail per flow out of a JUnit report, without an XML dependency', () => {
+      const xml = `<?xml version="1.0"?>
+<testsuites>
+  <testsuite name="e2e/maestro">
+    <testcase name="barcode-scan.yaml" time="12.3" />
+    <testcase name="manual-entry.yaml" time="8.1">
+      <failure message="element not found">stack trace here</failure>
+    </testcase>
+  </testsuite>
+</testsuites>`;
+      expect(runner.parseJUnitFlowResults(xml)).toEqual([
+        { name: 'barcode-scan.yaml', passed: true },
+        { name: 'manual-entry.yaml', passed: false },
+      ]);
+    });
+
+    test('an unparsable/missing report yields no flow list rather than a crash', () => {
+      expect(runner.parseJUnitFlowResults('')).toEqual([]);
+      expect(runner.parseJUnitFlowResults(undefined)).toEqual([]);
+    });
+
+    test('qa-output/ lives at the repo root (a sibling of bread-sheet-app/), not inside it', () => {
+      expect(runner.REPO_ROOT).toBe(path.resolve(ROOT, '..'));
+      expect(runner.QA_OUTPUT_ROOT).toBe(path.join(runner.REPO_ROOT, 'qa-output'));
+    });
+
+    test('root .gitignore excludes qa-output/', () => {
+      const gitignore = fs.readFileSync(path.join(runner.REPO_ROOT, '.gitignore'), 'utf8');
+      expect(gitignore).toMatch(/(^|\n)\/?qa-output\//);
+    });
+
+    test('collectQaOutput writes a summary.json with no secret/env values, and never throws', () => {
+      const timestamp = `test-${Date.now()}`;
+      const dir = path.join(runner.QA_OUTPUT_ROOT, timestamp);
+      try {
+        expect(() =>
+          runner.collectQaOutput({
+            timestamp,
+            maestroPath: null,
+            javaPath: null,
+            serial: null,
+            sdk: null,
+            avdLabel: 'breadsheet-e2e',
+            targetAbi: 'arm64-v8a',
+            exitCode: 1,
+            reusedExistingEmulator: false,
+            ranFlows: false,
+          })
+        ).not.toThrow();
+
+        const summaryPath = path.join(dir, 'summary.json');
+        expect(fs.existsSync(summaryPath)).toBe(true);
+        const raw = fs.readFileSync(summaryPath, 'utf8');
+        const summary = JSON.parse(raw);
+        expect(summary).toMatchObject({
+          timestamp,
+          emulator: { avd: 'breadsheet-e2e', abi: 'arm64-v8a', reusedExistingEmulator: false },
+          exitCode: 1,
+          ranFlows: false,
+        });
+        // Never a credential, a token, or an EXPO_PUBLIC_* value, however this ran.
+        expect(raw).not.toMatch(/EXPO_PUBLIC/);
+        expect(raw).not.toMatch(/SUPABASE/i);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
 });

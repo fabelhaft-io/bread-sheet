@@ -56,7 +56,8 @@
   above, which runs a local Supabase stack. The specs don't use the hosted project; the Supabase
   CLI comes via `npx`. See [Web E2E](#web-e2e-playwright)
 * *Only for the native E2E suite (`npm run test:maestro`):* a **JDK 17–21**, an **Android SDK**,
-  and the [Maestro](https://maestro.mobile.dev) CLI — see [Native E2E](#native-e2e-camera--barcode-scan)
+  and the [Maestro](https://maestro.mobile.dev) CLI — see [Native E2E](#native-e2e-camera--barcode-scan).
+  Works on Linux and on Apple Silicon (macOS/arm64) via Android Studio.
 
 ### 1. Clone the repository
 
@@ -218,6 +219,56 @@ flows run against a hosted Supabase project and the deployed dev API (CI's Maest
 `EXPO_PUBLIC_*` repo variables), because the product lookup needs a reachable backend. A
 dedicated throwaway project is the sensible choice. **Budget 10–40 minutes for the first run:** the initial `expo prebuild` +
 Gradle build downloads the Android toolchain. Later runs are far quicker.
+
+A local backend does **not** currently work as that reachable backend: there is no
+`usesCleartextTraffic` override or network security config anywhere in this repo's
+`app.json`/`expo-build-properties` config, so Android's default (blocking plain `http://`
+traffic on a targetSdkVersion this high) applies to the debug build the same as a release one —
+pointing `EXPO_PUBLIC_API_URL` at `http://10.0.2.2:3000` fails at the socket, not at the app. Use
+a hosted dev/throwaway backend (as above) until that config is added as its own change.
+
+**On Apple Silicon (macOS, arm64):** the same two commands work. The runner follows the host
+architecture on its own — it looks for and installs **arm64-v8a** system images (not x86_64),
+finds the Android SDK at Android Studio's macOS default (`~/Library/Android/sdk`), and probes
+macOS's own JDK locations (`/usr/libexec/java_home`, `/Library/Java/JavaVirtualMachines`,
+Homebrew's `openjdk` formulae, and Android Studio's bundled JBR) in addition to `JAVA_HOME`/`PATH`.
+If you already have an AVD **booted** (the normal way to have one open on a Mac — start it by
+hand from Android Studio first), the runner finds and reuses it instead of booting a second one,
+and will not be the one to shut it down when the run ends, pass or fail — only an emulator this
+script itself started gets torn down. `MAESTRO_AVD=<name>` still opts out of reuse and
+boots/creates that specific AVD instead. Install Maestro the same way (`curl -Ls
+"https://get.maestro.mobile.dev" | bash`) — it adds `~/.maestro/bin` to your shell's `PATH` the
+same as on Linux.
+
+> **Unverified:** the Apple Silicon path above (arm64-v8a image selection, macOS JDK discovery,
+> emulator reuse, the `-gpu auto` boot flag) was written and unit-tested (`npm test` —
+> `scripts/test-maestro-wiring.test.js`, which fakes the filesystem/`adb`/platform rather than
+> needing a real Mac) on a Linux machine with no Android SDK available, so it has not been
+> exercised end-to-end against a real Android Studio install. To verify on the Mac itself:
+> ```sh
+> # One-time setup
+> # 1. Install Android Studio, open its SDK Manager once (installs an arm64-v8a system image +
+> #    emulator + platform-tools under ~/Library/Android/sdk), and create/start an AVD from it.
+> curl -Ls "https://get.maestro.mobile.dev" | bash
+> export EXPO_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
+> export EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY=<publishable-key>
+> export EXPO_PUBLIC_API_URL=<hosted dev API URL>   # a local backend does not work — see above
+>
+> cd bread-sheet-app
+> MAESTRO_PREREQS_ONLY=1 npm run test:maestro   # should resolve SDK/JDK/Maestro/AVD in ~1s
+> npm run test:maestro                          # with the AVD already booted from Android Studio
+> ```
+> Confirm: (a) it reuses the already-running emulator rather than booting a second one, and does
+> not shut it down afterwards; (b) `java -version` resolution picks a 17–21 JDK even if your
+> Android Studio JBR or Homebrew default is newer; (c) `qa-output/<timestamp>/` appears at the
+> repo root afterwards with screenshots, `maestro-report.xml`, `logs/`, and `summary.json` (no
+> env values or keys in any of them) whether the run passed or failed.
+
+Every run — pass or fail — leaves a record at **`qa-output/<timestamp>/`** at the repo root
+(git-ignored): Maestro's own screenshots/view hierarchies, its JUnit report
+(`maestro-report.xml`), this runner's `logs/emulator.log` + `logs/metro.log`, and a
+`summary.json` (tool versions, host platform/arch, the AVD/ABI/API level the flows ran against,
+and per-flow pass/fail) — never an env value or key.
 
 See [`docs/architecture/frontend.md`](docs/architecture/frontend.md) for how the suite is built
 and the full set of `MAESTRO_*` overrides.

@@ -172,3 +172,9 @@ override.tf.json
 # Step 0b latency harness output (server/scripts/measure-gemini-latency.mjs).
 # Raw per-request timings — the summarised result belongs in ADR 0003, not here.
 measure-gemini-*.json
+
+# Local Maestro native E2E run records (bread-sheet-app/scripts/test-maestro.js) — screenshots,
+# Maestro's own JUnit report, our emulator/Metro logs and a secrets-free summary.json, written
+# after every run (pass or fail) so results are readable from the project folder. Never holds
+# env values or keys; still a local run record, not something to commit.
+/qa-output/
