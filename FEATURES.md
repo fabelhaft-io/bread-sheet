@@ -576,10 +576,20 @@ added/removed chips rather than old-value/new-value text.
 member keeps their own opinion, and nothing is shared outside the group unless the owner shares it.
 **Depends on:** P6-003 (the category-scoped share policy needs the taxonomy).
 
+**Slices** (2026-12-24, one PR each; a box is ticked by the slice that completes it):
+- **A — membership, server:** schema for groups and roles, `requireGroupMember` / `requireGroupAdmin`, all
+  `/api/groups` endpoints except shares and activity, `PATCH /api/users/me` for the display name.
+- **B — membership, app:** the Explore tab becomes Groups: list, create, join by code, members and admin
+  actions, display-name prompt, offline reads.
+- **C — sharing, server:** `RatingShare`, `autoShare` and its settings, bulk share/unshare, activity, and
+  `GET /api/products/:productId/ratings/summary`.
+- **D — sharing, app:** share choice when joining and rating, "My sharing" and Activity tabs, group card on
+  the product screen.
+
 **Group identity & lifecycle:**
 - Name 1–40 chars. Creator becomes `ADMIN`; `Group.createdByUserId` and `createdAt` are recorded.
-- **Invite code:** 8 characters from a 32-symbol unambiguous alphabet (Crockford-style: no `I`, `L`, `O`,
-  `U`, `0`, `1`), uppercase, `@unique`, generated with a collision retry. Regenerating invalidates the
+- **Invite code:** 8 characters from a 30-symbol unambiguous alphabet (`A`–`Z` and `2`–`9` without `I`, `L`,
+  `O`, `U`), uppercase, `@unique`, generated with a collision retry. Regenerating invalidates the
   previous code immediately. Codes do not expire. Join attempts are rate-limited per user.
 - Only `ADMIN`s can see the invite code, rename the group, kick members, change roles, regenerate the
   code, or delete the group. Deleting a group cascades memberships and shares; the ratings themselves are
@@ -612,7 +622,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
 - **Leaving a group deletes the caller's `RatingShare` rows for it.** Rejoining starts from nothing shared.
 
 **Aggregation & display rules:**
-- New endpoint `GET /api/products/:barcode/ratings/summary` — the single read path for "how is this product
+- New endpoint `GET /api/products/:productId/ratings/summary` — the single read path for "how is this product
   rated", consumed by the product screen and by P6-004:
   ```json
   {
@@ -655,7 +665,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
 | `PUT` | `/api/groups/:id/shares` | member | bulk: `{ mode: 'ALL' \| 'CATEGORIES' \| 'SELECTED', categories?, ratingIds? }` |
 | `DELETE` | `/api/groups/:id/shares/:ratingId` | member | unshare one of my ratings |
 | `GET` | `/api/groups/:id/activity` | member | ratings shared into the group, newest first, cursor-paginated |
-| `GET` | `/api/products/:barcode/ratings/summary` | — | see above |
+| `GET` | `/api/products/:productId/ratings/summary` | — | see above |
 
 - **Middleware pulled forward from P7-002:** `requireGroupMember` and `requireGroupAdmin` are built here,
   as composable router-level guards, because groups are unusable without them. P7-002 keeps the
@@ -671,7 +681,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
 - Product screen: a **group summary card** — one row per group with average, count, and the top rating
   with the member's name when the rule above says to show it; a global row underneath. Full presentation
   treatment is P6-004.
-- Offline: group list, group detail and the per-barcode summary are `useCachedResource` reads with the
+- Offline: group list, group detail and the per-product summary are `useCachedResource` reads with the
   standard offline banner. Create/join/leave/share are online-only — they surface `OFFLINE_MESSAGE` via
   `formatApiError` rather than queueing.
 
@@ -898,7 +908,7 @@ real chip ∧ query test, then tick the P6-008 box.
 **Goal:** The dominant in-store question is "have we already decided about this?", not "let me rate this".
 When a product already carries the caller's rating or any rating in one of their groups, opening it must
 answer that question first and offer the editor second.
-**Depends on:** P6-002 (`GET /api/products/:barcode/ratings/summary`).
+**Depends on:** P6-002 (`GET /api/products/:productId/ratings/summary`).
 
 **Behaviour:**
 - **Overview state** (`mine` exists, or any group has `count > 0`): the rating control is replaced by an
