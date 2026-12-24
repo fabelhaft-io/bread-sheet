@@ -37,19 +37,19 @@ Applied in order in `app.ts`:
 | 1 | `cors` | global | Origins from `ALLOWED_ORIGINS`, `credentials: true`. **Deliberately first** — see the note below the table |
 | 2 | `requireOriginSecret` | `/api/*` | ADR 0005 Phase 2 — 403s any request lacking the `X-Origin-Verify` header the CloudFront distribution sends as an origin `custom_header`. No-op when `ORIGIN_VERIFY_SECRET` is unset (local dev, tests, any stage with no CloudFront front end) |
 | 3 | `requestLogger` | global | Structured per-request log (`request:start` + `request:finish`) including method, path, status, duration, userId, isAnonymous, IP, and `x-request-id` |
-| 4 | `apiLimiter` | every method, `/api/*` | 100 req / 15 min, IP-keyed — broad API rate limit. **Mounted a second time, at the route level, on every write route in `productRoutes.ts`/`customProductRoutes.ts`** (`upload-image`, `extract-label`, `POST /`, `/verify`, `PATCH /:productId`, the edit/vote/dismissal routes) — the identical limiter *instance* both times, so those requests increment the same 100-per-15-min counter twice: a contributor's real budget on those routes is ~50 requests, not 100. `userLimiter` (below) is not affected — its own routes only ever get the one global pass. See TICKET-P9-012's findings (`server/src/__tests__/rateLimiters.test.ts`) for the proof and `express-rate-limit`'s own (silent, self-disabling) double-count detector |
-| — | `userLimiter` | `/api/*` routes that read/write per-user state (ratings, categories, product search, product reads) | 60 req / 15 min, keyed on `req.user.id`; `skip`s (no-ops) for an unauthenticated caller, who is still covered by `apiLimiter` above |
-| — | `syncLimiter` | `POST /api/users/sync` only | IP-keyed, `windowMs` 1 hr; `max` is `20` when `NODE_ENV=production` (set by `terraform/ecs.tf` on every real deployment) and **500** otherwise (an inline, non-fail-fast `process.env.NODE_ENV === 'production' ? 20 : 500` read in `rateLimit.ts`, bypassing `configs/config.ts`'s usual fail-fast pattern — "relaxed in development to avoid hitting the limit during hot-reloads"). Mounted **before** `requireAuth` on this one route, so it throttles by IP regardless of auth outcome. In the deployed configuration syncLimiter's 20 is stricter than `apiLimiter`'s 100 and is what actually fires; in a non-production run (incl. this repo's own tests, where `NODE_ENV=test`) its own 500 cap is never reached in practice — `apiLimiter`'s 100 fires first on the same IP. There is no `authLimiter` anywhere in `server/src` — no dedicated backend endpoint for login/signup exists to rate-limit; registered/anonymous sign-in goes straight from the Expo client to Supabase Auth (see "Auth Flow" in the project `CLAUDE.md`) |
-| 6 | `requireAuth` | protected routes | Validates Supabase Bearer JWT; injects `req.user` |
-| 7 | `requireRegistered` | contribution routes | Checks `is_anonymous !== true`; rejects guests with `403` |
-| 8 | `requireSelf(param)` | user-scoped routes | Compares `req.user.id` to route param; `403` on mismatch |
-| 9 | `requireGroupMember` | group routes | Verifies `GroupMember` record exists; `403` if not |
-| 10 | `requireGroupAdmin` | group admin routes | Same as above + asserts `role === 'ADMIN'` |
-| 11 | `requestDeadline()` | the two Gemini routes | 25 s handler deadline; `503 request_timeout` if nothing has responded by then |
-| 12 | Controllers | — | Handle request, call service, send response |
-| 13 | `errorHandler` | global | Two-channel sanitiser — full detail to logs, generic copy to client; returns early if the response already started |
+| 4 | `apiLimiter` | every method, `/api/*` | 100 req / 15 min, IP-keyed. Mounted once, globally (`app.use('/api', apiLimiter)`) — no route also mounts it, so every `/api/*` request counts exactly once against this budget |
+| 5 | `userLimiter` | per-user `/api/*` routes (ratings, categories, product search/reads) | 60 req / 15 min, keyed on `req.user.id`; `skip`s (no-ops) for an unauthenticated caller, who is still covered by `apiLimiter` above |
+| 6 | `syncLimiter` | `POST /api/users/sync` only | IP-keyed, 1 hr window; cap is `20` in production, `500` otherwise (`NODE_ENV`-gated in `rateLimit.ts`). Mounted **before** `requireAuth` on this one route, so it applies regardless of auth outcome |
+| 7 | `requireAuth` | protected routes | Validates Supabase Bearer JWT; injects `req.user` |
+| 8 | `requireRegistered` | contribution routes | Checks `is_anonymous !== true`; rejects guests with `403` |
+| 9 | `requireSelf(param)` | user-scoped routes | Compares `req.user.id` to route param; `403` on mismatch |
+| 10 | `requireGroupMember` | group routes | Verifies `GroupMember` record exists; `403` if not |
+| 11 | `requireGroupAdmin` | group admin routes | Same as above + asserts `role === 'ADMIN'` |
+| 12 | `requestDeadline()` | the two Gemini routes | 25 s handler deadline; `503 request_timeout` if nothing has responded by then |
+| 13 | Controllers | — | Handle request, call service, send response |
+| 14 | `errorHandler` | global | Two-channel sanitiser — full detail to logs, generic copy to client; returns early if the response already started |
 
-Authorization guards (8–10) are composable and applied at the **router layer**, not inside controllers.
+Authorization guards (9–11) are composable and applied at the **router layer**, not inside controllers. `server/src/__tests__/rateLimiters.test.ts` drives each of rows 4–6 to a real `429` and walks the live router tree to confirm no route carries a limiter more than once.
 
 **Why `cors` is mounted first.** It only *adds* response headers, so its position grants no access — but
 every middleware below it can reject a request, and a rejection without `Access-Control-Allow-Origin` is
@@ -225,7 +225,7 @@ Submission flow for the Add Product screen (P5-002/P5-003):
 
 | Layer | File | Responsibility |
 |-------|------|----------------|
-| Route | `routes/productRoutes.ts` | `requireAuth` → `apiLimiter` (route-level — in addition to, and the same instance as, the global `apiLimiter` mount on all of `/api/*`; see the Middleware Stack table above) → `requireRegistered` → `submitProduct` |
+| Route | `routes/productRoutes.ts` | `requireAuth` → `requireRegistered` → `submitProduct` (`apiLimiter` applies via the global `/api/*` mount, not mounted again here — see the Middleware Stack table above) |
 | Validator | `validators/productSubmissionValidator.ts` | Schema validation only — required fields, digit-only `gtin` (8–14 chars, TICKET-P6-009, was `barcode`), non-negative numerics < 10000, `productImageKey` must match `processed/{uuid}.jpg` exactly (i.e. must be a server-issued key from `POST /products/upload-image`; absolute URLs are rejected). Throws `SubmissionValidationError(field, message)`. The product image is plausibility-checked at upload time (P5-005, see Image Processing); nutritional-value plausibility (kcal ranges, macro sums) is still deferred to a follow-up ticket. |
 | Controller | `controllers/productController.ts` | Maps validator errors → `422 { error, reason, field }`; maps service errors → `409 { error: <code> }`; otherwise delegates and returns `201` (created) or `200` (updated own submission) with `{ id, gtin, status }`. |
 | Service | `services/productService.ts#createSubmittedProduct` | Single Prisma transaction writing `Product` and `PackagedProduct` together, encapsulating the resubmission branches below. |
@@ -286,7 +286,7 @@ Lets a user rate something with no barcode — a cocktail, a home-cooked dish, l
 
 | Layer | File | Responsibility |
 |-------|------|-----------------|
-| Route | `routes/customProductRoutes.ts` | Mounted at `/api/custom-products` (a top-level resource, not `/api/products/...`) — `requireAuth` → `apiLimiter` (route-level, doubled with the global mount, same as `submitProduct` above) → `requireRegistered` → `createCustomProductHandler` |
+| Route | `routes/customProductRoutes.ts` | Mounted at `/api/custom-products` (a top-level resource, not `/api/products/...`) — `requireAuth` → `requireRegistered` → `createCustomProductHandler` (`apiLimiter` applies via the global mount, same as `submitProduct` above) |
 | Validator | `validators/customProductValidator.ts` | `validateCustomProductCreate` — strict allowlist (`name`, `imageKey` only; any other key, including every packaged-only field and `brand`, is a `400` via `PackagedFieldNotAllowedError`, not silently dropped). `name`: required, 1–80 characters after trimming, with the 80-char cap measured on the **raw, untrimmed** string (CLAUDE.md convention — padding can't rescue an over-long name). `imageKey`, if present, must match the server-issued `processed/{uuid}.jpg` shape |
 | Controller | `controllers/customProductController.ts` | Maps `PackagedFieldNotAllowedError`/`SubmissionValidationError` → `400 { message }`; `DuplicateCustomProductNameError` → `409 { code: 'duplicate_name', productId, message }`; otherwise `201 { id, status: 'PENDING_REVIEW' }` |
 | Service | `services/customProductService.ts#createCustomProduct` | Creates the `Product` row directly (`kind: CUSTOM`, `brand: null`, `status: PENDING_REVIEW`, `submittedByUserId`, `nameKey`) — no transaction needed, there is no second table to write |
