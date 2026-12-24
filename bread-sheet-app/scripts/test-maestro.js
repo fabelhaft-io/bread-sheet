@@ -129,9 +129,14 @@ function fail(message, code = 2) {
   throw new RunnerError(message, code);
 }
 
-/** Blocking sleep without spawning a child process. */
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+/** Non-blocking sleep — yields to the event loop, so a signal handler registered via
+ * `process.on('SIGINT'/'SIGTERM', ...)` still runs on schedule even mid-wait. Every retry/poll
+ * loop that can run for minutes (the emulator boot wait, the Metro wait) must use this, not
+ * `Atomics.wait`: that blocks the whole JS thread, including signal delivery, so a poll loop
+ * built on it makes Ctrl-C a no-op until the loop's own deadline or success condition ends it —
+ * up to the full multi-minute boot timeout. */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Run a short-lived command to completion, returning { status, stdout, stderr }. */
@@ -1023,7 +1028,7 @@ function bootEmulator(sdk, avd) {
  * `adb wait-for-device`: that call has no timeout, so an emulator that dies
  * during boot hangs the runner forever instead of failing at BOOT_TIMEOUT_MS.
  */
-function waitForBoot(sdk, preexisting = []) {
+async function waitForBoot(sdk, preexisting = []) {
   log('waiting for device…');
   const deadline = Date.now() + BOOT_TIMEOUT_MS;
   let serial = null;
@@ -1052,7 +1057,10 @@ function waitForBoot(sdk, preexisting = []) {
         // adb not ready yet
       }
     }
-    sleepSync(5000);
+    // `await sleep(...)`, never a blocking wait: this loop runs for the whole boot — up to
+    // BOOT_TIMEOUT_MS, 5-10 minutes in practice — and a blocking sleep here was what made
+    // Ctrl-C during boot a no-op (see sleep()'s comment).
+    await sleep(5000);
   }
 
   fail(
@@ -1150,6 +1158,30 @@ function avdNameOfRunningDevice(sdk, serial) {
     return first && first !== 'OK' ? first : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Fails fast if `MAESTRO_AVD` names an AVD that is already running as one of `bootedSerials` —
+ * left unchecked, this would only surface once `BOOT_TIMEOUT_MS` elapsed waiting on a second
+ * instance the emulator itself refuses to start.
+ *
+ * Pulled out of `main()` (and `throw`ing itself, via `fail()`, rather than returning a verdict
+ * for the caller to act on) specifically so this is directly testable as *behaviour*: a test
+ * that only pattern-matches the source text around the call site — "does the string `fail(`
+ * still appear near this message?" — would not notice a change from `fail(...)` to `warn(...)`
+ * here, since the message and the surrounding structure can read identically either way. Only
+ * asserting that calling this actually throws closes that gap.
+ */
+function assertNoAvdNameCollision({ sdk, explicitAvdRequested, bootedSerials, avdName }) {
+  if (!explicitAvdRequested) return;
+  for (const s of bootedSerials) {
+    if (avdNameOfRunningDevice(sdk, s) === avdName) {
+      fail(
+        `AVD "${avdName}" is already running as ${s}. Omit MAESTRO_AVD to reuse it ` +
+          `(or set MAESTRO_SERIAL=${s} to be explicit), or stop it first.`
+      );
+    }
   }
 }
 
@@ -1372,7 +1404,7 @@ async function waitForMetro() {
       log('Metro is serving');
       return;
     }
-    sleepSync(3000);
+    await sleep(3000);
   }
   fail(
     `Metro did not come up on :${METRO_PORT} within ${METRO_TIMEOUT_MS / 1000}s ` +
@@ -1597,20 +1629,7 @@ async function main() {
     );
   }
 
-  // An explicitly-requested AVD that is already running would otherwise only fail once
-  // BOOT_TIMEOUT_MS has elapsed waiting on a second instance the emulator itself refuses to
-  // start — catch it here instead, where the fix is one sentence.
-  if (explicitAvdRequested) {
-    for (const s of bootedSerials) {
-      const runningAvd = avdNameOfRunningDevice(sdk, s);
-      if (runningAvd === AVD_NAME) {
-        fail(
-          `AVD "${AVD_NAME}" is already running as ${s}. Omit MAESTRO_AVD to reuse it ` +
-            `(or set MAESTRO_SERIAL=${s} to be explicit), or stop it first.`
-        );
-      }
-    }
-  }
+  assertNoAvdNameCollision({ sdk, explicitAvdRequested, bootedSerials, avdName: AVD_NAME });
 
   const reuseSerial = reuseDecision.mode === 'reuse' ? reuseDecision.serial : null;
 
@@ -1695,7 +1714,7 @@ async function main() {
       if (!prebuiltApk) await assembleDebug(sdk, java, targetAbi);
     } else if (prebuiltApk) {
       emulatorChild = bootEmulator(sdk, avd);
-      serial = waitForBoot(sdk, preexistingSerials);
+      serial = await waitForBoot(sdk, preexistingSerials);
       startedEmulator = true;
     } else if (canOverlapBuildAndBoot()) {
       // Overlapping the Gradle build with the emulator boot is a win on a developer machine and
@@ -1706,14 +1725,14 @@ async function main() {
       // cores to spare, and otherwise build first and boot into an idle machine.
       emulatorChild = bootEmulator(sdk, avd);
       const assembling = assembleDebug(sdk, java, targetAbi);
-      serial = waitForBoot(sdk, preexistingSerials);
+      serial = await waitForBoot(sdk, preexistingSerials);
       await assembling;
       startedEmulator = true;
     } else {
       log(`${cpuCount()} usable CPU(s) — building first, then booting (no overlap)`);
       await assembleDebug(sdk, java, targetAbi);
       emulatorChild = bootEmulator(sdk, avd);
-      serial = waitForBoot(sdk, preexistingSerials);
+      serial = await waitForBoot(sdk, preexistingSerials);
       startedEmulator = true;
     }
 
@@ -1772,6 +1791,13 @@ async function main() {
       { env: serial ? { ANDROID_SERIAL: serial } : {} }
     );
     exitCode = res.code === 0 ? 0 : 1;
+  } catch (err) {
+    // `exitCode` feeds straight into collectQaOutput() below, in `finally` — it has to already
+    // match whatever the outer `main().catch()` is about to pass to `process.exit()`, or
+    // summary.json's `exitCode` silently lies about how the process actually exited (it used to
+    // stay at the function's initial default, 1, even for a RunnerError's own `code`, e.g. 2).
+    exitCode = err instanceof RunnerError ? err.code : 1;
+    throw err;
   } finally {
     finishOnce();
   }
@@ -1887,6 +1913,7 @@ if (require.main === module) {
     decideEmulatorReuse,
     abiFromRunningDevice,
     avdNameOfRunningDevice,
+    assertNoAvdNameCollision,
     parseJUnitFlowResults,
     timestampSlug,
     collectQaOutput,

@@ -207,6 +207,18 @@ describe('runner regressions (TICKET-P9-003)', () => {
     expect(finishOnceBody).toMatch(/teardown\(/);
   });
 
+  test('summary.json exitCode matches the real process exit code even on a RunnerError, not the function default', () => {
+    // exitCode defaulted to 1 and was only ever overwritten by the Maestro-ran-and-finished
+    // line below it — a RunnerError thrown earlier (fail()'s default `code` is 2) propagated
+    // straight to finally/finishOnce() with exitCode still at 1, so summary.json recorded "1"
+    // while `main().catch()` actually called `process.exit(err.code)` — 2. The catch clause
+    // below is what makes the two agree before finishOnce() (and so collectQaOutput) runs.
+    const code = codeOnly(RUNNER_SRC);
+    const idx = code.indexOf('exitCode = res.code === 0 ? 0 : 1;');
+    const after = code.slice(idx, idx + 400);
+    expect(after).toMatch(/\}\s*catch \(err\) \{\s*\n\s*exitCode = err instanceof RunnerError \? err\.code : 1;\s*\n\s*throw err;\s*\n\s*\}\s*finally \{/);
+  });
+
   // TICKET-P9-003 — credentials may come from the process environment, so a machine
   // running the agent dev team never has to park a credentials file in a worktree
   // agents can read. Half-set is an error, not a silent mix with the file.
@@ -995,10 +1007,52 @@ process.exit(1);
       expect(code).toMatch(/targetAbi = abiFromRunningDevice\(sdk, reuseSerial\)/);
     });
 
-    test('an explicitly-requested AVD that is already running fails fast instead of waiting for the boot timeout', () => {
-      const code = codeOnly(RUNNER_SRC);
-      expect(code).toMatch(/if \(explicitAvdRequested\) \{\s*\n\s*for \(const s of bootedSerials\)/);
-      expect(code).toMatch(/already running as \$\{s\}/);
+    test('main() calls assertNoAvdNameCollision() before booting (structural: still wired in)', () => {
+      expect(codeOnly(RUNNER_SRC)).toMatch(
+        /assertNoAvdNameCollision\(\{ sdk, explicitAvdRequested, bootedSerials, avdName: AVD_NAME \}\);/
+      );
+    });
+
+    test('an explicitly-requested AVD that is already running actually throws — behaviour, not source text', () => {
+      // A prior version of this test only pattern-matched the source around the call site, so
+      // changing the call from `fail(...)` to `warn(...)` (same message, same surrounding
+      // structure) would have passed it right along with a silent regression back to "wait out
+      // the full boot timeout instead of failing fast". Only asserting the actual throw closes
+      // that gap.
+      const sdk = fakeAdbSdk({
+        devicesOutput: 'List of devices attached\nemulator-5554\tdevice\n\n',
+        bootedSerials: ['emulator-5554'],
+        avdNameBySerial: { 'emulator-5554': 'breadsheet-e2e' },
+      });
+
+      expect(() =>
+        runner.assertNoAvdNameCollision({
+          sdk,
+          explicitAvdRequested: true,
+          bootedSerials: ['emulator-5554'],
+          avdName: 'breadsheet-e2e',
+        })
+      ).toThrow(runner.RunnerError);
+
+      // A different AVD name booted under the same serial — no collision, must not throw.
+      expect(() =>
+        runner.assertNoAvdNameCollision({
+          sdk,
+          explicitAvdRequested: true,
+          bootedSerials: ['emulator-5554'],
+          avdName: 'some-other-avd',
+        })
+      ).not.toThrow();
+
+      // MAESTRO_AVD was never set — the check doesn't even run, collision or not.
+      expect(() =>
+        runner.assertNoAvdNameCollision({
+          sdk,
+          explicitAvdRequested: false,
+          bootedSerials: ['emulator-5554'],
+          avdName: 'breadsheet-e2e',
+        })
+      ).not.toThrow();
     });
   });
 
@@ -1266,6 +1320,35 @@ process.exit(1);
       expect(RUNNER_SRC).toMatch(/process\.on\('SIGTERM', onSignal\('SIGTERM', 143\)\)/);
       expect(RUNNER_SRC).toMatch(/let didFinish = false;/);
       expect(RUNNER_SRC).toMatch(/if \(didFinish\) return;\s*\n\s*didFinish = true;/);
+    });
+
+    test('the emulator boot wait does not use a blocking sleep, so a signal handler can still run mid-wait', () => {
+      // `Atomics.wait` (sleepSync) blocks the whole JS thread, including signal delivery to
+      // `process.on('SIGINT'/'SIGTERM', ...)` — a poll loop built on it makes Ctrl-C a no-op for
+      // up to BOOT_TIMEOUT_MS (5-10 minutes) while waiting for the emulator to attach/boot.
+      const code = codeOnly(RUNNER_SRC);
+      expect(code).toMatch(/async function waitForBoot\(/);
+      const fnBody = code.slice(
+        code.indexOf('async function waitForBoot('),
+        code.indexOf('function listBootedEmulatorSerials(sdk)')
+      );
+      expect(fnBody).not.toMatch(/sleepSync\(/);
+      expect(fnBody).toMatch(/await sleep\(5000\);/);
+      // And every call site actually awaits it — assigning a Promise to `serial` instead would
+      // silently break every downstream adb/install call.
+      const calls = RUNNER_SRC.match(/serial = (await )?waitForBoot\(/g) || [];
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every((c) => c.includes('await'))).toBe(true);
+    });
+
+    test('waitForMetro also uses the non-blocking sleep, not sleepSync', () => {
+      const code = codeOnly(RUNNER_SRC);
+      const fnBody = code.slice(
+        code.indexOf('async function waitForMetro('),
+        code.indexOf('const QA_OUTPUT_ROOT = path.join(REPO_ROOT')
+      );
+      expect(fnBody).not.toMatch(/sleepSync\(/);
+      expect(fnBody).toMatch(/await sleep\(3000\);/);
     });
   });
 

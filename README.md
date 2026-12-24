@@ -197,7 +197,9 @@ npm run test:maestro
 AVD, boots the emulator headless, builds and installs the debug APK, starts Metro, runs the flows
 in `e2e/maestro/`, and tears everything down. Each missing prerequisite exits with an actionable
 message instead of a confusing downstream crash — which is what `MAESTRO_PREREQS_ONLY=1` reports
-in a second rather than mid-build.
+in a second rather than mid-build. The run takes over `:8081` for its own Metro, including on a
+reused emulator — if you already have a dev Metro of your own running there, set
+`MAESTRO_METRO_PORT=<other port>` to avoid the clash.
 
 Beyond the Playwright suite's requirements you need a **JDK between 17 and 21** (newer JDKs
 break the Android Gradle Plugin's build — the runner rejects them up front with the reason)
