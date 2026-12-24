@@ -428,8 +428,8 @@ User History
 
 Worth knowing before implementation starts:
 
-- P6-002 removes GET /api/ratings/product/:productId (re-keyed from `:barcode` by P6-009), which today hands every rater's id, username and avatar to any authenticated caller. Nothing in the app calls it, so it's a free deletion — and independent of whether groups ever ship. That one doesn't need
-  to wait.
+- **Done (2026-12-24):** `GET /api/ratings/product/:productId`, which handed every rater's id, username and avatar to any
+  authenticated caller, was removed ahead of P6-002. Nothing in the app called it.
 - The seed category list is the thing I'd most expect to be wrong, and P6-003 is now built so being wrong is cheap: custom names are queryable across users, so seed promotion is a report rather than a guess. My suggestion stands — don't tune the list before
   there's real usage.
 
@@ -470,9 +470,9 @@ Worth knowing before implementation starts:
   written by the client today. Groups display member names, so P6-002 introduces the display-name flow.
   Names are visible to fellow group members only — never in a global context.
 - **Aggregates outside a group are anonymous.** A product's global average is a number and a count,
-  never a list of who rated what. `GET /api/ratings/product/:productId` (re-keyed from `:barcode` by P6-009) currently returns every rating
-  row with the author's `id`/`username`/`avatar` to any authenticated caller; nothing in the app calls
-  it. P6-002 removes it and replaces it with a scoped summary endpoint.
+  never a list of who rated what. `GET /api/ratings/product/:productId`, which returned every rating
+  row with the author's `id`/`username`/`avatar` to any authenticated caller, has been removed
+  (2026-12-24). P6-002 adds a scoped summary endpoint.
 - **Offline posture.** Group reads (my groups, group detail, product rating summary) join the Phase 8
   stale-while-revalidate caches. Group *writes* — create, join, leave, share toggles — are online-only,
   same reasoning as P8-004: they depend on server state that is invisible offline (code validity,
@@ -634,9 +634,8 @@ groupId)` row exists. Everything else is a way of creating or removing those row
   over 42 people attributes nothing. `count` is suppressed below 3 ratings so a small `global` can't be
   differenced against a group aggregate to re-identify someone. Names appear inside a group or nowhere —
   treat that as an invariant of the phase, not a per-endpoint choice.
-- **Removed in this ticket:** `GET /api/ratings/product/:productId` (`:barcode` before P6-009), which returns every rating with the
-  author's id, username and avatar to any authenticated caller. Nothing in the app calls it; its Bruno
-  request is replaced by the summary request.
+- **Already removed (2026-12-24):** `GET /api/ratings/product/:productId` and its Bruno request, ahead of this
+  ticket. This ticket adds the Bruno request for the summary endpoint.
 
 **Endpoints** (all `requireAuth` + `requireRegistered`):
 
