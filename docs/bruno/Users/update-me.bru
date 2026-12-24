@@ -1,7 +1,7 @@
 meta {
   name: Update my display name
   type: http
-  seq: 7
+  seq: 8
 }
 
 patch {
@@ -32,7 +32,9 @@ docs {
 
   Body: `{ username }` only — any other key is 400.
   - `username` — 2–30 characters after trimming (the cap is measured on the raw, untrimmed
-    string, same convention as the custom-product name).
+    string, same convention as the custom-product name), and must not contain a NUL byte or any
+    other C0 control character (fix-cycle-1 F4 — previously reached Postgres unvalidated and came
+    back as an unexplained `500`).
 
   Response:
   - 200 `{ id, username }` — never the email.

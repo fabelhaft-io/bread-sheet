@@ -16,6 +16,8 @@ import {
   GroupNotFoundError,
   LastAdminError,
   MemberNotFoundError,
+  NotGroupAdminError,
+  NotGroupMemberError,
   UsernameRequiredError,
   changeMemberRole,
   createGroup,
@@ -60,10 +62,14 @@ function serializeMember(member: GroupMemberView) {
   };
 }
 
+// fix-cycle-1 — `code` is omitted entirely for a non-admin caller rather
+// than sent as `code: null`, the same convention `serializeProduct` uses for
+// `submittedByUserId`: advertising "a code exists and is being withheld"
+// is a weaker shape than simply not mentioning the field at all.
 function serializeDetail(group: GroupDetail) {
   return {
     ...serializeSummary(group),
-    code: group.code,
+    ...(group.code !== null ? { code: group.code } : {}),
     members: group.members.map(serializeMember),
   };
 }
@@ -98,7 +104,12 @@ function handleGroupServiceError(
     return;
   }
   if (err instanceof CannotKickSelfError) {
-    res.status(403).json({ code: err.code, message: err.message });
+    // fix-cycle-1 — a request-SHAPE error ("use leave instead"), not an
+    // authorization failure (the caller genuinely is an admin): `400` lets a
+    // client branch on status alone instead of having to inspect `code` to
+    // tell "you may not do this at all" apart from "you asked for the wrong
+    // endpoint".
+    res.status(400).json({ code: err.code, message: err.message });
     return;
   }
   if (err instanceof MemberNotFoundError) {
@@ -107,6 +118,18 @@ function handleGroupServiceError(
   }
   if (err instanceof LastAdminError) {
     res.status(409).json({ code: err.code, message: err.message });
+    return;
+  }
+  // fix-cycle-1 F1/F6 — the in-transaction re-checks answer with the exact
+  // same bodies `middlewares/groupAuth.ts`'s router guards use, so a client
+  // can't distinguish "never authorized" from "authorization changed while
+  // the request was in flight".
+  if (err instanceof NotGroupAdminError) {
+    res.status(403).json({ code: err.code, message: err.message });
+    return;
+  }
+  if (err instanceof NotGroupMemberError) {
+    res.status(403).json({ code: err.code, message: err.message });
     return;
   }
   next(err);
@@ -139,7 +162,7 @@ export const getGroupHandler = async (req: GroupScopedRequest, res: Response, ne
     const detail = await getGroupDetail(req.params.id as string, req.groupMembership!.role);
     res.json(serializeDetail(detail));
   } catch (err) {
-    next(err);
+    handleGroupServiceError(err, res, next);
   }
 };
 
@@ -147,7 +170,7 @@ export const getGroupHandler = async (req: GroupScopedRequest, res: Response, ne
 export const renameGroupHandler = async (req: GroupScopedRequest, res: Response, next: NextFunction) => {
   try {
     const { name } = validateGroupRename(req.body);
-    const group = await renameGroup(req.params.id as string, name);
+    const group = await renameGroup(req.params.id as string, req.user!.id, name);
     res.json(serializeSummary(group));
   } catch (err) {
     handleGroupServiceError(err, res, next);
@@ -157,10 +180,10 @@ export const renameGroupHandler = async (req: GroupScopedRequest, res: Response,
 // DELETE /api/groups/:id — requireGroupAdmin has already run.
 export const deleteGroupHandler = async (req: GroupScopedRequest, res: Response, next: NextFunction) => {
   try {
-    await deleteGroup(req.params.id as string);
+    await deleteGroup(req.params.id as string, req.user!.id);
     res.status(204).send();
   } catch (err) {
-    next(err);
+    handleGroupServiceError(err, res, next);
   }
 };
 
@@ -203,7 +226,7 @@ export const changeMemberRoleHandler = async (
 ) => {
   try {
     const { role } = validateGroupRoleChange(req.body);
-    const member = await changeMemberRole(req.params.id as string, req.params.userId as string, role);
+    const member = await changeMemberRole(req.params.id as string, req.user!.id, req.params.userId as string, role);
     res.json(serializeMember(member));
   } catch (err) {
     handleGroupServiceError(err, res, next);
@@ -217,9 +240,9 @@ export const regenerateCodeHandler = async (
   next: NextFunction,
 ) => {
   try {
-    const code = await regenerateInviteCode(req.params.id as string);
+    const code = await regenerateInviteCode(req.params.id as string, req.user!.id);
     res.json({ code });
   } catch (err) {
-    next(err);
+    handleGroupServiceError(err, res, next);
   }
 };

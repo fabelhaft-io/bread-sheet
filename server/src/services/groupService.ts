@@ -30,6 +30,30 @@ import { generateInviteCode, normalizeInviteCode } from './inviteCode.js';
  * `hashtext` is a 32-bit hash; two different ids colliding only costs an
  * unnecessary bit of serialisation between unrelated operations, never a
  * correctness problem.
+ *
+ * **Authorization is re-checked inside the lock, not trusted from the
+ * router (fix-cycle-1, finding F1).** The `requireGroupAdmin` router guard
+ * (`middlewares/groupAuth.ts`) looks up the actor's membership BEFORE this
+ * module's transaction even opens; a demotion or kick that commits in the
+ * gap between that lookup and this module taking its advisory lock is
+ * invisible to a write that only trusts the guard. Every admin-only mutation
+ * (`renameGroup`, `deleteGroup`, `kickMember`, `changeMemberRole`,
+ * `regenerateInviteCode`) therefore calls `assertActingAdmin` AFTER taking
+ * `lockGroupMembership`, re-reading the actor's own row and throwing
+ * `NotGroupAdminError` (the same `403 group_admin_required` body the guard
+ * itself answers with) if it is no longer `ADMIN`. `leaveGroup` and
+ * `joinGroup` already re-derive every invariant from a fresh, lock-protected
+ * read of the ACTOR's own row (never from a value the router guard
+ * computed), so they needed no equivalent change.
+ *
+ * **Invite-code collisions retry the whole transaction, not a statement
+ * inside one (fix-cycle-1, finding F2).** A `P2002` inside a Prisma
+ * interactive transaction aborts the transaction — there are no
+ * per-statement savepoints — so `createGroup`/`regenerateInviteCode` run
+ * each attempt in its OWN `prisma.$transaction` via
+ * `runWithFreshCodePerAttempt`, generating a fresh code (and, for
+ * `regenerateInviteCode`, re-taking the lock and re-asserting the actor is
+ * still admin) every time.
  */
 
 export class UsernameRequiredError extends Error {
@@ -88,6 +112,41 @@ export class LastAdminError extends Error {
   }
 }
 
+/**
+ * TICKET-P6-002 fix-cycle-1, finding F1. The router's `requireGroupAdmin`
+ * guard looks up the actor's membership **before** the service's transaction
+ * even opens; if the actor is demoted (or kicked) in the gap between that
+ * lookup and the service taking its advisory lock, the guard's decision is
+ * stale and the write must not trust it. Every admin-only write therefore
+ * re-reads the actor's own membership row *after* taking `lockGroupMembership`
+ * (see `assertActingAdmin`) and throws this error — mapped by the controller
+ * to the exact same `403 { code: 'group_admin_required', ... }` body the
+ * guard itself answers with, so a client can't tell "never was an admin"
+ * apart from "was demoted mid-request".
+ */
+export class NotGroupAdminError extends Error {
+  readonly code = 'group_admin_required';
+  constructor() {
+    super('Only a group admin can do that');
+  }
+}
+
+/**
+ * TICKET-P6-002 fix-cycle-1, finding F6. `getGroupDetail` used
+ * `findUniqueOrThrow`, so a group deleted in the race window between the
+ * router's `requireGroupMember` guard and this read answered `404` instead
+ * of the uniform `403` every other group endpoint gives a non-member (and
+ * which an outsider cannot distinguish from "this id was never real" — see
+ * `middlewares/groupAuth.ts`). Mapped by the controller to the exact same
+ * `403 { code: 'not_a_group_member', ... }` body the guard answers with.
+ */
+export class NotGroupMemberError extends Error {
+  readonly code = 'not_a_group_member';
+  constructor() {
+    super('You are not a member of this group');
+  }
+}
+
 export interface GroupSummary {
   id: string;
   name: string;
@@ -137,33 +196,50 @@ function isUniqueViolation(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 }
 
-const MAX_CODE_ALLOCATION_ATTEMPTS = 10;
-
-/** Inserts a `Group` row with a freshly generated code, retrying on a collision. */
-async function createGroupWithUniqueCode(
+/**
+ * Re-reads the ACTOR's own membership row inside the already-locked
+ * transaction and requires `ADMIN` — see `NotGroupAdminError`'s docstring
+ * for why this is necessary even though every call site's route is already
+ * behind the `requireGroupAdmin` router guard. Must run after
+ * `lockGroupMembership`: the advisory lock is what guarantees a concurrent
+ * demotion (itself going through `changeMemberRole`, which takes the same
+ * lock) is either fully visible here or hasn't started yet — never half
+ * landed.
+ */
+async function assertActingAdmin(
   tx: Prisma.TransactionClient,
-  name: string,
-  createdByUserId: string,
-) {
-  for (let attempt = 0; attempt < MAX_CODE_ALLOCATION_ATTEMPTS; attempt++) {
-    const code = generateInviteCode();
-    try {
-      return await tx.group.create({ data: { name, code, createdByUserId } });
-    } catch (err) {
-      if (isUniqueViolation(err)) continue;
-      throw err;
-    }
+  groupId: string,
+  actingUserId: string,
+): Promise<void> {
+  const actor = await tx.groupMember.findUnique({
+    where: { userId_groupId: { userId: actingUserId, groupId } },
+    select: { role: true },
+  });
+  if (!actor || actor.role !== GroupRole.ADMIN) {
+    throw new NotGroupAdminError();
   }
-  throw new Error('Could not allocate a unique invite code after several attempts');
 }
 
-/** Overwrites an existing `Group`'s code, retrying on a collision. The old code stops resolving the instant this commits. */
-async function regenerateUniqueCode(tx: Prisma.TransactionClient, groupId: string): Promise<string> {
-  for (let attempt = 0; attempt < MAX_CODE_ALLOCATION_ATTEMPTS; attempt++) {
+const MAX_CODE_ALLOCATION_ATTEMPTS = 10;
+
+/**
+ * TICKET-P6-002 fix-cycle-1, finding F2. A `P2002` inside a Prisma
+ * interactive transaction aborts that transaction outright — there are no
+ * per-statement savepoints — so a retry loop whose `catch` just runs another
+ * statement on the SAME `tx` is dead code: the retry's own insert/update then
+ * throws `P2039` ("transaction already closed"), which isn't a unique
+ * violation, and that's what callers actually saw. The fix is to retry the
+ * WHOLE transaction, not a statement inside one: each attempt below opens
+ * its own `prisma.$transaction`, generates a fresh code, and only continues
+ * the loop (into a brand-new transaction) on an actual collision.
+ */
+async function runWithFreshCodePerAttempt<T>(
+  attempt: (tx: Prisma.TransactionClient, code: string) => Promise<T>,
+): Promise<T> {
+  for (let i = 0; i < MAX_CODE_ALLOCATION_ATTEMPTS; i++) {
     const code = generateInviteCode();
     try {
-      const updated = await tx.group.update({ where: { id: groupId }, data: { code } });
-      return updated.code;
+      return await prisma.$transaction((tx) => attempt(tx, code));
     } catch (err) {
       if (isUniqueViolation(err)) continue;
       throw err;
@@ -175,12 +251,15 @@ async function regenerateUniqueCode(tx: Prisma.TransactionClient, groupId: strin
 /**
  * POST /api/groups. Creator becomes ADMIN. Race-safe against the
  * 20-groups-per-user cap via the domain-1 advisory lock: two concurrent
- * creates by the same user can't both pass the count check and insert.
+ * creates by the same user can't both pass the count check and insert. Each
+ * invite-code collision retries the ENTIRE transaction (fix-cycle-1 F2 — see
+ * `runWithFreshCodePerAttempt`), including the cap check, which is cheap and
+ * correct to redo.
  */
 export async function createGroup(userId: string, name: string): Promise<CreatedGroup> {
   await assertHasUsername(prisma, userId);
 
-  return prisma.$transaction(async (tx) => {
+  return runWithFreshCodePerAttempt(async (tx, code) => {
     await lockUserGroupQuota(tx, userId);
 
     const membershipCount = await tx.groupMember.count({ where: { userId } });
@@ -188,7 +267,7 @@ export async function createGroup(userId: string, name: string): Promise<Created
       throw new GroupLimitError();
     }
 
-    const group = await createGroupWithUniqueCode(tx, name, userId);
+    const group = await tx.group.create({ data: { name, code, createdByUserId: userId } });
     await tx.groupMember.create({ data: { userId, groupId: group.id, role: GroupRole.ADMIN } });
 
     return {
@@ -227,7 +306,7 @@ export async function listMyGroups(userId: string): Promise<GroupSummary[]> {
  * already a fellow-member-only read.
  */
 export async function getGroupDetail(groupId: string, callerRole: GroupRole): Promise<GroupDetail> {
-  const group = await prisma.group.findUniqueOrThrow({
+  const group = await prisma.group.findUnique({
     where: { id: groupId },
     include: {
       members: {
@@ -236,6 +315,15 @@ export async function getGroupDetail(groupId: string, callerRole: GroupRole): Pr
       },
     },
   });
+  // fix-cycle-1 F6: a group deleted in the race window between the router
+  // guard's lookup and this read used to 404 here (`findUniqueOrThrow`) —
+  // the one crack in an otherwise uniform "403, never 404" existence-hiding
+  // story. The membership row is cascaded with the group, so the NEXT
+  // request against this id correctly 403s as `not_a_group_member`; this
+  // just makes THIS request answer the same way instead of leaking a 404.
+  if (!group) {
+    throw new NotGroupMemberError();
+  }
 
   return {
     id: group.id,
@@ -253,20 +341,30 @@ export async function getGroupDetail(groupId: string, callerRole: GroupRole): Pr
   };
 }
 
-/** PATCH /api/groups/:id — rename. No cross-row invariant, so no advisory lock is needed. */
-export async function renameGroup(groupId: string, name: string): Promise<GroupSummary> {
-  const group = await prisma.group.update({
-    where: { id: groupId },
-    data: { name },
-    include: { _count: { select: { members: true } } },
+/**
+ * PATCH /api/groups/:id — rename. Rename itself has no cross-row invariant,
+ * but fix-cycle-1 F1 means every admin-only write now needs the group's
+ * advisory lock anyway, purely to make the actor re-check below
+ * race-safe against a concurrent demotion (which takes the same lock).
+ */
+export async function renameGroup(groupId: string, actingUserId: string, name: string): Promise<GroupSummary> {
+  return prisma.$transaction(async (tx) => {
+    await lockGroupMembership(tx, groupId);
+    await assertActingAdmin(tx, groupId, actingUserId);
+
+    const group = await tx.group.update({
+      where: { id: groupId },
+      data: { name },
+      include: { _count: { select: { members: true } } },
+    });
+    return {
+      id: group.id,
+      name: group.name,
+      createdAt: group.createdAt,
+      memberCount: group._count.members,
+      myRole: GroupRole.ADMIN,
+    };
   });
-  return {
-    id: group.id,
-    name: group.name,
-    createdAt: group.createdAt,
-    memberCount: group._count.members,
-    myRole: GroupRole.ADMIN, // only an ADMIN can reach this (route guard)
-  };
 }
 
 /**
@@ -275,11 +373,14 @@ export async function renameGroup(groupId: string, name: string): Promise<GroupS
  * construction. Wrapped in the group's advisory lock so a join racing the
  * delete resolves cleanly as "unknown code" (the group is simply gone by
  * the time the joiner's own lock acquisition succeeds) instead of a
- * dangling-FK error.
+ * dangling-FK error. The lock is also what makes the fix-cycle-1 F1 actor
+ * re-check below race-safe: a concurrent demotion of `actingUserId` can only
+ * commit strictly before or after this transaction, never interleaved.
  */
-export async function deleteGroup(groupId: string): Promise<void> {
+export async function deleteGroup(groupId: string, actingUserId: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await lockGroupMembership(tx, groupId);
+    await assertActingAdmin(tx, groupId, actingUserId);
     await tx.group.delete({ where: { id: groupId } });
   });
 }
@@ -386,9 +487,12 @@ export async function leaveGroup(groupId: string, userId: string): Promise<{ gro
 /**
  * DELETE /api/groups/:id/members/:userId. Kicking yourself is refused
  * outright (use leave) before any lock is taken — it is a shape error, not a
- * state one. Because the acting admin is never the target, kicking can
- * never reduce the admin count to zero on its own (the actor remains), so
- * no last-admin check applies here.
+ * state one. `assertActingAdmin` (fix-cycle-1 F1) re-reads the ACTOR's own
+ * role after the lock, since the router guard's check predates it; once
+ * that holds, the self-kick refusal above is what keeps kicking from EVER
+ * reducing the admin count to zero (the actor, confirmed still an ADMIN,
+ * can never be the target), so no separate last-admin check is needed here
+ * the way `changeMemberRole`/`leaveGroup` need one.
  */
 export async function kickMember(groupId: string, actingAdminUserId: string, targetUserId: string): Promise<void> {
   if (actingAdminUserId === targetUserId) {
@@ -397,6 +501,7 @@ export async function kickMember(groupId: string, actingAdminUserId: string, tar
 
   await prisma.$transaction(async (tx) => {
     await lockGroupMembership(tx, groupId);
+    await assertActingAdmin(tx, groupId, actingAdminUserId);
     const target = await tx.groupMember.findUnique({
       where: { userId_groupId: { userId: targetUserId, groupId } },
     });
@@ -414,15 +519,20 @@ export async function kickMember(groupId: string, actingAdminUserId: string, tar
  * zero admins could never again reach any admin-only route (including this
  * one), permanently locking it. A sole admin who is also the sole member can
  * still leave — that deletes the whole group instead of stranding it, and
- * stays in `leaveGroup` above.
+ * stays in `leaveGroup` above. `assertActingAdmin` (fix-cycle-1 F1) re-reads
+ * the ACTOR's own role after the lock — the router guard's check predates
+ * it, and without this re-check a demoted actor's in-flight request could
+ * still promote a confederate to `ADMIN`.
  */
 export async function changeMemberRole(
   groupId: string,
+  actingUserId: string,
   targetUserId: string,
   newRole: GroupRole,
 ): Promise<GroupMemberView> {
   return prisma.$transaction(async (tx) => {
     await lockGroupMembership(tx, groupId);
+    await assertActingAdmin(tx, groupId, actingUserId);
 
     const target = await tx.groupMember.findUnique({
       where: { userId_groupId: { userId: targetUserId, groupId } },
@@ -457,10 +567,17 @@ export async function changeMemberRole(
   });
 }
 
-/** POST /api/groups/:id/code/regenerate — the previous code stops resolving the instant this commits. */
-export async function regenerateInviteCode(groupId: string): Promise<string> {
-  return prisma.$transaction(async (tx) => {
+/**
+ * POST /api/groups/:id/code/regenerate — the previous code stops resolving
+ * the instant this commits. Each invite-code collision retries the ENTIRE
+ * transaction (fix-cycle-1 F2 — see `runWithFreshCodePerAttempt`), including
+ * the lock and the fix-cycle-1 F1 actor re-check, both cheap to redo.
+ */
+export async function regenerateInviteCode(groupId: string, actingUserId: string): Promise<string> {
+  return runWithFreshCodePerAttempt(async (tx, code) => {
     await lockGroupMembership(tx, groupId);
-    return regenerateUniqueCode(tx, groupId);
+    await assertActingAdmin(tx, groupId, actingUserId);
+    const updated = await tx.group.update({ where: { id: groupId }, data: { code } });
+    return updated.code;
   });
 }

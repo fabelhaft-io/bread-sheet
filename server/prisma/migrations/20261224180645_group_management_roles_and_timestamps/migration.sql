@@ -8,6 +8,24 @@
 -- (previously RESTRICT, which would have blocked deleting a group or a user
 -- outright). `Rating` has no FK to `Group`/`GroupMember`, so deleting a group
 -- never touches ratings.
+--
+-- fix-cycle-1 F10: wrapped in an explicit BEGIN/COMMIT. Without it, a row
+-- whose `role` isn't exactly 'ADMIN'/'MEMBER' (there are none on this repo —
+-- `git grep GroupMember` outside tests is empty, so this can't fire against
+-- real data) made `migrate deploy` fail loudly AND leave the two
+-- DROP CONSTRAINT statements above applied — silently removing referential
+-- integrity from `GroupMember` until someone ran `prisma migrate resolve`
+-- and repaired it by hand. Confirmed empirically (prisma 7.10.1, `migrate
+-- deploy`) against a disposable database: wrapped, a forced cast failure
+-- (seeded with `role = 'admin'`) now rolls back EVERY statement in this
+-- file — `GroupMember` is left with its original FKs, its original `role`
+-- type, and no new columns — while a clean apply (seeded with 'ADMIN'/
+-- 'MEMBER') still succeeds identically to the unwrapped version, rows and
+-- all. Postgres supports fully transactional DDL, so this is safe here; it
+-- would NOT be safe for a migration using `CREATE INDEX CONCURRENTLY` (which
+-- cannot run inside a transaction block at all) — this file uses no such
+-- statement.
+BEGIN;
 
 -- CreateEnum
 CREATE TYPE "GroupRole" AS ENUM ('ADMIN', 'MEMBER');
@@ -31,3 +49,5 @@ ALTER TABLE "GroupMember" ALTER COLUMN "role" SET DEFAULT 'MEMBER';
 -- AddForeignKey
 ALTER TABLE "GroupMember" ADD CONSTRAINT "GroupMember_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE "GroupMember" ADD CONSTRAINT "GroupMember_groupId_fkey" FOREIGN KEY ("groupId") REFERENCES "Group"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+COMMIT;

@@ -45,7 +45,7 @@ Applied in order in `app.ts`:
 | 8 | `requireRegistered` | contribution routes | Checks `is_anonymous !== true`; rejects guests with `403` |
 | 9 | `requireSelf(param)` | user-scoped routes | **Not yet implemented** — planned by TICKET-P7-002, out of scope of TICKET-P6-002 Slice A |
 | 10 | `requireGroupMember` | every `/api/groups/:id*` route | TICKET-P6-002 Slice A. Looks up the caller's `GroupMember` row for `:id`; `403 { code: 'not_a_group_member' }` if none — a non-existent group id answers with the identical body, so an outsider learns nothing about which case it was |
-| 11 | `requireGroupAdmin` | admin-only `/api/groups/:id*` routes (rename, delete, kick, role change, code regenerate) | TICKET-P6-002 Slice A. Same lookup as above, plus asserts `role === 'ADMIN'`; `403 { code: 'group_admin_required' }` for a non-admin member, the same `not_a_group_member` body as above for a non-member |
+| 11 | `requireGroupAdmin` | admin-only `/api/groups/:id*` routes (rename, delete, kick, role change, code regenerate) | TICKET-P6-002 Slice A. Same lookup as above, plus asserts `role === 'ADMIN'`; `403 { code: 'group_admin_required' }` for a non-admin member, the same `not_a_group_member` body as above for a non-member. This is the fast path only — `groupService.ts` re-checks the actor's role again inside its own locked transaction (fix-cycle-1 F1), since this guard's lookup predates that lock and can be stale by the time the write runs. See Groups below |
 | 12 | `requestDeadline()` | the two Gemini routes | 25 s handler deadline; `503 request_timeout` if nothing has responded by then |
 | 13 | Controllers | — | Handle request, call service, send response |
 | 14 | `errorHandler` | global | Two-channel sanitiser — full detail to logs, generic copy to client; returns early if the response already started |
@@ -189,7 +189,8 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `PATCH` | `/users/me` | Auth (not `requireRegistered`) | Set own display name — `{ username }`, 2–30 chars after trim (`400` otherwise), any other body key `400`s. Returns `{ id, username }`, never the email. `requireAuth`-only since setting a display name is harmless for an anonymous session and is only ever consumed by the (separately `requireRegistered`-gated) group routes below (TICKET-P6-002 Slice A) |
+| `GET` | `/users/me` | Auth (not `requireRegistered`) | TICKET-P6-002 fix-cycle-1. The caller's own minimal profile: `{ id, username: string \| null, isAnonymous }` — never the email. Lets a client learn whether a display name is already set without guessing from a create/join `409 username_required`; harmless for a guest session |
+| `PATCH` | `/users/me` | Auth (not `requireRegistered`) | Set own display name — `{ username }`, 2–30 chars after trim and no control characters (`400` otherwise — fix-cycle-1 F4), any other body key `400`s. Returns `{ id, username }`, never the email. `requireAuth`-only since setting a display name is harmless for an anonymous session and is only ever consumed by the (separately `requireRegistered`-gated) group routes below (TICKET-P6-002 Slice A) |
 | `GET` | `/users/me/ratings` | Self | Fetch own rating history. Each entry includes `category: { id, name } \| null` (TICKET-P6-003) |
 | `GET` | `/users/me/categories` | Auth (not `requireRegistered`) | My categories + rating counts (TICKET-P6-003). See Categories below |
 | `POST` | `/users/me/categories` | Auth | Find-or-create `{ name }` or `{ seedSlug }` |
@@ -197,36 +198,66 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 | `DELETE` | `/users/me/categories/:id` | Auth, owner | Delete; ratings survive, uncategorised |
 | `POST` | `/users/me/categories/:id/merge` | Auth, owner | `{ intoId }` — reassign the source's ratings to the target, then delete the source |
 
-### Groups (TICKET-P6-002 Slice A)
+### Groups (TICKET-P6-002 Slice A, fix cycle 1)
 
 Membership only — `RatingShare`, `autoShare`/its settings, bulk share/unshare, activity, and
 `GET /api/products/:productId/ratings/summary` are Slice C and not built yet. Every endpoint below is
-`requireAuth` + `requireRegistered` (an anonymous token gets `403` everywhere); `:id` and `:userId` are
-validated as UUIDs by `router.param`, `400`ing a non-UUID value before any guard or controller runs.
+`requireAuth` + `requireRegistered` (an anonymous token gets `403` everywhere — covered by a
+mutation-proof test, `groupRouteGuards.test.ts`, that walks the live router and asserts
+`requireRegistered` is on every discovered route by identity, not a hand-copied list); `:id` and
+`:userId` are validated as UUIDs by `router.param` and lower-cased before use (`400`ing a non-UUID value
+first — every id this app generates is already lower-case, and the columns are case-sensitive, so this
+is what makes a well-formed-but-upper-case id behave identically to its lower-case form instead of an
+avoidable `403`).
 
 | Method | Path | Guard | Description |
 |--------|------|-------|-------------|
-| `POST` | `/groups` | — | `{ name }` (1–40 raw chars; no other key allowed). Creator becomes `ADMIN`. `201 { group, code }`. `409 { code: 'group_limit_reached' }` past 20 memberships (created + joined, combined); `409 { code: 'username_required' }` with no `User.username` set |
+| `POST` | `/groups` | — | `{ name }` (1–40 raw chars, no control characters; no other key allowed). Creator becomes `ADMIN`. `201 { group, code }`. `409 { code: 'group_limit_reached' }` past 20 memberships (created + joined, combined); `409 { code: 'username_required' }` with no `User.username` set |
 | `GET` | `/groups` | — | `userLimiter`. Every group the caller belongs to, with `memberCount` and `myRole` |
-| `POST` | `/groups/join` | — | `joinLimiter` (10/15min, per user). `{ code }` — case/space/dash-insensitive. `404 { code: 'group_not_found' }` for an unknown code (same body whether the code never existed or its group was since deleted); `409 already_member`; `409 { code: 'group_full' }` past 100 members; `409 username_required` as above |
-| `GET` | `/groups/:id` | Member | `userLimiter`. Members (name, role, joined date), own role; `code` only in the response when the caller is an `ADMIN` |
+| `POST` | `/groups/join` | — | `joinLimiter` (10/15min, per user). `{ code }` — case/space/dash-insensitive; a code that normalises to the empty string is `400`, not a pointless lookup. `404 { code: 'group_not_found' }` for an unknown code (same body whether the code never existed or its group was since deleted); `409 already_member`; `409 { code: 'group_full' }` past 100 members; `409 username_required` as above |
+| `GET` | `/groups/:id` | Member | `userLimiter`. Members (name, role, joined date), own role; `code` key present only when the caller is an `ADMIN` (omitted entirely for a plain member, not sent as `null`) |
 | `PATCH` | `/groups/:id` | Admin | `{ name }` rename, same validation as create |
 | `DELETE` | `/groups/:id` | Admin | Cascades `GroupMember` rows; `Rating` has no FK to either table, so ratings are untouched by construction |
 | `DELETE` | `/groups/:id/members/me` | Member | Leave. `409 { code: 'last_admin' }` if the caller is the sole `ADMIN` and other members remain; a sole admin who is also the sole member leaving deletes the whole group |
-| `DELETE` | `/groups/:id/members/:userId` | Admin | Kick. `403 { code: 'cannot_kick_self' }` for `userId === caller` — use leave instead |
+| `DELETE` | `/groups/:id/members/:userId` | Admin | Kick. `400 { code: 'cannot_kick_self' }` for `userId === caller` — a request-shape error (use leave instead), not an authorization failure, hence `400` rather than `403` |
 | `PATCH` | `/groups/:id/members/:userId` | Admin | `{ role: 'ADMIN' \| 'MEMBER' }`. Demoting the sole `ADMIN` is always `409 last_admin`, regardless of member count — a demotion (unlike leaving) keeps the group alive, and a group with zero admins could never reach an admin-only route again, including this one |
-| `POST` | `/groups/:id/code/regenerate` | Admin | Replaces the code wholesale (never edits it in place); the old code 404s immediately |
+| `POST` | `/groups/:id/code/regenerate` | Admin | Replaces the code wholesale (never edits it in place); the old code 404s immediately. A collision with the freshly generated code retries the whole request transparently |
+
+**Authorization is re-checked at write time, not just by the router guard.** `requireGroupAdmin`
+looks up the actor's membership once, in the router, strictly BEFORE the service's transaction
+even opens. Every admin-only service function (`renameGroup`, `deleteGroup`, `kickMember`,
+`changeMemberRole`, `regenerateInviteCode`) therefore re-reads the ACTOR's own `GroupMember` row
+*after* taking the group's advisory lock (`assertActingAdmin` in `groupService.ts`) and throws
+`NotGroupAdminError` — mapped by the controller to the exact same `403 { code:
+'group_admin_required' }` body the router guard itself answers with — if the actor is no longer an
+`ADMIN`. Without this, an admin demoted (or kicked) while their own request was in flight could
+still delete the group, kick members, regenerate the invite code, and even promote a confederate to
+`ADMIN` — chainable into stranding a group with members and zero admins, the exact state the
+last-admin invariant below exists to prevent. `kickMember`'s pre-existing self-kick refusal (it is
+never its own target) is what then keeps kicking from EVER reducing the admin count to zero, once
+the actor is confirmed to still be an admin. `leaveGroup`/`joinGroup` already re-derive every
+invariant from a fresh, lock-protected read of the actor's own row rather than anything the router
+computed, so neither needed an equivalent change. `GET /groups/:id` similarly re-reads the group
+with a plain `findUnique` rather than `findUniqueOrThrow`, so a group deleted in the race window
+between the guard and this read answers the same uniform `403 { code: 'not_a_group_member' }` as a
+genuine non-member instead of leaking a stray `404`. Real-Postgres, deterministic proof (a second
+`pg` connection holds the group's own advisory lock while the acting user is demoted/removed via a
+direct write that bypasses it) lives in
+`server/src/__tests__/integration/groupAuthzRace.integration.test.ts` — confirmed to fail (the
+service resolved instead of rejecting, including the promote-a-confederate case) against the code
+with `assertActingAdmin` temporarily neutralized.
 
 **Race safety.** The 20-groups-per-user and 100-members-per-group caps, and the last-admin invariant, are
 each enforced inside a transaction that first takes a Postgres advisory lock (`pg_advisory_xact_lock`,
 auto-released at commit/rollback) scoped to the resource the invariant is about — domain `1` +
 `hashtext(userId)` for the per-user cap, domain `2` + `hashtext(groupId)` for everything else on one group.
 `joinGroup` is the only call site needing both, and always acquires domain 1 before domain 2, so lock
-ordering can't deadlock. See `server/src/services/groupService.ts`'s module docstring. Proved against real
-Postgres concurrency (not a hand-staged conflict) in
-`server/src/__tests__/integration/group.integration.test.ts`: concurrent creates/joins against a
-near-full quota never exceed it and never fall short, and two admins leaving a group at the same instant
-never results in a group with a member but no admin.
+ordering can't deadlock. `renameGroup` now takes the domain-2 lock too, purely so its `assertActingAdmin`
+re-check above is race-safe against a concurrent demotion (it has no cross-row invariant of its own). See
+`server/src/services/groupService.ts`'s module docstring. Proved against real Postgres concurrency (not a
+hand-staged conflict) in `server/src/__tests__/integration/group.integration.test.ts`: concurrent
+creates/joins against a near-full quota never exceed it and never fall short, and two admins leaving a
+group at the same instant never results in a group with a member but no admin.
 
 **Non-member vs non-existent group.** `requireGroupMember`/`requireGroupAdmin` answer the identical `403`
 body whether `:id` names a real group the caller isn't in or no group at all — the only lookup is
@@ -235,13 +266,34 @@ outsider cannot use this API to learn whether a given group id is real.
 
 **Invite codes.** 8 characters from a 30-symbol unambiguous alphabet (`A`–`Z`/`2`–`9` minus `I`, `L`, `O`,
 `U`), drawn with `crypto.randomBytes` + rejection sampling (`server/src/services/inviteCode.ts`) so there is
-no modulo bias. Unique, retried on a collision (`P2002`) up to 10 times. `normalizeInviteCode` strips
-whitespace/dashes and upper-cases before lookup, so `ab-cd 23 45` and `ABCD2345` resolve identically.
+no modulo bias. Unique, and a collision retries the WHOLE transaction with a freshly generated code
+(`runWithFreshCodePerAttempt` in `groupService.ts`, up to 10 attempts) — **not** a statement inside one
+transaction, which is dead code: a `P2002` aborts a Prisma interactive transaction outright (no
+per-statement savepoints), so the next statement throws `P2039` ("transaction already closed") instead of
+a second unique violation, and the caller used to see a bare `500` on the (astronomically rare) collision.
+Forced-collision proof against real Postgres (`generateInviteCode` mocked to return an already-taken code
+exactly once) for both `POST /groups` and `POST /groups/:id/code/regenerate` lives in
+`group.integration.test.ts`. `normalizeInviteCode` strips whitespace/dashes and upper-cases before lookup,
+so `ab-cd 23 45` and `ABCD2345` resolve identically; a code that normalises to the empty string is rejected
+at validation.
 
 **Display name.** Creating or joining a group requires a non-empty `User.username` (`409
-username_required` otherwise) — see `PATCH /users/me` above. Usernames are returned only inside
+username_required` otherwise) — see `PATCH /users/me` above. `GET /users/me` (fix-cycle-1) lets a client
+check this up front instead of guessing from a `409`. Usernames are returned only inside
 `GET /groups/:id`'s member list, i.e. only to a fellow member of a group the caller belongs to; no group
-endpoint ever returns an email.
+endpoint ever returns an email. Group name and username both reject a NUL byte or any other C0 control
+character (`validators/controlCharacters.ts`) — previously reached Postgres unvalidated and surfaced as an
+unexplained `500` (`text` columns can't store U+0000 at all).
+
+**The enum migration is wrapped in `BEGIN`/`COMMIT`**
+(`20261224180645_group_management_roles_and_timestamps`) so a failed `GroupMember.role` TEXT→enum cast —
+unreachable against this repo's own data (no code wrote these tables before this ticket) but not against a
+hand-seeded row — rolls back every statement in the file instead of leaving the two `DROP CONSTRAINT`s
+applied with no referential integrity until someone ran `prisma migrate resolve` by hand. Confirmed
+empirically against Prisma 7.10.1 (`migrate deploy`) on a disposable database: wrapped, a forced cast
+failure now leaves `GroupMember` with its original FKs, original `role` type and no new columns; a clean
+apply still succeeds identically to the unwrapped version. Postgres supports fully transactional DDL, so
+this is safe for this file specifically — it would not be for one using `CREATE INDEX CONCURRENTLY`.
 
 ### Ratings
 

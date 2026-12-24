@@ -500,6 +500,7 @@ const NON_API_EXCEPTIONS = new Set(['GET /', 'GET /auth/callback']);
 // to carry as `apiLimiter: 2`; see git history for the defect this fixed).
 const EXPECTED_ROUTE_TABLE: Record<string, LimiterCounts> = {
   'POST /api/users/sync': { apiLimiter: 1, userLimiter: 0, syncLimiter: 1, joinLimiter: 0 },
+  'GET /api/users/me': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
   'PATCH /api/users/me': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
   'GET /api/users/me/ratings': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
   'GET /api/users/me/categories': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },

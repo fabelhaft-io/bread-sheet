@@ -22,5 +22,8 @@ docs {
   Response:
   - 204, empty body.
   - 403 `{ code: 'not_a_group_member', message }` — not a member (or the group doesn't exist).
-  - 403 `{ code: 'group_admin_required', message }` — a member, but not an `ADMIN`.
+  - 403 `{ code: 'group_admin_required', message }` — a member, but not an `ADMIN` — including a
+    caller who WAS an admin when this request started but was demoted/kicked before it committed
+    (fix-cycle-1 F1 — the service re-checks inside its own locked transaction, not just the
+    router guard).
 }

@@ -50,6 +50,26 @@ describe('validateGroupCreate / validateGroupRename', () => {
     expect(() => validateGroupCreate(null)).toThrow(GroupValidationError);
     expect(() => validateGroupCreate('not an object')).toThrow(GroupValidationError);
   });
+
+  // fix-cycle-1 F4 — a NUL byte (or any other C0 control character) used to
+  // reach Postgres unvalidated and come back as an unexplained 500.
+  it('rejects a name containing a NUL byte', () => {
+    expect(() => validateGroupCreate({ name: 'ab\u0000cd' })).toThrow(GroupValidationError);
+    expect(() => validateGroupRename({ name: 'ab\u0000cd' })).toThrow(GroupValidationError);
+  });
+
+  it('rejects a name containing any other C0 control character', () => {
+    expect(() => validateGroupCreate({ name: 'ab\u0007cd' })).toThrow(GroupValidationError); // BEL
+    expect(() => validateGroupCreate({ name: 'ab\u001fcd' })).toThrow(GroupValidationError);
+    expect(() => validateGroupCreate({ name: 'ab\u007fcd' })).toThrow(GroupValidationError); // DEL
+  });
+
+  it('rejects a tab or newline too (a group name is single-line free text)', () => {
+    // \t (U+0009) and \n (U+000A) are both inside the rejected C0 range —
+    // documented explicitly since a plain-space name is otherwise accepted.
+    expect(() => validateGroupCreate({ name: 'ab\tcd' })).toThrow(GroupValidationError);
+    expect(() => validateGroupCreate({ name: 'ab\ncd' })).toThrow(GroupValidationError);
+  });
 });
 
 describe('validateGroupJoin', () => {
@@ -71,6 +91,15 @@ describe('validateGroupJoin', () => {
 
   it('rejects an unknown field', () => {
     expect(() => validateGroupJoin({ code: 'ABCD2345', extra: true })).toThrow(GroupValidationError);
+  });
+
+  // fix-cycle-1 F7 — a raw string that is non-empty but normalises
+  // (stripping spaces/dashes) to the empty string used to reach
+  // `Group.findUnique({ where: { code: '' } })` before 404ing.
+  it('rejects a code that normalises to the empty string', () => {
+    expect(() => validateGroupJoin({ code: '  --  ' })).toThrow(GroupValidationError);
+    expect(() => validateGroupJoin({ code: '--' })).toThrow(GroupValidationError);
+    expect(() => validateGroupJoin({ code: '   ' })).toThrow(GroupValidationError);
   });
 });
 

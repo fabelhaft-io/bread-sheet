@@ -30,7 +30,9 @@ docs {
   the one group write that takes caller-supplied, guessable input.
 
   Body: `{ code }`. Case-insensitive and tolerant of stray spaces/dashes — `"ab-cd 23 45"` and
-  `"ABCD2345"` resolve identically.
+  `"ABCD2345"` resolve identically. A code that is non-empty raw but normalises to the empty string
+  (e.g. `"  --  "`) is rejected at validation (`400 invalid_field`) rather than reaching the
+  database as a pointless `Group.findUnique({ code: '' })` lookup before 404ing (fix-cycle-1 F7).
 
   Requires a non-empty `User.username` first, same as create.
 

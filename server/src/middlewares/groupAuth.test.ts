@@ -49,15 +49,26 @@ describe('requireGroupMember', () => {
     expect(res.body).toEqual({ code: 'not_a_group_member', message: 'You are not a member of this group' });
   });
 
-  it('answers the SAME 403 body for a group that does not exist at all as for a real group the caller is not in', async () => {
-    // Both cases are "no row for (caller, groupId)" from this guard's point
-    // of view — a non-member must not be able to tell them apart.
+  // fix-cycle-1 F9 — the earlier version of this test set the SAME mock
+  // return (`null`) for both halves, which freezes exactly the state that
+  // would distinguish "non-member of a real group" from "no such group" —
+  // it could not fail against any implementation. The real, DB-backed proof
+  // (distinct membership rows vs. no group row at all, asserting
+  // byte-identical bodies) lives in
+  // `__tests__/integration/group.integration.test.ts`'s
+  // `requireGroupMember / requireGroupAdmin against real rows` block; this
+  // unit test only confirms the guard's OWN 403 body is the single constant
+  // `NOT_A_MEMBER_BODY` regardless of which `groupId` was looked up, which a
+  // mocked `db.js` genuinely can assert.
+  it('answers with the exact same 403 body regardless of which groupId was looked up', async () => {
     mockFindUnique.mockResolvedValue(null);
-    const resNonMember = await request(app).get('/groups/g1');
+    const resA = await request(app).get('/groups/a-real-group-caller-is-not-in');
     mockFindUnique.mockResolvedValue(null);
-    const resNoSuchGroup = await request(app).get('/groups/does-not-exist');
-    expect(resNonMember.status).toBe(resNoSuchGroup.status);
-    expect(resNonMember.body).toEqual(resNoSuchGroup.body);
+    const resB = await request(app).get('/groups/does-not-exist-at-all');
+    expect(resA.status).toBe(403);
+    expect(resB.status).toBe(403);
+    expect(resA.body).toEqual({ code: 'not_a_group_member', message: 'You are not a member of this group' });
+    expect(resB.body).toEqual(resA.body);
   });
 
   it('propagates a lookup failure to the error handler instead of hanging', async () => {

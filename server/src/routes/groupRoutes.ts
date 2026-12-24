@@ -28,17 +28,34 @@ const router = Router();
 // role-change, regenerate-code — matching how every other write route in
 // this codebase (`POST /api/products`, `POST /api/custom-products`, …) is
 // never double-limited beyond the global `apiLimiter`. A read is cheap to
-// call in a loop and worth a per-user ceiling on top of the per-IP one; a
-// group write already has its own hard ceiling — at most 20 group
-// memberships and 100 members per group — so the number of writes one
-// account can even attempt in a window is bounded by that cap long before
-// `userLimiter`'s 60/15min would matter. `join` gets its own dedicated,
+// call in a loop and worth a per-user ceiling on top of the per-IP one.
+//
+// fix-cycle-1 F8: the earlier version of this comment argued the 20/100 hard
+// caps bound how many writes an account could even ATTEMPT in a window —
+// true only of successful writes. `PATCH /:id` (rename) has no cap at all;
+// `DELETE /:id/members/:userId` against a non-member 404s unboundedly; and
+// `POST /` at the cap still opens a transaction and takes an advisory lock
+// on every attempt before answering `409`. The actual, correct bound on all
+// of these is `apiLimiter` (100 req/15min, IP-keyed) — the same bound every
+// other unthrottled write route in this file (`POST /api/products`, etc.)
+// relies on. These writes just aren't hot enough, in practice, to warrant a
+// second, per-user limiter on top of it. `join` gets its own dedicated,
 // stricter `joinLimiter` instead (see below) because it is the one write
-// that takes caller-supplied, guessable input (the invite code).
+// that takes caller-supplied, guessable input (the invite code) — a
+// brute-force target `apiLimiter` alone doesn't address.
+// `isValidUuid` is case-insensitive (so a correct client that happened to
+// upper-case a segment isn't 400ed), but every id this app ever generates
+// (Prisma's `@default(uuid())`) is lower-case, and `Group.id`/`User.id` are
+// case-sensitive `text` columns — fix-cycle-1 F5: an otherwise well-formed
+// upper-case id used to pass this check and then 403 as `not_a_group_member`
+// from every guard (fails closed, but an avoidable 403 for a correct
+// client). Lower-casing here, once, is simpler than making every downstream
+// lookup case-insensitive.
 router.param('id', (req: Request, res: Response, next: NextFunction, value: string) => {
   if (!isValidUuid(value)) {
     return res.status(400).json({ code: 'invalid_group_id' });
   }
+  req.params.id = value.toLowerCase();
   next();
 });
 
@@ -46,6 +63,7 @@ router.param('userId', (req: Request, res: Response, next: NextFunction, value: 
   if (!isValidUuid(value)) {
     return res.status(400).json({ code: 'invalid_user_id' });
   }
+  req.params.userId = value.toLowerCase();
   next();
 });
 

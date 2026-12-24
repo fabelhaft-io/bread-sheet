@@ -2,6 +2,8 @@ import {
   GROUP_NAME_MAX_LENGTH,
   GROUP_NAME_MIN_LENGTH,
 } from '../constants/groupConfig.js';
+import { containsControlCharacters } from './controlCharacters.js';
+import { normalizeInviteCode } from '../services/inviteCode.js';
 
 /**
  * TICKET-P6-002 Slice A validators for `/api/groups`. Every body is a strict
@@ -47,6 +49,13 @@ export function validateGroupName(value: unknown): string {
   }
   if (value.length > MAX_RAW_NAME_LENGTH) {
     throw new GroupValidationError('name', `name must be at most ${GROUP_NAME_MAX_LENGTH} characters`);
+  }
+  // fix-cycle-1 F4 — checked on the raw string before trimming, since a NUL
+  // byte (or any other C0 control character) reaches Postgres as an
+  // unexplained 500 rather than a clean 400 (`text` columns can't store
+  // U+0000 at all).
+  if (containsControlCharacters(value)) {
+    throw new GroupValidationError('name', 'name must not contain control characters');
   }
   const trimmed = value.trim();
   if (trimmed.length < GROUP_NAME_MIN_LENGTH) {
@@ -103,6 +112,14 @@ export function validateGroupJoin(body: unknown): GroupJoinInput {
   }
   if (code.length > MAX_RAW_JOIN_CODE_LENGTH) {
     throw new GroupValidationError('code', 'code is too long');
+  }
+  // fix-cycle-1 F7 — `code.length === 0` above only catches an empty RAW
+  // string; something like `"  --  "` is non-empty raw but normalises
+  // (`normalizeInviteCode`, stripping spaces/dashes) to `''`, which used to
+  // reach `Group.findUnique({ where: { code: '' } })` before 404ing — a
+  // pointless query for an input that was never going to match anything.
+  if (normalizeInviteCode(code).length === 0) {
+    throw new GroupValidationError('code', 'code is required');
   }
   return { code };
 }

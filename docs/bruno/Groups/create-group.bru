@@ -36,10 +36,16 @@ docs {
 
   Body: `{ name }` only — any other key (e.g. `autoShare`/`autoShareCategories`, which belong to
   Slice C's sharing model, not built yet) is 400.
-  - `name` — 1–40 characters after trimming.
+  - `name` — 1–40 characters after trimming, and must not contain a NUL byte or any other C0
+    control character (fix-cycle-1 F4 — previously reached Postgres unvalidated and came back as
+    an unexplained `500`).
 
   The creator becomes `ADMIN`. Requires a non-empty `User.username` first (see Update my display
   name in Users) — without one, this 409s with `username_required`.
+
+  A collision between the freshly generated invite code and an existing one retries the WHOLE
+  request with a new code (fix-cycle-1 F2 — invisible to the caller either way; was previously a
+  bare `500` on the rare collision).
 
   Response:
   - 201 `{ group: { id, name, createdAt, memberCount: 1, myRole: 'ADMIN' }, code }` — `code` is the

@@ -28,6 +28,17 @@ describe('validateUsername', () => {
   it('rejects a non-string value', () => {
     expect(() => validateUsername(42)).toThrow(UserValidationError);
   });
+
+  // fix-cycle-1 F4 — a NUL byte (or any other C0 control character) used to
+  // reach Postgres unvalidated and come back as an unexplained 500.
+  it('rejects a username containing a NUL byte', () => {
+    expect(() => validateUsername('Ja\u0000no')).toThrow(UserValidationError);
+  });
+
+  it('rejects a username containing any other C0 control character', () => {
+    expect(() => validateUsername('Ja\u0007no')).toThrow(UserValidationError); // BEL
+    expect(() => validateUsername('Ja\u007fno')).toThrow(UserValidationError); // DEL
+  });
 });
 
 describe('validateUserUpdate', () => {

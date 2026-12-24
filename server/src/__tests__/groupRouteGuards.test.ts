@@ -17,6 +17,8 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
+import { requireRegistered } from '../middlewares/authMiddleware.js';
+import groupRouter from '../routes/groupRoutes.js';
 
 interface FakeMembership {
   role: 'ADMIN' | 'MEMBER';
@@ -122,5 +124,55 @@ describe('group route guards are actually mounted (not just correct in isolation
     // through rather than silently 403ing.
     const res = await request(app).get(`/api/groups/${ADMIN_GROUP_ID}`).set('x-test-user', 'group-admin-user');
     expect(res.status).not.toBe(403);
+  });
+});
+
+/**
+ * TICKET-P6-002 fix-cycle-1, finding F3 — the AC "Anonymous tokens receive
+ * `403` from every group endpoint" used to rest on a SINGLE test
+ * (`groupController.test.ts`'s `403s an anonymous caller`, covering only
+ * `POST /api/groups`). Confirmed by mutation: dropping `requireRegistered`
+ * from `POST /api/groups/join` or `GET /api/groups/:id` left the full 702
+ * tests green. This walks the REAL, mounted `groupRoutes.ts` router (not a
+ * hand-maintained copy of its route list) and asserts every discovered
+ * route's OWN middleware stack contains the exact `requireRegistered`
+ * reference by identity — dropping it from ANY one route fails this test,
+ * independent of request mechanics (anonymous-token behaviour is still
+ * covered end-to-end by `groupController.test.ts` and the authorization
+ * matrix above).
+ */
+describe('requireRegistered is mounted on every /api/groups route (fix-cycle-1 F3, mutation-proof)', () => {
+  interface DiscoveredRoute {
+    method: string;
+    path: string;
+    hasRequireRegistered: boolean;
+  }
+
+  function discoverGroupRoutes(): DiscoveredRoute[] {
+    const stack = (groupRouter as unknown as { stack: any[] }).stack;
+    const routes: DiscoveredRoute[] = [];
+    for (const layer of stack) {
+      if (!layer.route) continue;
+      const route = layer.route;
+      const hasRequireRegistered = (route.stack as any[]).some(
+        (routeLayer) => routeLayer.handle === requireRegistered,
+      );
+      for (const method of Object.keys(route.methods).filter((m) => (route.methods as any)[m])) {
+        routes.push({ method: method.toUpperCase(), path: route.path, hasRequireRegistered });
+      }
+    }
+    return routes;
+  }
+
+  it('discovers all ten group endpoints (sanity check the walker itself works)', () => {
+    const routes = discoverGroupRoutes();
+    expect(routes).toHaveLength(10);
+  });
+
+  it('every discovered route carries requireRegistered — dropping it from any one route fails this test', () => {
+    const routes = discoverGroupRoutes();
+    for (const r of routes) {
+      expect(r.hasRequireRegistered, `${r.method} ${r.path}`).toBe(true);
+    }
   });
 });

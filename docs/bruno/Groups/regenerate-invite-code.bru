@@ -26,8 +26,15 @@ docs {
   a join attempt with the old code afterwards gets the same `404 group_not_found` as an invite
   code that was never real.
 
+  A collision between the freshly generated code and an existing one retries the WHOLE request
+  with a new code (fix-cycle-1 F2 — invisible to the caller either way; was previously a bare `500`
+  on the rare collision).
+
   Response:
   - 200 `{ code }` — the new 8-character code.
   - 403 `{ code: 'not_a_group_member', message }` — not a member (or the group doesn't exist).
-  - 403 `{ code: 'group_admin_required', message }` — a member, but not an `ADMIN`.
+  - 403 `{ code: 'group_admin_required', message }` — a member, but not an `ADMIN` — including a
+    caller who WAS an admin when this request started but was demoted/kicked before it committed
+    (fix-cycle-1 F1 — the service re-checks inside its own locked transaction, not just the
+    router guard).
 }

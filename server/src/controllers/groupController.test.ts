@@ -91,6 +91,8 @@ import {
   GroupNotFoundError,
   LastAdminError,
   MemberNotFoundError,
+  NotGroupAdminError,
+  NotGroupMemberError,
   UsernameRequiredError,
 } from '../services/groupService.js';
 
@@ -224,8 +226,19 @@ describe('GET /api/groups/:id', () => {
     });
     const res = await request(app).get(`/api/groups/${GROUP_ID}`).set('Authorization', 'Bearer token');
     expect(res.status).toBe(200);
-    expect(res.body.code).toBeNull();
+    // fix-cycle-1 — omitted entirely, not sent as `code: null` (same
+    // convention as `serializeProduct`'s `submittedByUserId`).
+    expect(res.body).not.toHaveProperty('code');
     expect(mockGetGroupDetail).toHaveBeenCalledWith(GROUP_ID, 'MEMBER');
+  });
+
+  // fix-cycle-1 F6 — a group deleted between the guard's lookup and this
+  // read now answers the same uniform 403 as a non-member, not a 404.
+  it('returns 403 not_a_group_member when the group was deleted in the race window', async () => {
+    mockGetGroupDetail.mockRejectedValue(new NotGroupMemberError());
+    const res = await request(app).get(`/api/groups/${GROUP_ID}`).set('Authorization', 'Bearer token');
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ code: 'not_a_group_member', message: 'You are not a member of this group' });
   });
 });
 
@@ -244,7 +257,7 @@ describe('PATCH /api/groups/:id', () => {
       .send({ name: 'New Name' });
     expect(res.status).toBe(200);
     expect(res.body.name).toBe('New Name');
-    expect(mockRenameGroup).toHaveBeenCalledWith(GROUP_ID, 'New Name');
+    expect(mockRenameGroup).toHaveBeenCalledWith(GROUP_ID, 'user-1', 'New Name');
   });
 
   it('returns 400 for an unknown field', async () => {
@@ -255,6 +268,18 @@ describe('PATCH /api/groups/:id', () => {
     expect(res.status).toBe(400);
     expect(mockRenameGroup).not.toHaveBeenCalled();
   });
+
+  // fix-cycle-1 F1 — the service re-checks the actor's own role inside its
+  // locked transaction, since the router guard's check predates the lock.
+  it('returns 403 group_admin_required when the service\'s in-transaction re-check fails', async () => {
+    mockRenameGroup.mockRejectedValue(new NotGroupAdminError());
+    const res = await request(app)
+      .patch(`/api/groups/${GROUP_ID}`)
+      .set('Authorization', 'Bearer token')
+      .send({ name: 'New Name' });
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ code: 'group_admin_required', message: 'Only a group admin can do that' });
+  });
 });
 
 describe('DELETE /api/groups/:id', () => {
@@ -262,7 +287,15 @@ describe('DELETE /api/groups/:id', () => {
     mockDeleteGroup.mockResolvedValue(undefined);
     const res = await request(app).delete(`/api/groups/${GROUP_ID}`).set('Authorization', 'Bearer token');
     expect(res.status).toBe(204);
-    expect(mockDeleteGroup).toHaveBeenCalledWith(GROUP_ID);
+    expect(mockDeleteGroup).toHaveBeenCalledWith(GROUP_ID, 'user-1');
+  });
+
+  // fix-cycle-1 F1
+  it('returns 403 group_admin_required when the service\'s in-transaction re-check fails', async () => {
+    mockDeleteGroup.mockRejectedValue(new NotGroupAdminError());
+    const res = await request(app).delete(`/api/groups/${GROUP_ID}`).set('Authorization', 'Bearer token');
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ code: 'group_admin_required', message: 'Only a group admin can do that' });
   });
 });
 
@@ -364,12 +397,12 @@ describe('DELETE /api/groups/:id/members/:userId', () => {
     expect(mockKickMember).not.toHaveBeenCalled();
   });
 
-  it('returns 403 cannot_kick_self', async () => {
+  it('returns 400 cannot_kick_self (a shape error, not an authorization failure)', async () => {
     mockKickMember.mockRejectedValue(new CannotKickSelfError());
     const res = await request(app)
       .delete(`/api/groups/${GROUP_ID}/members/${TARGET_USER_ID}`)
       .set('Authorization', 'Bearer token');
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(400);
     expect(res.body.code).toBe('cannot_kick_self');
   });
 
@@ -380,6 +413,16 @@ describe('DELETE /api/groups/:id/members/:userId', () => {
       .set('Authorization', 'Bearer token');
     expect(res.status).toBe(404);
     expect(res.body.code).toBe('member_not_found');
+  });
+
+  // fix-cycle-1 F1
+  it('returns 403 group_admin_required when the service\'s in-transaction re-check fails', async () => {
+    mockKickMember.mockRejectedValue(new NotGroupAdminError());
+    const res = await request(app)
+      .delete(`/api/groups/${GROUP_ID}/members/${TARGET_USER_ID}`)
+      .set('Authorization', 'Bearer token');
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ code: 'group_admin_required', message: 'Only a group admin can do that' });
   });
 });
 
@@ -397,7 +440,7 @@ describe('PATCH /api/groups/:id/members/:userId', () => {
       .send({ role: 'ADMIN' });
     expect(res.status).toBe(200);
     expect(res.body.role).toBe('ADMIN');
-    expect(mockChangeMemberRole).toHaveBeenCalledWith(GROUP_ID, TARGET_USER_ID, 'ADMIN');
+    expect(mockChangeMemberRole).toHaveBeenCalledWith(GROUP_ID, 'user-1', TARGET_USER_ID, 'ADMIN');
   });
 
   it('returns 400 for an invalid role value', async () => {
@@ -427,6 +470,17 @@ describe('PATCH /api/groups/:id/members/:userId', () => {
       .send({ role: 'ADMIN' });
     expect(res.status).toBe(404);
   });
+
+  // fix-cycle-1 F1
+  it('returns 403 group_admin_required when the service\'s in-transaction re-check fails', async () => {
+    mockChangeMemberRole.mockRejectedValue(new NotGroupAdminError());
+    const res = await request(app)
+      .patch(`/api/groups/${GROUP_ID}/members/${TARGET_USER_ID}`)
+      .set('Authorization', 'Bearer token')
+      .send({ role: 'ADMIN' });
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ code: 'group_admin_required', message: 'Only a group admin can do that' });
+  });
 });
 
 describe('POST /api/groups/:id/code/regenerate', () => {
@@ -437,6 +491,16 @@ describe('POST /api/groups/:id/code/regenerate', () => {
       .set('Authorization', 'Bearer token');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ code: 'NEWCODE1' });
-    expect(mockRegenerateInviteCode).toHaveBeenCalledWith(GROUP_ID);
+    expect(mockRegenerateInviteCode).toHaveBeenCalledWith(GROUP_ID, 'user-1');
+  });
+
+  // fix-cycle-1 F1
+  it('returns 403 group_admin_required when the service\'s in-transaction re-check fails', async () => {
+    mockRegenerateInviteCode.mockRejectedValue(new NotGroupAdminError());
+    const res = await request(app)
+      .post(`/api/groups/${GROUP_ID}/code/regenerate`)
+      .set('Authorization', 'Bearer token');
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ code: 'group_admin_required', message: 'Only a group admin can do that' });
   });
 });

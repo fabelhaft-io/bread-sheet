@@ -1,8 +1,24 @@
-import { describe, test, expect, beforeAll, afterAll } from 'vitest';
+import { describe, test, expect, beforeAll, afterAll, vi } from 'vitest';
 import type { Response, NextFunction } from 'express';
 import { hasIntegrationDbEnv } from './dbTestEnv.js';
 import { loadIntegrationDb, fixtureToken } from './testHarness.js';
 import type { GroupScopedRequest } from '../../middlewares/groupAuth.js';
+
+/**
+ * TICKET-P6-002 fix-cycle-1, finding F2. `generateInviteCode` is replaced by
+ * a controllable spy so a specific test can force exactly one real
+ * collision against a real unique-indexed `Group.code` column — every other
+ * call (including every OTHER test in this file, which never overrides the
+ * mock) falls through to the real implementation via `mockImplementation`,
+ * so this has no effect on anything else. `vi.hoisted` is required because
+ * `vi.mock` factories run before the rest of this module's top-level code.
+ */
+const mockGenerateInviteCode = vi.hoisted(() => vi.fn());
+vi.mock('../../services/inviteCode.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/inviteCode.js')>();
+  mockGenerateInviteCode.mockImplementation(actual.generateInviteCode);
+  return { ...actual, generateInviteCode: mockGenerateInviteCode };
+});
 
 /**
  * Real-Postgres proofs for group membership (TICKET-P6-002 Slice A) that a
@@ -159,7 +175,7 @@ describe.skipIf(!hasIntegrationDbEnv())('group membership — real Postgres', ()
       data: { userId: user.id, productId: product.id, score: 7.5, taste: 7.5 },
     });
 
-    await deleteGroup(group.id);
+    await deleteGroup(group.id, user.id);
 
     const members = await prisma.groupMember.findMany({ where: { groupId: group.id } });
     expect(members).toHaveLength(0);
@@ -197,7 +213,7 @@ describe.skipIf(!hasIntegrationDbEnv())('group membership — real Postgres', ()
     const created = await createGroup(admin.id, `${tok}RegenGroup`);
     const oldCode = created.code;
 
-    const newCode = await regenerateInviteCode(created.id);
+    const newCode = await regenerateInviteCode(created.id, admin.id);
     expect(newCode).not.toBe(oldCode);
 
     const joiner = await makeUser(`${tok}RegenJoiner`);
@@ -206,6 +222,53 @@ describe.skipIf(!hasIntegrationDbEnv())('group membership — real Postgres', ()
     const result = await joinGroup(joiner.id, newCode);
     expect(result.id).toBe(created.id);
   }, 30_000);
+
+  describe('invite-code collision retry actually retries (fix-cycle-1 F2)', () => {
+    // A `P2002` inside a Prisma interactive transaction used to abort the
+    // whole transaction, so the "retry" loop's next statement threw P2039
+    // ("transaction already closed") instead of a second unique violation —
+    // the caller saw a bare 500, not a successful retry. These tests force a
+    // REAL collision against the real `Group.code` unique index and assert
+    // the call still succeeds, having actually retried (not merely returned
+    // the colliding code by coincidence).
+    test('createGroup retries with a fresh code when the first generated code is already taken', async () => {
+      const takenCode = `${tok.slice(0, 4).toUpperCase()}TAKN`.slice(0, 8).padEnd(8, 'X');
+      await prisma.group.create({ data: { name: `${tok}Collider1`, code: takenCode } });
+
+      mockGenerateInviteCode.mockClear();
+      mockGenerateInviteCode.mockImplementationOnce(() => takenCode);
+
+      const user = await makeUser(`${tok}CreateCollisionUser`);
+      const created = await createGroup(user.id, `${tok}CreateCollisionGroup`);
+
+      expect(created.code).not.toBe(takenCode);
+      expect(mockGenerateInviteCode.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      const row = await prisma.group.findUniqueOrThrow({ where: { id: created.id } });
+      expect(row.code).toBe(created.code);
+    }, 30_000);
+
+    test('regenerateInviteCode retries with a fresh code when the first generated code is already taken', async () => {
+      const takenCode = `${tok.slice(0, 4).toUpperCase()}TAK2`.slice(0, 8).padEnd(8, 'Y');
+      await prisma.group.create({ data: { name: `${tok}Collider2`, code: takenCode } });
+
+      const admin = await makeUser(`${tok}RegenCollisionAdmin`);
+      const created = await createGroup(admin.id, `${tok}RegenCollisionGroup`);
+      const originalCode = created.code;
+
+      mockGenerateInviteCode.mockClear();
+      mockGenerateInviteCode.mockImplementationOnce(() => takenCode);
+
+      const newCode = await regenerateInviteCode(created.id, admin.id);
+
+      expect(newCode).not.toBe(takenCode);
+      expect(newCode).not.toBe(originalCode);
+      expect(mockGenerateInviteCode.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      const row = await prisma.group.findUniqueOrThrow({ where: { id: created.id } });
+      expect(row.code).toBe(newCode);
+    }, 30_000);
+  });
 
   describe('requireGroupMember / requireGroupAdmin against real rows (not a mocked db.js)', () => {
     function invokeGuard(

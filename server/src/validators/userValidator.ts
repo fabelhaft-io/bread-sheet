@@ -1,4 +1,5 @@
 import { USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH } from '../constants/groupConfig.js';
+import { containsControlCharacters } from './controlCharacters.js';
 
 /**
  * TICKET-P6-002 Slice A — `PATCH /api/users/me`'s only editable field today.
@@ -31,6 +32,12 @@ export function validateUsername(value: unknown): string {
   }
   if (value.length > USERNAME_MAX_LENGTH) {
     throw new UserValidationError('username', `username must be at most ${USERNAME_MAX_LENGTH} characters`);
+  }
+  // fix-cycle-1 F4 — see `controlCharacters.ts`'s docstring: a NUL byte (or
+  // any other C0 control character) reaches Postgres as an unexplained 500
+  // rather than a clean 400 otherwise.
+  if (containsControlCharacters(value)) {
+    throw new UserValidationError('username', 'username must not contain control characters');
   }
   const trimmed = value.trim();
   if (trimmed.length < USERNAME_MIN_LENGTH) {
