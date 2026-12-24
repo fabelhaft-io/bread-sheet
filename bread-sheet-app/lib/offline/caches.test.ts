@@ -8,6 +8,7 @@ import {
   productCache,
   ratingsCache,
   readProductIdByGtin,
+  reconcileRatingsWithOutbox,
   upsertCachedRating,
 } from './caches';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from './store';
@@ -168,6 +169,44 @@ describe('offline caches', () => {
     it('adds a rating when the cache is empty', async () => {
       await upsertCachedRating(rating('111', 5));
       expect(await ratingsCache.read()).toHaveLength(1);
+    });
+  });
+
+  // Bug fix: a `GET /api/users/me/ratings` that lands before a queued
+  // `POST /api/ratings` must not make the queued rating disappear.
+  describe('reconcileRatingsWithOutbox', () => {
+    it('keeps a still-queued product’s previous cached entry when the server list lacks it', () => {
+      const previousCached = [rating('111', 8), rating('222', 3)];
+      const merged = reconcileRatingsWithOutbox([rating('222', 3)], ['111'], previousCached);
+
+      expect(merged.map((entry) => entry.product.id)).toEqual(['111', '222']);
+      expect(merged.find((entry) => entry.product.id === '111')?.taste).toBe(8);
+    });
+
+    it('lets the server’s entry win once it actually has one for that product', () => {
+      const previousCached = [rating('111', 8)];
+      const merged = reconcileRatingsWithOutbox([rating('111', 9)], ['111'], previousCached);
+
+      expect(merged).toHaveLength(1);
+      expect(merged[0].taste).toBe(9);
+    });
+
+    it('returns the server list unchanged when nothing is queued', () => {
+      const server = [rating('111', 8)];
+      expect(reconcileRatingsWithOutbox(server, [], [rating('111', 8)])).toBe(server);
+    });
+
+    it('returns the server list unchanged when there is no previously cached list to recover from', () => {
+      const server = [rating('222', 3)];
+      expect(reconcileRatingsWithOutbox(server, ['111'], null)).toBe(server);
+    });
+
+    it('does not inject anything for a queued product this device never cached', () => {
+      // Defensive: a queued id with nothing in `previousCached` (should not
+      // happen in practice — the optimistic write always precedes the
+      // enqueue — but must not crash or inject a hole).
+      const merged = reconcileRatingsWithOutbox([rating('222', 3)], ['999'], [rating('222', 3)]);
+      expect(merged).toEqual([rating('222', 3)]);
     });
   });
 });

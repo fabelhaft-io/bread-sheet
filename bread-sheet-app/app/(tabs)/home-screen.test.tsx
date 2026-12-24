@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 
 import { NetworkError } from '@/lib/api';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
@@ -97,6 +97,7 @@ function outbox(queuedIds: string[] = [], failures: { productId: string; message
     enqueue: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
     dismissFailures: jest.fn(),
+    ratingsVersion: 0,
   };
 }
 
@@ -198,6 +199,56 @@ describe('HomeScreen — offline ratings list (P8-002/P8-003)', () => {
     mockUseSession.mockReturnValue({ session: null, isAnonymous: false, isLoading: false });
     await render(<HomeScreen />);
     await waitFor(() => expect(mockApiGet).not.toHaveBeenCalled());
+  });
+
+  // Bug fix: pull-to-refresh used to run the flush and the ratings refetch
+  // concurrently (`Promise.all`), which raced exactly like the mount-time bug
+  // and, separately, left the spinner stuck forever whenever the flush itself
+  // rejected (never reaching the `setRefreshing(false)` on the next line).
+  describe('pull-to-refresh (bug fix)', () => {
+    it('flushes before refreshing, not concurrently with it', async () => {
+      mockApiGet.mockResolvedValue([]);
+      const order: string[] = [];
+      const flush = jest.fn().mockImplementation(async () => {
+        order.push('flush');
+      });
+      mockUseOutbox.mockReturnValue({ ...outbox(), flush });
+
+      const { getByTestId } = await render(<HomeScreen />);
+      await waitFor(() => expect(mockApiGet).toHaveBeenCalledTimes(1));
+      order.length = 0;
+      mockApiGet.mockImplementation(async () => {
+        order.push('refresh');
+        return [];
+      });
+
+      const scrollView = getByTestId('home-screen');
+      await act(async () => {
+        await scrollView.props.refreshControl.props.onRefresh();
+      });
+
+      expect(order).toEqual(['flush', 'refresh']);
+    });
+
+    it('still refreshes — and still stops the spinner — even when the flush rejects outright', async () => {
+      mockApiGet.mockResolvedValue([]);
+      const flush = jest.fn().mockRejectedValue(new Error('boom'));
+      mockUseOutbox.mockReturnValue({ ...outbox(), flush });
+
+      const { getByTestId } = await render(<HomeScreen />);
+      await waitFor(() => expect(mockApiGet).toHaveBeenCalledTimes(1));
+
+      const scrollView = getByTestId('home-screen');
+      await act(async () => {
+        await scrollView.props.refreshControl.props.onRefresh();
+      });
+
+      expect(flush).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(mockApiGet).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(getByTestId('home-screen').props.refreshControl.props.refreshing).toBe(false),
+      );
+    });
   });
 
   // P6-006: adding a product must not require the camera tab.

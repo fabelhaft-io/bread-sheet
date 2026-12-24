@@ -31,6 +31,13 @@ export interface CachedResource<T> {
   error: unknown;
   /** Re-run the fetcher; resolves when it settles. */
   refresh: () => Promise<void>;
+  /**
+   * Re-read the cache synchronously, with no network request of its own. For
+   * when something else already wrote a fresher value straight to the cache
+   * (the rating outbox's own post-flush revalidation is the motivating case)
+   * and a currently-mounted consumer just needs to notice.
+   */
+  reseed: () => void;
 }
 
 export interface CachedResourceOptions<T> {
@@ -157,5 +164,14 @@ export function useCachedResource<T>({
   }, [key, active, revalidate, run]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  return { data, isLoading, isRevalidating, isOffline, isStale, error, refresh: run };
+  const reseed = useCallback(() => {
+    if (!active) return;
+    const seeded = cacheRef.current.peek();
+    if (seeded !== null) {
+      setData(seeded);
+      setIsLoading(false);
+    }
+  }, [active]);
+
+  return { data, isLoading, isRevalidating, isOffline, isStale, error, refresh: run, reseed };
 }

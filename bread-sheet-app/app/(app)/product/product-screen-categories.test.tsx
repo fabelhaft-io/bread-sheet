@@ -52,6 +52,7 @@ jest.mock('@/hooks/use-outbox', () => ({
     enqueue: mockEnqueue,
     flush: jest.fn(),
     dismissFailures: jest.fn(),
+    ratingsVersion: 0,
   }),
 }));
 

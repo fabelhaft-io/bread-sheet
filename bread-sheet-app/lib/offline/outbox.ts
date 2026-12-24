@@ -1,8 +1,8 @@
 import type { RatingEntry } from '@/features/ratings/types';
 import { ApiError, NetworkError, api } from '@/lib/api';
 
-import { upsertCachedRating } from './caches';
-import { peekCache, readCache, writeCache } from './store';
+import { ratingsCache, reconcileRatingsWithOutbox, upsertCachedRating } from './caches';
+import { getActiveCacheUser, peekCache, readCache, writeCache } from './store';
 
 /**
  * Persisted write queue for ratings (P8-004).
@@ -179,7 +179,50 @@ async function runFlush(): Promise<FlushResult> {
   }
 
   await writeCache(OUTBOX_DOC, remaining);
+
+  // Bug fix (outbox/ratings-list race): a sync or a drop is the only time
+  // server state has actually changed, so this is also the only time it is
+  // worth paying for an extra request. Doing it here — once, inside the
+  // flush itself — means the ratings cache is left authoritative regardless
+  // of which screen (if any) happens to be mounted, rather than depending on
+  // some particular screen's own revalidation to notice.
+  if (synced.length > 0 || dropped.length > 0) {
+    await revalidateRatingsAfterFlush(remaining);
+  }
+
   return { synced, dropped, remaining };
+}
+
+/**
+ * Re-fetch the authoritative ratings list once and reconcile it against
+ * whatever is still queued. This is what replaces a synced rating's made-up
+ * local id/timestamp with the server's real ones, and — just as important —
+ * what reverts a *dropped* rating back to the server's actual state (no
+ * longer queued, so {@link reconcileRatingsWithOutbox} will not re-inject it)
+ * instead of leaving the rejected optimistic entry looking saved.
+ */
+async function revalidateRatingsAfterFlush(remaining: OutboxRating[]): Promise<void> {
+  const userId = getActiveCacheUser();
+  if (!userId) return;
+  let fresh: RatingEntry[];
+  try {
+    fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
+  } catch {
+    // Offline, or the server hiccupped right after the flush — the next
+    // natural revalidation (a screen mount, the next foreground, a
+    // pull-to-refresh) will retry this; nothing here must throw, since it
+    // would otherwise take down the flush that already succeeded.
+    return;
+  }
+  // The active user may have changed while the request was in flight — never
+  // let one user's ratings land in another's cache.
+  if (getActiveCacheUser() !== userId) return;
+  const merged = reconcileRatingsWithOutbox(
+    fresh,
+    remaining.map((item) => item.productId),
+    ratingsCache.peek(),
+  );
+  await ratingsCache.write(merged);
 }
 
 /** Reset the shared flush guard. Tests only. */

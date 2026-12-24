@@ -44,6 +44,16 @@ interface OutboxContextValue {
   }) => Promise<void>;
   flush: () => Promise<void>;
   dismissFailures: () => void;
+  /**
+   * Bumped once per flush that synced or permanently dropped at least one
+   * item — the only time the on-disk ratings cache was just rewritten with
+   * authoritative server state (see `lib/offline/outbox.ts`'s own
+   * post-flush revalidation). A mounted ratings consumer (the Home tab, the
+   * product screen's `useMyRating`) watches this to resync from the cache
+   * with no network request of its own; a flush that found nothing to send,
+   * or that only backed off a transient failure, never bumps it.
+   */
+  ratingsVersion: number;
 }
 
 const OutboxContext = createContext<OutboxContextValue>({
@@ -53,6 +63,7 @@ const OutboxContext = createContext<OutboxContextValue>({
   enqueue: async () => {},
   flush: async () => {},
   dismissFailures: () => {},
+  ratingsVersion: 0,
 });
 
 export function useOutbox() {
@@ -65,6 +76,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
 
   const [queued, setQueued] = useState<OutboxRating[]>(() => peekOutbox());
   const [failures, setFailures] = useState<OutboxFailure[]>([]);
+  const [ratingsVersion, setRatingsVersion] = useState(0);
 
   const flush = useCallback(async () => {
     if (!userId) return;
@@ -72,6 +84,13 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
     setQueued(result.remaining);
     if (result.dropped.length) {
       setFailures((prev) => [...prev, ...result.dropped]);
+    }
+    // The flush itself already rewrote the ratings cache with authoritative
+    // server state whenever something synced or was dropped (see
+    // `lib/offline/outbox.ts`) — this just tells any mounted consumer to
+    // notice, without a second request.
+    if (result.synced.length || result.dropped.length) {
+      setRatingsVersion((prev) => prev + 1);
     }
   }, [userId]);
 
@@ -104,6 +123,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
     if (!userId) {
       setQueued([]);
       setFailures([]);
+      setRatingsVersion(0);
       return;
     }
     let cancelled = false;
@@ -129,7 +149,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
 
   return (
     <OutboxContext.Provider
-      value={{ queued, failures, isQueued, enqueue, flush, dismissFailures }}
+      value={{ queued, failures, isQueued, enqueue, flush, dismissFailures, ratingsVersion }}
     >
       {children}
     </OutboxContext.Provider>

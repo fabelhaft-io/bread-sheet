@@ -40,6 +40,7 @@ jest.mock('expo-file-system/legacy', () => {
 const files = (require('expo-file-system/legacy') as { __files: Map<string, string> }).__files;
 
 const mockPost = api.post as jest.Mock;
+const mockGet = api.get as jest.Mock;
 
 function savedRating(
   productId: string,
@@ -65,6 +66,11 @@ describe('rating outbox', () => {
     __resetOfflineStoreForTests();
     __resetOutboxFlushForTests();
     setActiveCacheUser('u1');
+    // Default: the post-flush revalidation GET (see `revalidateRatingsAfterFlush`
+    // in outbox.ts) mirrors whatever is already cached, i.e. "nothing changed
+    // server-side beyond what this flush itself just did" — the realistic
+    // default for tests that aren't specifically exercising that race.
+    mockGet.mockImplementation(async () => (await ratingsCache.read()) ?? []);
   });
 
   it('queues a rating and exposes it synchronously', async () => {
@@ -258,5 +264,81 @@ describe('rating outbox', () => {
     setActiveCacheUser('u1');
 
     expect(await readOutbox()).toMatchObject([{ productId: '111', taste: 7, comment: 'kept' }]);
+  });
+
+  // Bug fix: nothing revalidated the ratings list after a flush, and a
+  // dropped item was never reverted — both fixed by a single post-flush
+  // GET inside `runFlush` itself (so correctness does not depend on which
+  // screen, if any, happens to be mounted).
+  describe('post-flush ratings revalidation', () => {
+    it('revalidates the ratings list exactly once after a successful sync', async () => {
+      mockPost.mockResolvedValue(savedRating('111', 7));
+      await enqueueRating({ productId: '111', taste: 7, comment: null });
+
+      await flushOutbox();
+
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(mockGet).toHaveBeenCalledWith('/api/users/me/ratings');
+    });
+
+    it('reverts the cache to the server’s state when a rating is permanently dropped, instead of leaving it looking saved', async () => {
+      // What the product screen wrote optimistically on submit — the server
+      // never actually accepted it.
+      await ratingsCache.write([savedRating('111', 99)]);
+      mockPost.mockRejectedValue(new ApiError(400, 'taste must be between 0 and 10', {}));
+      mockGet.mockResolvedValue([]); // the server has nothing for this product
+      await enqueueRating({ productId: '111', taste: 99, comment: null });
+
+      const result = await flushOutbox();
+
+      expect(result.dropped).toEqual([
+        { productId: '111', message: 'taste must be between 0 and 10' },
+      ]);
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(await ratingsCache.read()).toEqual([]);
+    });
+
+    it('keeps a *different* product still sitting in the queue through the revalidation', async () => {
+      mockPost.mockImplementation((_path: string, body: { productId: string; taste: number }) =>
+        body.productId === '111'
+          ? Promise.resolve(savedRating('111', 7))
+          : Promise.reject(new NetworkError()),
+      );
+      await ratingsCache.write([savedRating('222', 4)]);
+      await enqueueRating({ productId: '111', taste: 7, comment: null });
+      await enqueueRating({ productId: '222', taste: 4, comment: null });
+      // The revalidation GET reflects the server having just accepted 111 —
+      // 222 never got attempted this flush (the loop broke on its
+      // NetworkError), so the server still has nothing for it.
+      mockGet.mockResolvedValue([savedRating('111', 7)]);
+
+      const result = await flushOutbox();
+
+      expect(result.synced).toEqual(['111']);
+      expect(result.remaining.map((item) => item.productId)).toEqual(['222']);
+      const cached = await ratingsCache.read();
+      // 111 came back from the server itself; 222 is still queued, so its
+      // last-known entry must survive the revalidation rather than being
+      // wiped by a GET that (correctly) doesn't mention it yet.
+      expect(cached?.find((entry) => entry.product.id === '111')).toBeTruthy();
+      expect(cached?.find((entry) => entry.product.id === '222')).toMatchObject({ taste: 4 });
+    });
+
+    it('does not revalidate when a flush only backs off a transient failure', async () => {
+      mockPost.mockRejectedValue(new ApiError(503, 'Service unavailable', {}));
+      await enqueueRating({ productId: '111', taste: 7, comment: null });
+
+      await flushOutbox();
+
+      expect(mockGet).not.toHaveBeenCalled();
+    });
+
+    it('makes no request at all when the queue is empty', async () => {
+      const result = await flushOutbox();
+
+      expect(result).toEqual({ synced: [], dropped: [], remaining: [] });
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(mockGet).not.toHaveBeenCalled();
+    });
   });
 });

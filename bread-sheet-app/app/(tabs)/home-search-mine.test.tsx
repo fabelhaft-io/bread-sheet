@@ -104,6 +104,7 @@ function outbox() {
     enqueue: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
     dismissFailures: jest.fn(),
+    ratingsVersion: 0,
   };
 }
 

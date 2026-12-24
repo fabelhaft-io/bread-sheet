@@ -143,6 +143,35 @@ export async function upsertCachedRating(entry: RatingEntry): Promise<void> {
   await ratingsCache.write([entry, ...without]);
 }
 
+/**
+ * Fold ratings still sitting in the offline outbox into a freshly fetched
+ * server list (bug fix: "rated offline, rating vanishes from My Ratings").
+ *
+ * `GET /api/users/me/ratings` and a queued `POST /api/ratings` can resolve in
+ * either order. If the GET answers first — the observed case, 5703ms vs.
+ * 5713ms in the bug report — it necessarily has no idea about a rating the
+ * server hasn't received yet, and naively treating it as the complete truth
+ * overwrites the optimistic entry the product screen already wrote with one
+ * that is missing it. Anything still queued at the moment this runs keeps
+ * its last-known local entry (comment, category, score, all of it) instead
+ * of being dropped; anything the server *does* report for a product wins
+ * outright, since that is strictly newer information than anything queued
+ * locally could be.
+ */
+export function reconcileRatingsWithOutbox(
+  serverRatings: RatingEntry[],
+  queuedProductIds: readonly string[],
+  previousCached: RatingEntry[] | null,
+): RatingEntry[] {
+  if (queuedProductIds.length === 0 || !previousCached) return serverRatings;
+  const serverIds = new Set(serverRatings.map((entry) => entry.product.id));
+  const stillMissing = queuedProductIds
+    .filter((id) => !serverIds.has(id))
+    .map((id) => previousCached.find((entry) => entry.product.id === id))
+    .filter((entry): entry is RatingEntry => entry != null);
+  return stillMissing.length ? [...stillMissing, ...serverRatings] : serverRatings;
+}
+
 // ─── Recently opened ──────────────────────────────────────────────────────────
 
 /** On-disk form of a recent product — `viewedAt` as an ISO string. */

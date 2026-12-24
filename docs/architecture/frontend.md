@@ -170,10 +170,10 @@ React Context is used for lightweight global state. All context providers are co
 | Provider | Hook | State |
 |----------|------|-------|
 | `SessionProvider` | `useSession()` | Auth session, loading state, anonymous flag |
-| `OutboxProvider` | `useOutbox()` | Queued offline ratings, permanent-failure notices, flush trigger |
+| `OutboxProvider` | `useOutbox()` | Queued offline ratings, permanent-failure notices, flush trigger, a `ratingsVersion` counter bumped once per flush that synced or dropped something |
 | `RecentProductsProvider` | `useRecentProducts()` | Recently viewed products, mirrored to disk per user |
 
-Server data is read through the offline cache described below (`hooks/use-cached-resource.ts`) rather than fetched directly in each screen. Pull-to-refresh remains the manual re-fetch mechanism, and additionally drains the rating outbox.
+Server data is read through the offline cache described below (`hooks/use-cached-resource.ts`) rather than fetched directly in each screen. Pull-to-refresh remains the manual re-fetch mechanism, and additionally drains the rating outbox **before** refreshing, not concurrently with it (see "Keeping the ratings list in sync with the outbox" below) — refresh still runs even if the flush itself rejects outright.
 
 ---
 
@@ -339,7 +339,7 @@ The product itself is read through `useCachedResource` (see *Offline & Performan
 | Any other `ApiError` | Generic "Could not load this product" error, never the raw server message |
 | Anything cached | The product renders; an offline strip appears if revalidation failed |
 
-**"My rating" comes from the cached ratings list, not a second request.** `hooks/use-my-rating.ts` reads the cached `/api/users/me/ratings` payload and looks the product up in it **by id**. Only when this device has never cached that list (fresh install, or a deep link straight into a product) does it fetch the list once — still one request, and it primes the Home tab at the same time. The old per-product `GET /api/ratings/me/:barcode` call is deleted server-side; it was already unused by the app.
+**"My rating" comes from the cached ratings list, not a second request.** `hooks/use-my-rating.ts` reads the cached `/api/users/me/ratings` payload and looks the product up in it **by id**. Only when this device has never cached that list (fresh install, or a deep link straight into a product) does it fetch the list once — still one request, and it primes the Home tab at the same time; that fetch reconciles against the outbox the same way the Home tab's own does (see "Keeping the ratings list in sync with the outbox" below), and the hook resyncs — no network call — whenever `useOutbox()`'s `ratingsVersion` changes while it stays mounted. The old per-product `GET /api/ratings/me/:barcode` call is deleted server-side; it was already unused by the app.
 
 When a rating is found, the slider and comment field are pre-populated, the section title flips from "How does it taste?" to "Your rating", and the submit button reads "Update Rating". This applies to anonymous users too (P8-003) — their ratings are stored server-side under their anonymous user id, which now survives a restart.
 
@@ -752,6 +752,8 @@ revalidate over the network
 
 The `error` / `isOffline` split is the contract: `error` means the server gave an answer, `isOffline` means it never got the question.
 
+The hook also returns a `reseed()` — re-read the cache synchronously into state, with no fetch of its own. It exists for exactly one case: something else already wrote a fresher value straight to the cache (the rating outbox's own post-flush revalidation, see below) and a currently-mounted consumer just needs to notice, without paying for a second request.
+
 ### `NetworkError` — `lib/api.ts`
 
 `fetch` rejects with a bare `TypeError` when a request never leaves the device, which is indistinguishable from a programming mistake and, worse, from an HTTP failure at the call site. `lib/api.ts` now wraps that into a `NetworkError` carrying the original rejection as `cause`. `formatApiError` checks it **before** `ApiError` and returns `OFFLINE_MESSAGE` regardless of the caller's `fallback` — the fallback describes what the *server* failed to do. That single check is also what makes the online-only contribution flows (add product, edits, verification votes) report "you're offline" for free.
@@ -774,6 +776,19 @@ A persisted queue of `{ productId, taste, comment, queuedAt, attempts, nextAttem
 | Optimistic UI | The queued rating is folded into the cached ratings list immediately and marked "not yet synced" on the Home tab and product screen; on success the server's version replaces it. |
 
 **Connectivity detection.** No `@react-native-community/netinfo`. `AppState` foreground plus failure-driven retry covers the cases that matter without another native dependency; add it only if the UX proves sloppy in practice.
+
+#### Keeping the ratings list in sync with the outbox (bug fix)
+
+Rate a product offline, come back online, and nothing used to revalidate the ratings list after a flush — meanwhile `GET /api/users/me/ratings` and the queued `POST /api/ratings` could resolve in either order. When the `GET` happened to answer first (observed: 5703ms vs. the `POST`'s 5713ms) it necessarily had no idea about a rating the server hadn't received yet, and the Home tab's own `useCachedResource` instance treated that response as the complete truth — overwriting the cache (and its React state) with a list missing the very rating the user was mid-sync on. It stayed missing indefinitely: nothing re-fetched afterwards, and a dropped (permanently-refused) rating was never reverted either, so it kept looking saved.
+
+Two small, composable fixes, both pure/cheap and layered on the existing architecture rather than a new subscription mechanism:
+
+- **`lib/offline/caches.ts#reconcileRatingsWithOutbox(serverRatings, queuedProductIds, previousCached)`** — a pure merge: anything still queued *at the moment this runs* that the server response doesn't mention keeps its last-known cached entry (comment, category, score, all of it); anything the server *does* report for a product wins outright, since that is strictly newer. Both `app/(tabs)/index.tsx`'s `fetchRatings` and `useMyRating`'s own cold-cache `GET` apply it (reading `peekOutbox()`/`ratingsCache.peek()` synchronously at the instant the response lands, not a value captured earlier) — this is what keeps a queued rating from ever disappearing, regardless of which order the two requests settle in.
+- **`lib/offline/outbox.ts`'s `runFlush`** performs one more step whenever a flush synced or permanently dropped at least one item (never when it only backed off a transient failure, and never on an empty queue — no extra request either way): it re-fetches `/api/users/me/ratings` once, reconciles it against whatever is still queued, and rewrites the ratings cache with the result. This lives in the outbox module itself — not in any particular screen's revalidation — so a synced rating's made-up local id/timestamp gets replaced with the real one, and a *dropped* rating reverts to the server's actual state (it's no longer queued, so the reconcile step above won't re-inject it), **regardless of which screen, if any, is mounted** when the flush happens.
+
+That second step writes straight to disk; a currently-mounted consumer still needs to notice without paying for a second request of its own. `useOutbox()` exposes a monotonic `ratingsVersion`, bumped exactly once per flush that changed anything server-side. `useCachedResource` grew a matching `reseed()` — re-read the cache synchronously, no fetch — and both the Home tab and `useMyRating` call it when `ratingsVersion` changes (skipping the value already current at mount, since the normal mount-time fetch already saw it). No polling, no new pub/sub layer: one write, one version bump, one synchronous re-read.
+
+Pull-to-refresh's own bug was unrelated but adjacent: `handleRefresh` ran `Promise.all([refresh(), flush()])`, which raced the two requests exactly like the mount-time bug above and, separately, left the pull-to-refresh spinner stuck forever whenever `flush()` itself rejected outright (the `setRefreshing(false)` on the next line never ran). It now `await`s the flush first (swallowing a rejection) and always runs the refresh afterwards.
 
 ### Anonymous ratings (TICKET-P8-003)
 

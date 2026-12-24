@@ -151,4 +151,40 @@ describe('useCachedResource', () => {
     await waitFor(() => expect(result.current.data).toEqual(['lookup table']));
     expect(fetcher).not.toHaveBeenCalled();
   });
+
+  // Bug fix: the rating outbox's own post-flush revalidation writes straight
+  // to the cache; a mounted consumer needs a way to notice that without
+  // paying for a second request of its own.
+  it('reseed() re-reads the cache without calling the fetcher again', async () => {
+    const { cache } = makeCache<string[]>({ memory: ['first'] });
+    const fetcher = jest.fn(async () => ['first']);
+    const { result } = await renderHook(() => useCachedResource({ key: 'k', cache, fetcher }));
+
+    await waitFor(() => expect(result.current.data).toEqual(['first']));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Something else writes straight to the cache while this hook stays
+    // mounted — no fetch of its own, so `data` does not pick it up yet.
+    await cache.write(['updated elsewhere']);
+    expect(result.current.data).toEqual(['first']);
+
+    await act(() => {
+      result.current.reseed();
+    });
+
+    expect(result.current.data).toEqual(['updated elsewhere']);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('reseed() is a no-op while inactive (no key)', async () => {
+    const { cache } = makeCache<string[]>({ memory: ['cached'] });
+    const fetcher = jest.fn();
+    const { result } = await renderHook(() => useCachedResource({ key: null, cache, fetcher }));
+
+    await act(() => {
+      result.current.reseed();
+    });
+
+    expect(result.current.data).toBeNull();
+  });
 });
