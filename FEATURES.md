@@ -1733,16 +1733,16 @@ same gap, and P6-007's `custom_product_name_unique` index will too. Follow-up 1 
   partial-index invariants.
 - `prisma migrate diff` against the migrated database reports no drift.
 **Acceptance Criteria:**
-- [ ] CI runs the real-DB suite on every PR touching `server/`, and it fails if `searchProducts` stops
+- [x] CI runs the real-DB suite on every PR touching `server/`, and it fails if `searchProducts` stops
       excluding `REJECTED` or stops matching "nutela" → "Nutella".
-- [ ] A second `PENDING` edit for one product is refused by the database in that suite.
-- [ ] `custom_product_name_unique` (P6-007): concurrent creates of "Negroni" / "negroni" / "Négroni " leave
+- [x] A second `PENDING` edit for one product is refused by the database in that suite.
+- [x] `custom_product_name_unique` (P6-007): concurrent creates of "Negroni" / "negroni" / "Négroni " leave
       one row and `409 duplicate_name` carrying the winner's id, and a `REJECTED` row does not block the
       name. P6-007's unit "race" tests stage the `P2002` by hand, so they cover the error mapping, not the
       index; the reviewer proved the index once against a throwaway container (`docs/P6-007-findings.md`
       F6). Also cover the apply-time rename collision (edit auto-`REJECTED`), which P6-007 unit-tests but
       never reproduced live.
-- [ ] Locally, `npm test` without the guard var still needs no database.
+- [x] Locally, `npm test` without the guard var still needs no database.
 
 ### [TICKET-P9-012] Prove the Rate Limiters Actually Throttle
 **Goal:** "Rate-limited" in an acceptance criterion means a test saw a `429`, not that a middleware is
