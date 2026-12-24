@@ -71,6 +71,23 @@ jobs:
     defaults:
       run:
         working-directory: server
+    # Throwaway database for `npm run test:db` (TICKET-P9-011): same major version as dev and
+    # docker-compose. The suite wipes it, runs the real migrations, then checks what only
+    # Postgres can prove (trigram search, partial unique indexes, migration drift).
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@v7
@@ -97,6 +114,12 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      # Fails, rather than skips, when TEST_DATABASE_URL is missing.
+      - name: Run real-database tests
+        run: npm run test:db
+        env:
+          TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
 
   app:
     name: App unit tests
