@@ -44,12 +44,15 @@ whole point of this role.
    prove absence instead of inferring it from a failure, and check each new test for a mock that
    freezes the state the code under test mutates (such a test passes no matter what the code
    does). A criterion asserting runtime behaviour that was never executed does not get ticked.
+   For anything a user sees, also do the guardrails' **Design & usability** pass: look at
+   screenshots of the changed screens and report confusing flows, possible simplifications and
+   anything that looks off. These are proposals for the owner, not fixes.
 4. Verify `CLAUDE.md`'s "Mandatory Post-Implementation Steps" were honored: relevant
    `docs/architecture/*.md` updated, an ADR added if the change was architecturally significant,
    `docs/bruno/*.bru` updated for endpoint changes.
 5. Write `docs/<TICKET-ID>-findings.md` in the shape of `docs/P5-003-implementation-plan.md`:
    current state, what was implemented, test results (paste the key pass/fail summary, not full
-   logs), and open questions.
+   logs), design & usability findings, and open questions.
 6. **On pass:** check the ticket's boxes in `FEATURES.md`, commit, then open the PR:
    `gh pr create --base main --head agent/<TICKET-ID> --title "..." --body "..."` referencing
    the ticket and the findings doc. Never merge it.

@@ -37,18 +37,19 @@ Applied in order in `app.ts`:
 | 1 | `cors` | global | Origins from `ALLOWED_ORIGINS`, `credentials: true`. **Deliberately first** — see the note below the table |
 | 2 | `requireOriginSecret` | `/api/*` | ADR 0005 Phase 2 — 403s any request lacking the `X-Origin-Verify` header the CloudFront distribution sends as an origin `custom_header`. No-op when `ORIGIN_VERIFY_SECRET` is unset (local dev, tests, any stage with no CloudFront front end) |
 | 3 | `requestLogger` | global | Structured per-request log (`request:start` + `request:finish`) including method, path, status, duration, userId, isAnonymous, IP, and `x-request-id` |
-| 4 | `apiLimiter` | `POST /api/*` | 100 req / 15 min — broad API rate limit |
-| 5 | `authLimiter` | auth endpoints | 10 req / hr — tighter limit on auth routes |
-| 6 | `requireAuth` | protected routes | Validates Supabase Bearer JWT; injects `req.user` |
-| 7 | `requireRegistered` | contribution routes | Checks `is_anonymous !== true`; rejects guests with `403` |
-| 8 | `requireSelf(param)` | user-scoped routes | Compares `req.user.id` to route param; `403` on mismatch |
-| 9 | `requireGroupMember` | group routes | Verifies `GroupMember` record exists; `403` if not |
-| 10 | `requireGroupAdmin` | group admin routes | Same as above + asserts `role === 'ADMIN'` |
-| 11 | `requestDeadline()` | the two Gemini routes | 25 s handler deadline; `503 request_timeout` if nothing has responded by then |
-| 12 | Controllers | — | Handle request, call service, send response |
-| 13 | `errorHandler` | global | Two-channel sanitiser — full detail to logs, generic copy to client; returns early if the response already started |
+| 4 | `apiLimiter` | every method, `/api/*` | 100 req / 15 min, IP-keyed. Mounted once, globally (`app.use('/api', apiLimiter)`) — no route also mounts it, so every `/api/*` request counts exactly once against this budget |
+| 5 | `userLimiter` | per-user `/api/*` routes (ratings, categories, product search/reads) | 60 req / 15 min, keyed on `req.user.id`; `skip`s (no-ops) for an unauthenticated caller, who is still covered by `apiLimiter` above |
+| 6 | `syncLimiter` | `POST /api/users/sync` only | IP-keyed, 1 hr window; cap is `20` in production, `500` otherwise (`NODE_ENV`-gated in `rateLimit.ts`). Mounted **before** `requireAuth` on this one route, so it applies regardless of auth outcome |
+| 7 | `requireAuth` | protected routes | Validates Supabase Bearer JWT; injects `req.user` |
+| 8 | `requireRegistered` | contribution routes | Checks `is_anonymous !== true`; rejects guests with `403` |
+| 9 | `requireSelf(param)` | user-scoped routes | Compares `req.user.id` to route param; `403` on mismatch |
+| 10 | `requireGroupMember` | group routes | Verifies `GroupMember` record exists; `403` if not |
+| 11 | `requireGroupAdmin` | group admin routes | Same as above + asserts `role === 'ADMIN'` |
+| 12 | `requestDeadline()` | the two Gemini routes | 25 s handler deadline; `503 request_timeout` if nothing has responded by then |
+| 13 | Controllers | — | Handle request, call service, send response |
+| 14 | `errorHandler` | global | Two-channel sanitiser — full detail to logs, generic copy to client; returns early if the response already started |
 
-Authorization guards (8–10) are composable and applied at the **router layer**, not inside controllers.
+Authorization guards (9–11) are composable and applied at the **router layer**, not inside controllers. `server/src/__tests__/rateLimiters.test.ts` drives each of rows 4–6 to a real `429` and walks the live router tree to confirm no route carries a limiter more than once.
 
 **Why `cors` is mounted first.** It only *adds* response headers, so its position grants no access — but
 every middleware below it can reject a request, and a rejection without `Access-Control-Allow-Origin` is
@@ -224,7 +225,7 @@ Submission flow for the Add Product screen (P5-002/P5-003):
 
 | Layer | File | Responsibility |
 |-------|------|----------------|
-| Route | `routes/productRoutes.ts` | `apiLimiter` → `requireAuth` → `requireRegistered` → `submitProduct` |
+| Route | `routes/productRoutes.ts` | `requireAuth` → `requireRegistered` → `submitProduct` (`apiLimiter` applies via the global `/api/*` mount, not mounted again here — see the Middleware Stack table above) |
 | Validator | `validators/productSubmissionValidator.ts` | Schema validation only — required fields, digit-only `gtin` (8–14 chars, TICKET-P6-009, was `barcode`), non-negative numerics < 10000, `productImageKey` must match `processed/{uuid}.jpg` exactly (i.e. must be a server-issued key from `POST /products/upload-image`; absolute URLs are rejected). Throws `SubmissionValidationError(field, message)`. The product image is plausibility-checked at upload time (P5-005, see Image Processing); nutritional-value plausibility (kcal ranges, macro sums) is still deferred to a follow-up ticket. |
 | Controller | `controllers/productController.ts` | Maps validator errors → `422 { error, reason, field }`; maps service errors → `409 { error: <code> }`; otherwise delegates and returns `201` (created) or `200` (updated own submission) with `{ id, gtin, status }`. |
 | Service | `services/productService.ts#createSubmittedProduct` | Single Prisma transaction writing `Product` and `PackagedProduct` together, encapsulating the resubmission branches below. |
@@ -285,7 +286,7 @@ Lets a user rate something with no barcode — a cocktail, a home-cooked dish, l
 
 | Layer | File | Responsibility |
 |-------|------|-----------------|
-| Route | `routes/customProductRoutes.ts` | Mounted at `/api/custom-products` (a top-level resource, not `/api/products/...`) — `apiLimiter` → `requireAuth` → `requireRegistered` → `createCustomProductHandler` |
+| Route | `routes/customProductRoutes.ts` | Mounted at `/api/custom-products` (a top-level resource, not `/api/products/...`) — `requireAuth` → `requireRegistered` → `createCustomProductHandler` (`apiLimiter` applies via the global mount, same as `submitProduct` above) |
 | Validator | `validators/customProductValidator.ts` | `validateCustomProductCreate` — strict allowlist (`name`, `imageKey` only; any other key, including every packaged-only field and `brand`, is a `400` via `PackagedFieldNotAllowedError`, not silently dropped). `name`: required, 1–80 characters after trimming, with the 80-char cap measured on the **raw, untrimmed** string (CLAUDE.md convention — padding can't rescue an over-long name). `imageKey`, if present, must match the server-issued `processed/{uuid}.jpg` shape |
 | Controller | `controllers/customProductController.ts` | Maps `PackagedFieldNotAllowedError`/`SubmissionValidationError` → `400 { message }`; `DuplicateCustomProductNameError` → `409 { code: 'duplicate_name', productId, message }`; otherwise `201 { id, status: 'PENDING_REVIEW' }` |
 | Service | `services/customProductService.ts#createCustomProduct` | Creates the `Product` row directly (`kind: CUSTOM`, `brand: null`, `status: PENDING_REVIEW`, `submittedByUserId`, `nameKey`) — no transaction needed, there is no second table to write |
@@ -538,6 +539,126 @@ Response always includes a `confidence: 'low' | 'medium' | 'high'` field. The cl
 ## Manual API Testing
 
 A Postman collection covering every endpoint lives at `docs/postman/breadsheet.postman_collection.json` (with `breadsheet.postman_environment.json` for variables). Import both, fill in `supabaseUrl` / `supabaseAnonKey` / credentials, run the **Auth › Sign in with password** request once, and all subsequent requests will use the stored JWT automatically.
+
+---
+
+## Real-database integration tests (TICKET-P9-011)
+
+Every other server test mocks `../db.js` — `pg_trgm` typo tolerance, the `REJECTED`/`PENDING_REVIEW`
+visibility rule enforced in raw SQL, the GIN trigram index actually being used, and the two
+hand-written partial unique indexes (`custom_product_name_unique`, `one_pending_edit_per_product`)
+are behaviour that only exists in a real Postgres, previously proved only once by a reviewer's
+uncommitted harness (`docs/P6-008-findings.md`). `server/src/__tests__/integration/` promotes that
+harness into the repo and adds the partial-index invariants, so this now runs on every PR.
+
+**Running locally.** Point `TEST_DATABASE_URL` at a disposable Postgres 18 instance — loopback host
+only, database name ending in a disposable-looking word, no query parameters (see "Safety" below) —
+and run:
+
+```sh
+TEST_DATABASE_URL="postgresql://ci:ci@localhost:5433/ci" npm run test:db
+```
+
+`npm run test:db` (`tsx scripts/run-db-tests.mjs`) checks `TEST_DATABASE_URL` is set and passes
+the same disposability guard the suite itself uses (see "Safety" below) — **before vitest ever
+starts**, so a missing or refused URL fails loudly with a plain, readable reason on the terminal,
+never a hollow "0 tests" pass or vitest's own stack trace (review finding F3: vitest's error
+reporter garbles an error thrown from inside `globalSetup`, so validating earlier, in the script
+that owns the terminal, is what actually surfaces it). It then runs
+`vitest run --config vitest.integration.config.ts src/__tests__/integration`, with
+`INTEGRATION_DB_ACTIVE=1` set on that child process only.
+
+Plain `vitest`/`npm test` uses `vitest.config.ts`, which **never wires up `globalSetup.ts` at
+all** — so the destructive step is structurally unreachable from it, not merely gated by an env
+var a shell could export by accident (review finding F2; an earlier version of this suite gated
+purely on `INTEGRATION_DB_ACTIVE`, which a developer exporting both vars by hand could still trip).
+The five `*.integration.test.ts` files are still collected under the default config: in the normal
+case they self-skip via `describe.skipIf(!hasIntegrationDbEnv())` (both `TEST_DATABASE_URL` and
+`INTEGRATION_DB_ACTIVE` required — visible as **skipped**, never silently excluded from the glob);
+if both vars happen to be set anyway, they fail loudly instead, since with no `globalSetup` run
+there is no migrated database URL to inject — never anything destructive.
+
+**Safety.** The suite runs `DROP SCHEMA public CASCADE` against whatever `TEST_DATABASE_URL`
+names. `dbTestEnv.ts#assertLooksDisposable` lives **inside** `globalSetup.ts`'s one
+`wipePublicSchema` function — the only place that statement is issued — so no caller, now or added
+later, can reach it without the check running first (review finding F1: the check used to be
+called separately by each caller, and `teardown()` was one that skipped it). Three checks, all
+must pass; none of this function's error messages ever include the raw URL or password:
+
+1. **No query parameters at all.** `pg`/`pg-connection-string` honour several (`host`, `options`,
+   …) that can silently point the real connection somewhere other than what the URL appears to
+   name — simplest robust rule is to refuse all of them.
+2. **Host must be exactly `localhost`, `127.0.0.1`, or `::1`** (case-insensitive), checked against
+   `URL`'s own parsed `hostname` — which already collapses percent-encoding and multi-host
+   `host1,host2` syntax into a string that can't equal a bare loopback literal — so
+   `localhost.evil.com` and a comma-joined host list are both refused.
+3. **The database name's last `_`/`-`-separated word** must be one of `ci`, `test`, `disposable`,
+   `throwaway`, `ephemeral`, `scratch` — `breadsheet_test` passes, `breadsheet_ci_prod` does not
+   (the word isn't last).
+
+`globalSetup.ts#setup()` only ever sets a module-level `validatedUrl` **after** the guard and
+`prisma migrate deploy` both succeed; `teardown()` acts on `validatedUrl` alone — never
+`process.env`, never a file — so a `setup()` that threw (refused URL, failed migration, or never
+ran at all) leaves `teardown()` a guaranteed no-op, even though Vitest still calls it (review
+finding F1's actual trigger: a refused run's `teardown()` used to re-read the environment and wipe
+the target anyway). `globalSetupSafety.integration.test.ts` reproduces this directly against a
+real, disposable second database standing in for something a refused run must not touch.
+
+Why the `public` schema is wiped rather than a fresh schema/database minted per run: a per-run
+random schema was tried first and doesn't survive contact with this repo's driver stack —
+`pg_trgm`'s operator class is only visible within the schema it was installed into, and (more
+fundamentally) `src/db.ts`'s `@prisma/adapter-pg` client schema-qualifies every generated query
+using a constructor option that **defaults to `public` regardless of the pool's `search_path`**,
+so teaching it another schema would mean changing production code for a test-only concern. The
+suite also never reads the app's own `DATABASE_URL`, only `TEST_DATABASE_URL`. The confirmed,
+migrated URL is handed to test files via Vitest's own `provide`/`inject` (`testHarness.ts`'s
+`getIntegrationDbUrl()`), never a file on disk — an earlier version wrote one, and review finding
+F7 flagged that it carried the password with it.
+
+**What CI needs** (`.github/workflows/test.yml`, maintained by the coordinator — out of scope for
+this ticket's backend role): a `services: postgres:18-alpine` block on the `server` job with a
+loopback-reachable, disposable-named database (e.g. `POSTGRES_DB: ci`), and
+`TEST_DATABASE_URL=postgresql://<user>:<password>@localhost:<port>/<db>` (no query string) set for
+the step that runs `npm run test:db` only — the existing `npm test`/`npm run typecheck`/
+`npm run lint` steps need no database and must not carry that var. No other env var or separate
+migration step is required; `globalSetup.ts` handles both.
+
+**Coverage.** `src/__tests__/integration/`:
+
+- `search.integration.test.ts` — "nutela" finds "Nutella" via `pg_trgm`, `REJECTED` excluded /
+  `PENDING_REVIEW` included (via the real `searchProductsHandler` controller, not just the
+  service), keyset paging over 25 matches with no gaps or duplicates, and the GIN trigram index
+  actually being used (`EXPLAIN` with `enable_seqscan = off`, asserting `Product_name_idx` appears
+  in the plan).
+- `productEdit.integration.test.ts` — two concurrent `createEdit()` calls for the same product:
+  exactly one succeeds, the other is turned into `PendingEditExistsError`. **Two separate proofs**
+  (review finding F4): the concurrency test alone can't tell "the database's `P2002` on
+  `one_pending_edit_per_product` caught it" apart from "`createEdit`'s own app-level `findFirst`
+  pre-check won the race" — both produce the same error, and measured, with the index removed the
+  concurrency test still passed ~1 run in 5. So a second test inserts the second `PENDING` row
+  directly via Prisma, bypassing `createEdit` (and its pre-check) entirely — only the index can
+  possibly reject that one.
+- `customProduct.integration.test.ts` — three concurrent `createCustomProductHandler` calls for
+  "Negroni" / "negroni" / "Négroni " leave exactly one row and two `409 duplicate_name` responses
+  carrying the winner's id (`custom_product_name_unique`); a `REJECTED` custom product's name is
+  free to reuse; and a name taken by another product between an edit's proposal and its resolving
+  vote auto-`REJECTS` the edit at apply time (`castEditVote`) rather than applying it — the one
+  path `docs/P6-007-findings.md` F6 flagged as unit-tested but never reproduced live.
+- `migrationDrift.integration.test.ts` — `prisma migrate diff --from-config-datasource --to-schema
+  prisma/schema.prisma` reports no difference. **Investigated finding, not papered over:** this
+  comparison is structurally blind to `custom_product_name_unique` and
+  `one_pending_edit_per_product` in *either* direction — dropping one by hand and re-running the
+  diff still reports "No difference detected." (Prisma's schema-diff only compares what the Prisma
+  schema language can represent; a partial index with no `@@index`/`@@unique` equivalent is simply
+  invisible to it, confirmed empirically while building this suite.) So this file also queries
+  `pg_indexes` directly for both hand-written indexes' exact definitions — that assertion, not
+  `migrate diff`, is what actually proves they exist.
+- `dbTestEnv.test.ts` — DB-free unit tests for `assertLooksDisposable`/`hasIntegrationDbEnv` (runs
+  under plain `npm test`, not gated by `hasIntegrationDbEnv()`): every case in "Safety" above, plus
+  an assertion that none of the guard's thrown messages ever contain the raw URL or password.
+- `globalSetupSafety.integration.test.ts` — the F1 regression tests: a refused database name and a
+  non-loopback host each reproduce "`setup()` throws, Vitest calls `teardown()` anyway" against a
+  real, disposable second database, and assert it survives untouched.
 
 ---
 
