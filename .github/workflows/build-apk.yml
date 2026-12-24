@@ -33,6 +33,17 @@ jobs:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
 
+      # Expo bakes EXPO_PUBLIC_* into the app at build time, and the build runs on EAS, which can't
+      # see this job's environment. So hand them over through the profile's `env` in eas.json (this
+      # checkout only). They come from the same repo variables the Maestro job uses. Without them
+      # the app builds fine and then crashes on every launch.
+      - name: Add the app's settings to the build profile
+        env:
+          EXPO_PUBLIC_API_URL: ${{ vars.EXPO_PUBLIC_API_URL }}
+          EXPO_PUBLIC_SUPABASE_URL: ${{ vars.EXPO_PUBLIC_SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY: ${{ vars.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY }}
+        run: node ../scripts/ci/eas-build-env.mjs eas.json preview
+
       - name: Build APK on EAS
         run: |
           eas build \
@@ -55,6 +66,15 @@ jobs:
             console.log(build.artifacts.buildUrl);
           ")
           curl -L -o bread-sheet.apk "$BUILD_URL"
+
+      - name: Check the settings are in the app
+        env:
+          EXPECTED: ${{ vars.EXPO_PUBLIC_SUPABASE_URL }} ${{ vars.EXPO_PUBLIC_API_URL }}
+        run: |
+          unzip -p bread-sheet.apk assets/index.android.bundle > bundle.bin
+          for url in $EXPECTED; do
+            grep -aqF "${url#https://}" bundle.bin || { echo "::error::The app was built without $url and would not work."; exit 1; }
+          done
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
