@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockTxPackagedFindUnique = vi.hoisted(() => vi.fn());
 const mockTxPackagedCreate = vi.hoisted(() => vi.fn());
@@ -51,8 +51,11 @@ vi.mock('../generated/prisma_client/client.js', () => ({
   Prisma: { PrismaClientKnownRequestError: FakePrismaKnownRequestError },
 }));
 
+import logger from '../logger.js';
 import {
   fetchFromOpenFoodFacts,
+  OpenFoodFactsUnavailableError,
+  OFF_USER_AGENT,
   createSubmittedProduct,
   ProductAlreadyVerifiedError,
   ProductPendingByAnotherUserError,
@@ -65,13 +68,23 @@ function makeResponse(
   body: object,
   ok = true,
   status = 200,
+  headers: Record<string, string> = {},
 ): Promise<Response> {
   return Promise.resolve({
     ok,
     status,
     statusText: ok ? 'OK' : 'Internal Server Error',
+    headers: {
+      get: (name: string) => headers[name.toLowerCase()] ?? null,
+    } as unknown as Headers,
     json: () => Promise.resolve(body),
   } as Response);
+}
+
+// A network failure / abort — the shape `fetch` rejects with on a timeout,
+// never a resolved non-ok response.
+function networkError(): Error {
+  return new DOMException('The operation was aborted', 'TimeoutError');
 }
 
 describe('fetchFromOpenFoodFacts', () => {
@@ -170,19 +183,191 @@ describe('fetchFromOpenFoodFacts', () => {
     expect(result?.description).toBeNull();
   });
 
-  it('throws when the OFF API returns a non-ok HTTP response', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockReturnValue(makeResponse({}, false, 503)));
-    await expect(fetchFromOpenFoodFacts('1234567890123')).rejects.toThrow(
-      'Open Food Facts API error: 503',
-    );
+  it('returns null (does not throw) when OFF returns HTTP 404 for an unknown GTIN, with a single attempt', async () => {
+    const fetchMock = vi.fn().mockReturnValue(makeResponse({}, false, 404));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(fetchFromOpenFoodFacts('4016548067272')).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('returns null (does not throw) when OFF returns HTTP 404 for an unknown GTIN', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockReturnValue(makeResponse({}, false, 404)),
-    );
-    await expect(fetchFromOpenFoodFacts('4016548067272')).resolves.toBeNull();
+  // TICKET-P9-014 — OFF requires a custom User-Agent of the form
+  // `AppName/Version (contact)`; a plain UA (or none) may be degraded/rejected.
+  it('sends a BreadSheet User-Agent naming the repo, never an email address', async () => {
+    const fetchMock = vi.fn().mockReturnValue(makeResponse({ status: 0 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchFromOpenFoodFacts('1234567890123');
+
+    expect(OFF_USER_AGENT).toMatch(/^BreadSheet\/\S+ \(https:\/\/github\.com\/[^)]+\)$/);
+    expect(OFF_USER_AGENT).not.toContain('@');
+    const [, options] = fetchMock.mock.calls[0] as [string, { headers: Record<string, string> }];
+    expect(options.headers['User-Agent']).toBe(OFF_USER_AGENT);
+  });
+
+  describe('retry on transient failures', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('does not retry on a 403 — fails immediately', async () => {
+      const fetchMock = vi.fn().mockReturnValue(makeResponse({}, false, 403));
+      vi.stubGlobal('fetch', fetchMock);
+
+      await expect(fetchFromOpenFoodFacts('1234567890123')).rejects.toBeInstanceOf(
+        OpenFoodFactsUnavailableError,
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries once after a network error, then succeeds', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(networkError())
+        .mockReturnValueOnce(
+          makeResponse({ status: 1, product: { product_name: 'Ciabatta' } }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
+      // Attach a handler synchronously so Node never reports this as an
+      // unhandled rejection in the gap before the assertions below run.
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result?.name).toBe('Ciabatta');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries once on a 5xx, then succeeds', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockReturnValueOnce(makeResponse({}, false, 503))
+        .mockReturnValueOnce(
+          makeResponse({ status: 1, product: { product_name: 'Ciabatta' } }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
+      // Attach a handler synchronously so Node never reports this as an
+      // unhandled rejection in the gap before the assertions below run.
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result?.name).toBe('Ciabatta');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('throws OpenFoodFactsUnavailableError (503, upstream_unavailable) after the retry is also exhausted', async () => {
+      const fetchMock = vi.fn().mockReturnValue(makeResponse({}, false, 503));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
+      // Attach a handler synchronously so Node never reports this as an
+      // unhandled rejection in the gap before the assertions below run.
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+
+      await expect(promise).rejects.toBeInstanceOf(OpenFoodFactsUnavailableError);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      let caught: unknown;
+      try {
+        await promise;
+      } catch (e) {
+        caught = e;
+      }
+      expect((caught as OpenFoodFactsUnavailableError).status).toBe(503);
+      expect((caught as OpenFoodFactsUnavailableError).code).toBe('upstream_unavailable');
+    });
+
+    it('does not hammer a 429 whose Retry-After exceeds the small cap — fails without a second attempt', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockReturnValue(makeResponse({}, false, 429, { 'retry-after': '20' }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
+      // Attach a handler synchronously so Node never reports this as an
+      // unhandled rejection in the gap before the assertions below run.
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+
+      await expect(promise).rejects.toBeInstanceOf(OpenFoodFactsUnavailableError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('honours a small 429 Retry-After, then retries and succeeds', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockReturnValueOnce(makeResponse({}, false, 429, { 'retry-after': '1' }))
+        .mockReturnValueOnce(
+          makeResponse({ status: 1, product: { product_name: 'Ciabatta' } }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
+      // Attach a handler synchronously so Node never reports this as an
+      // unhandled rejection in the gap before the assertions below run.
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result?.name).toBe('Ciabatta');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('respects the overall time budget — abandons the retry rather than sleeping past it', async () => {
+      const startedAt = Date.now();
+      const fetchMock = vi.fn().mockImplementation(() => {
+        // Simulate a single attempt that itself consumed almost the whole
+        // budget (e.g. a slow timeout), leaving no room for a second one.
+        vi.setSystemTime(startedAt + 7_900);
+        return Promise.reject(networkError());
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
+      // Attach a handler synchronously so Node never reports this as an
+      // unhandled rejection in the gap before the assertions below run.
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+
+      await expect(promise).rejects.toBeInstanceOf(OpenFoodFactsUnavailableError);
+      // The budget ran out before a second fetch could be attempted.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('logs a structured warning with gtin, attempt, upstream status and duration — no secrets', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const fetchMock = vi.fn().mockReturnValue(makeResponse({}, false, 503));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
+      // Attach a handler synchronously so Node never reports this as an
+      // unhandled rejection in the gap before the assertions below run.
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+      await promise.catch(() => undefined);
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        'off:lookup failed',
+        expect.objectContaining({
+          gtin: '1234567890123',
+          attempt: 1,
+          upstreamStatus: 503,
+          durationMs: expect.any(Number),
+        }),
+      );
+      for (const call of warnSpy.mock.calls) {
+        expect(JSON.stringify(call)).not.toMatch(/@|GEMINI_API_KEY|SUPABASE/i);
+      }
+    });
   });
 });
 

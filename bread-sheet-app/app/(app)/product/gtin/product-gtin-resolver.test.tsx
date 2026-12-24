@@ -24,6 +24,11 @@ const mockUseSession = jest.fn();
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockUseLocalSearchParams(),
   useRouter: () => mockRouter,
+  // TICKET-P9-014 — the resolver renders `<Stack.Screen options={{ title }} />`
+  // to swap `_layout.tsx`'s static "Looking up…" title once it lands on a
+  // non-resolving state. react-navigation reads it out of context at render
+  // time; RNTL never needs it to do anything, so a no-op stand-in is enough.
+  Stack: { Screen: () => null },
 }));
 
 jest.mock('@/hooks/use-session', () => ({
@@ -189,5 +194,26 @@ describe('ProductGtinResolverScreen', () => {
 
     const { findByTestId } = await render(<ProductGtinResolverScreen />);
     await findByTestId('product-error');
+  });
+
+  // TICKET-P9-014: a 503 `upstream_unavailable` from the server (OFF
+  // unreachable after its retry) must read as plain, specific copy — never
+  // the raw server message, per `lib/format-error.ts`'s 5xx rule.
+  it('shows the "database isn\'t answering" copy, not the raw server message, on a 503 upstream_unavailable', async () => {
+    mockLookup.mockRejectedValue(
+      new ApiError(503, 'Something went wrong on our end. Please try again.', {
+        code: 'upstream_unavailable',
+      }),
+    );
+
+    const { findByTestId, getByText, queryByText } = await render(
+      <ProductGtinResolverScreen />,
+    );
+
+    await findByTestId('product-error');
+    expect(
+      getByText("The product database isn't answering right now. Please try again in a moment."),
+    ).toBeTruthy();
+    expect(queryByText('Something went wrong on our end. Please try again.')).toBeNull();
   });
 });
