@@ -1289,6 +1289,18 @@ pass leaves nested copies such as `brace-expansion` under `glob/` at the vulnera
 for duplicated libraries whose types are nominal — see the `google-auth-library` pin and override in
 [`backend.md`](backend.md).
 
+`server/package.json` also carries three security `overrides`, needed because the parent has no fixed
+release in our major. Drop each one when its parent catches up:
+
+| Override | Why | Remove when |
+|----------|-----|-------------|
+| `@prisma/config` → `effect` `^3.22.1` | ReDoS advisory; Prisma 7 pins `effect` 3.20.0 exactly | Prisma 8, or a 7.x that pins ≥ 3.22.1 |
+| `prisma` → `mysql2` `^3.25.0` | SQL-injection advisory; Prisma 7 pins `mysql2` 3.24.4 exactly (unused here, we run Postgres) | Prisma 8, or a 7.x that pins ≥ 3.25.0 |
+| `nodemon` → `minimatch` `^11.0.8` | DoS advisories with no 10.x fix; `nodemon` declares `^10.2.1`. Crosses a major, checked by running `npm run dev` and triggering a restart | `nodemon` allows `minimatch` 11 |
+
+When an override is added over an existing lockfile, npm can keep the old nested copy and report it
+`invalid`; delete that lockfile entry and run `npm install` again.
+
 The billing killswitch has **no lockfile**: Cloud Functions installs from `package.json` ranges at
 deploy time, so its ranges are the only thing that can be bumped, and any change to the directory
 changes the zip's hash and redeploys the function on the next `terraform apply`.
@@ -1298,20 +1310,16 @@ changes the zip's hash and redeploys the function on the next `terraform apply`.
 These survive `npm audit fix` and are accepted rather than force-fixed — in each case npm's suggested
 "fix" is a downgrade, and none of the affected code ships to users or handles untrusted input.
 
-- **`node-forge`, `zod` (high, `bread-sheet-app/`).** Both reach the tree only through `@expo/cli`
-  (`expo` → `@expo/cli`), i.e. the dev server / build tooling. Verified absent from the exported
-  Android and web bundles (the only `@expo/cli` file in a bundle is Metro's module loader,
-  `build/metro-require/require.js`). `node-forge` backs Expo Updates code signing, which the app
-  does not use. Left for Expo to bump.
 - **`uuid` via `cloudevents` (moderate, `terraform/functions/billing-killswitch/`).** Transitive
   through `@google-cloud/functions-framework` (already latest). The advisory covers `uuid`'s v3/v5/v6
   functions when called with a caller-supplied buffer; `cloudevents` only generates v4 IDs. npm's
   "fix" is `functions-framework@2`.
 - **`braces`, `sprintf-js`.** Still listed by Dependabot, but both advisories are *withdrawn*.
 
-Formerly accepted, now resolved upstream: `mysql2` (an `overrides` entry in `server/package.json`,
-removed once `prisma` 7.10.1 pinned a patched release), `deepmerge-ts` (`@prisma/config` 7.10.1
-moved to the patched 8.x) and `image-size` (gone from the app tree with Expo SDK 58).
+Formerly accepted, now resolved upstream: `node-forge` and `zod` (patched versions in the app
+lockfile), `deepmerge-ts` (`@prisma/config` 7.10.1 moved to the patched 8.x) and `image-size` (gone
+from the app tree with Expo SDK 58). `mysql2` needs its override again: a later advisory covers the
+version `prisma` 7.10.1 pins.
 
 ### `allowScripts` pins exact versions
 
