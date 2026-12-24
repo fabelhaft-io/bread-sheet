@@ -1,0 +1,30 @@
+meta {
+  name: Get group
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/groups/{{groupId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+docs {
+  TICKET-P6-002 Slice A — group detail, member-only.
+
+  `code` is present only when the caller is an `ADMIN` of this group — a plain `MEMBER` sees
+  `code: null`. Member `username`s are returned because this is already a fellow-member-only read.
+
+  Response:
+  - 200 `{ id, name, createdAt, memberCount, myRole, code: string | null,
+    members: [{ userId, username, role, joinedAt }] }`.
+  - 400 `{ code: 'invalid_group_id' }` — `:id` is not a UUID.
+  - 403 `{ code: 'not_a_group_member', message }` — the caller is not a member of this group. A
+    `:id` that is a well-formed UUID but names no real group answers with this **exact same** body
+    — a non-member can't use this endpoint to learn whether a given id even exists.
+}

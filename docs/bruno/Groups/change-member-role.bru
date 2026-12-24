@@ -1,0 +1,48 @@
+meta {
+  name: Change member role
+  type: http
+  seq: 9
+}
+
+patch {
+  url: {{baseUrl}}/api/groups/{{groupId}}/members/{{targetUserId}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "role": "ADMIN"
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice A — promote or demote a member, admin-only.
+
+  Body: `{ role: 'ADMIN' | 'MEMBER' }` only — any other value, or an unrecognised extra key, 400s.
+  Setting the same role the member already has is a no-op (200, unchanged).
+
+  Demoting the sole `ADMIN` to `MEMBER` is always refused, independent of how many other members
+  exist — unlike leaving, a demotion keeps the group alive, and a group with zero admins could
+  never again reach any admin-only route (including this one).
+
+  Response:
+  - 200 `{ userId, username, role, joinedAt }`.
+  - 400 `{ code: 'invalid_field', field, message }` — bad role or an unrecognised extra key.
+  - 400 `{ code: 'invalid_user_id' }` — `:userId` is not a UUID.
+  - 403 `{ code: 'not_a_group_member', message }` — the acting caller is not a member (or the
+    group doesn't exist).
+  - 403 `{ code: 'group_admin_required', message }` — the acting caller is a member, but not an
+    `ADMIN`.
+  - 404 `{ code: 'member_not_found', message }` — `:userId` is not a member of this group.
+  - 409 `{ code: 'last_admin', message }` — `:userId` is the sole `ADMIN` and the request would
+    demote them to `MEMBER`.
+}

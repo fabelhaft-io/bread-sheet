@@ -1,0 +1,24 @@
+meta {
+  name: List my groups
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/groups
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+docs {
+  TICKET-P6-002 Slice A — every group the caller belongs to.
+
+  Response:
+  - 200 `[{ id, name, createdAt, memberCount, myRole }]` — no invite code (only the single-group
+    detail read exposes it, and only for an `ADMIN`).
+  - 403 — anonymous session.
+}

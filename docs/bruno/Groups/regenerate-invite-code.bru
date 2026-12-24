@@ -1,0 +1,33 @@
+meta {
+  name: Regenerate invite code
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/api/groups/{{groupId}}/code/regenerate
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+script:post-response {
+  if (res.getStatus() === 200) {
+    bru.setEnvVar("groupCode", res.getBody().code);
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice A — replace the group's invite code, admin-only. The code is replaced
+  wholesale (never edited in place) — the previous code stops resolving the instant this commits;
+  a join attempt with the old code afterwards gets the same `404 group_not_found` as an invite
+  code that was never real.
+
+  Response:
+  - 200 `{ code }` — the new 8-character code.
+  - 403 `{ code: 'not_a_group_member', message }` — not a member (or the group doesn't exist).
+  - 403 `{ code: 'group_admin_required', message }` — a member, but not an `ADMIN`.
+}

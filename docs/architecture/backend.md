@@ -38,18 +38,19 @@ Applied in order in `app.ts`:
 | 2 | `requireOriginSecret` | `/api/*` | ADR 0005 Phase 2 — 403s any request lacking the `X-Origin-Verify` header the CloudFront distribution sends as an origin `custom_header`. No-op when `ORIGIN_VERIFY_SECRET` is unset (local dev, tests, any stage with no CloudFront front end) |
 | 3 | `requestLogger` | global | Structured per-request log (`request:start` + `request:finish`) including method, path, status, duration, userId, isAnonymous, IP, and `x-request-id` |
 | 4 | `apiLimiter` | every method, `/api/*` | 100 req / 15 min, IP-keyed. Mounted once, globally (`app.use('/api', apiLimiter)`) — no route also mounts it, so every `/api/*` request counts exactly once against this budget |
-| 5 | `userLimiter` | per-user `/api/*` routes (ratings, categories, product search/reads) | 60 req / 15 min, keyed on `req.user.id`; `skip`s (no-ops) for an unauthenticated caller, who is still covered by `apiLimiter` above |
+| 5 | `userLimiter` | per-user `/api/*` routes (ratings, categories, product search/reads, group reads) | 60 req / 15 min, keyed on `req.user.id`; `skip`s (no-ops) for an unauthenticated caller, who is still covered by `apiLimiter` above |
 | 6 | `syncLimiter` | `POST /api/users/sync` only | IP-keyed, 1 hr window; cap is `20` in production, `500` otherwise (`NODE_ENV`-gated in `rateLimit.ts`). Mounted **before** `requireAuth` on this one route, so it applies regardless of auth outcome |
+| 6b | `joinLimiter` | `POST /api/groups/join` only | Per-user, 10 req / 15 min (TICKET-P6-002 Slice A) — stricter than `userLimiter` and dedicated, since `join` is the one group write that takes caller-supplied, guessable input (the invite code); every other group write relies on the 20-group/100-member hard caps instead of a request-rate ceiling (see Groups below) |
 | 7 | `requireAuth` | protected routes | Validates Supabase Bearer JWT; injects `req.user` |
 | 8 | `requireRegistered` | contribution routes | Checks `is_anonymous !== true`; rejects guests with `403` |
-| 9 | `requireSelf(param)` | user-scoped routes | Compares `req.user.id` to route param; `403` on mismatch |
-| 10 | `requireGroupMember` | group routes | Verifies `GroupMember` record exists; `403` if not |
-| 11 | `requireGroupAdmin` | group admin routes | Same as above + asserts `role === 'ADMIN'` |
+| 9 | `requireSelf(param)` | user-scoped routes | **Not yet implemented** — planned by TICKET-P7-002, out of scope of TICKET-P6-002 Slice A |
+| 10 | `requireGroupMember` | every `/api/groups/:id*` route | TICKET-P6-002 Slice A. Looks up the caller's `GroupMember` row for `:id`; `403 { code: 'not_a_group_member' }` if none — a non-existent group id answers with the identical body, so an outsider learns nothing about which case it was |
+| 11 | `requireGroupAdmin` | admin-only `/api/groups/:id*` routes (rename, delete, kick, role change, code regenerate) | TICKET-P6-002 Slice A. Same lookup as above, plus asserts `role === 'ADMIN'`; `403 { code: 'group_admin_required' }` for a non-admin member, the same `not_a_group_member` body as above for a non-member |
 | 12 | `requestDeadline()` | the two Gemini routes | 25 s handler deadline; `503 request_timeout` if nothing has responded by then |
 | 13 | Controllers | — | Handle request, call service, send response |
 | 14 | `errorHandler` | global | Two-channel sanitiser — full detail to logs, generic copy to client; returns early if the response already started |
 
-Authorization guards (9–11) are composable and applied at the **router layer**, not inside controllers. `server/src/__tests__/rateLimiters.test.ts` drives each of rows 4–6 to a real `429` and walks the live router tree to confirm no route carries a limiter more than once.
+Authorization guards (10–11) are composable and applied at the **router layer** (`src/routes/groupRoutes.ts`), not inside controllers — `src/middlewares/groupAuth.ts`. `server/src/__tests__/rateLimiters.test.ts` drives each rate limiter (rows 4–6b) to a real `429` and walks the live router tree to confirm no route carries a limiter more than once; `server/src/__tests__/groupRouteGuards.test.ts` does the equivalent for rows 10–11 — it boots the real app and asserts, route by route, that a non-member/non-admin caller is actually rejected by the mounted guard, so dropping a guard from one route definition fails that route's own assertion.
 
 **Why `cors` is mounted first.** It only *adds* response headers, so its position grants no access — but
 every middleware below it can reject a request, and a rejection without `Access-Control-Allow-Origin` is
@@ -138,8 +139,8 @@ Full schema: `server/prisma/schema.prisma`. Summary of core models:
 | `PackagedProduct` | `productId` (PK, FK → `Product.id`, `onDelete: Cascade`), `gtin` (unique), `genericName`, nutrition fields, `servingSize`, `ingredients` | 1:1 with a `PACKAGED` `Product`; a `CUSTOM` product has no row here, so it structurally cannot hold nutrition or ingredient data. The invariant "`kind = PACKAGED` ⇔ exactly one `PackagedProduct` row" is enforced by writing both rows in one transaction (`productService.ts`), not a DB constraint |
 | `Rating` | `userId`, `productId`, `taste` (Float 0–10, 0.5 steps), `comment?`, `categoryId?` (FK → `UserCategory`, `onDelete: SetNull`), `createdAt`, `updatedAt` | `@@unique([userId, productId])` — one rating per user per product; resubmission upserts the existing row (`createdAt` preserved, `updatedAt` advances). `categoryId` (TICKET-P6-003) is the user's own organisational label; `@@index([categoryId])` |
 | `UserCategory` | `id` (PK, UUID), `userId` (FK → `User`, `onDelete: Cascade`), `name`, `slug`, `isSeed` (default `false`), `createdAt` | **TICKET-P6-003** — a private, user-owned label ("wine", "cigars"). `@@unique([userId, slug])`: the fragmentation guard, scoped per user. A seed (`constants/categorySeeds.ts`) and a custom category are the same row shape, distinguished only by `isSeed`; nothing is written until a user picks or creates one |
-| `Group` | `id`, `name`, `inviteCode` | Invite code is unique |
-| `GroupMember` | `userId`, `groupId`, `role` | `role`: `ADMIN \| MEMBER` |
+| `Group` | `id`, `name`, `code`, `createdByUserId?`, `createdAt` | **TICKET-P6-002 Slice A.** `code` is the 8-character invite code (`@unique`), replaced wholesale on regeneration. `createdByUserId` is recorded but not used for any access check — membership (`GroupMember`) is. Sharing (`RatingShare`, `autoShare`) is Slice C and not part of this model yet |
+| `GroupMember` | `id`, `userId`, `groupId`, `role` (`GroupRole` enum), `joinedAt` | `role`: `ADMIN \| MEMBER` — promoted from a plain unvalidated `String` to a real enum in the same migration that added `joinedAt` (`20261224180645_group_management_roles_and_timestamps`, hand-written `ALTER COLUMN ... TYPE ... USING` cast, not Prisma's default drop-and-recreate, so existing rows survive). `@@unique([userId, groupId])`. Both FKs (`user`, `group`) are `onDelete: Cascade` — deleting a group or a user removes memberships, never `Rating` rows (no FK exists between them) |
 | `ProductVerification` | `productId`, `userId`, `vote`, `createdAt` | `@@unique([productId, userId])`; 2 net-approvals flip to `VERIFIED`; 2 net-rejections flip to `REJECTED` |
 | `ProductEdit` | `id`, `productId` (FK → `Product.id`, renamed from `barcode` in P6-009), `authorUserId`, `originalValues` (JSON), `proposedChanges` (JSON), `status`, `createdAt`, `expiresAt` | `status`: `PENDING \| APPLIED \| REJECTED \| EXPIRED`. Partial unique index `one_pending_edit_per_product` (`productId` WHERE `status='PENDING'`) enforces one pending edit per product at the DB layer. `originalValues`/`proposedChanges` stay flat JSON keyed by field name regardless of which table (`Product` or `PackagedProduct`) the field lives on |
 | `ProductEditVote` | `editId`, `userId`, `vote` | `vote`: `APPROVE \| REJECT`; composite unique `(editId, userId)` |
@@ -188,8 +189,7 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/users/me` | Self | Fetch own profile |
-| `PATCH` | `/users/me` | Self | Update own profile |
+| `PATCH` | `/users/me` | Auth (not `requireRegistered`) | Set own display name — `{ username }`, 2–30 chars after trim (`400` otherwise), any other body key `400`s. Returns `{ id, username }`, never the email. `requireAuth`-only since setting a display name is harmless for an anonymous session and is only ever consumed by the (separately `requireRegistered`-gated) group routes below (TICKET-P6-002 Slice A) |
 | `GET` | `/users/me/ratings` | Self | Fetch own rating history. Each entry includes `category: { id, name } \| null` (TICKET-P6-003) |
 | `GET` | `/users/me/categories` | Auth (not `requireRegistered`) | My categories + rating counts (TICKET-P6-003). See Categories below |
 | `POST` | `/users/me/categories` | Auth | Find-or-create `{ name }` or `{ seedSlug }` |
@@ -197,16 +197,51 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 | `DELETE` | `/users/me/categories/:id` | Auth, owner | Delete; ratings survive, uncategorised |
 | `POST` | `/users/me/categories/:id/merge` | Auth, owner | `{ intoId }` — reassign the source's ratings to the target, then delete the source |
 
-### Groups
+### Groups (TICKET-P6-002 Slice A)
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| `POST` | `/groups` | Registered | Create group |
-| `GET` | `/groups/:id` | Member | Fetch group details |
-| `PATCH` | `/groups/:id` | Admin | Update group name |
-| `DELETE` | `/groups/:id` | Admin | Delete group |
-| `POST` | `/groups/join` | Registered | Join group by invite code |
-| `DELETE` | `/groups/:id/members/:userId` | Admin | Remove member |
+Membership only — `RatingShare`, `autoShare`/its settings, bulk share/unshare, activity, and
+`GET /api/products/:productId/ratings/summary` are Slice C and not built yet. Every endpoint below is
+`requireAuth` + `requireRegistered` (an anonymous token gets `403` everywhere); `:id` and `:userId` are
+validated as UUIDs by `router.param`, `400`ing a non-UUID value before any guard or controller runs.
+
+| Method | Path | Guard | Description |
+|--------|------|-------|-------------|
+| `POST` | `/groups` | — | `{ name }` (1–40 raw chars; no other key allowed). Creator becomes `ADMIN`. `201 { group, code }`. `409 { code: 'group_limit_reached' }` past 20 memberships (created + joined, combined); `409 { code: 'username_required' }` with no `User.username` set |
+| `GET` | `/groups` | — | `userLimiter`. Every group the caller belongs to, with `memberCount` and `myRole` |
+| `POST` | `/groups/join` | — | `joinLimiter` (10/15min, per user). `{ code }` — case/space/dash-insensitive. `404 { code: 'group_not_found' }` for an unknown code (same body whether the code never existed or its group was since deleted); `409 already_member`; `409 { code: 'group_full' }` past 100 members; `409 username_required` as above |
+| `GET` | `/groups/:id` | Member | `userLimiter`. Members (name, role, joined date), own role; `code` only in the response when the caller is an `ADMIN` |
+| `PATCH` | `/groups/:id` | Admin | `{ name }` rename, same validation as create |
+| `DELETE` | `/groups/:id` | Admin | Cascades `GroupMember` rows; `Rating` has no FK to either table, so ratings are untouched by construction |
+| `DELETE` | `/groups/:id/members/me` | Member | Leave. `409 { code: 'last_admin' }` if the caller is the sole `ADMIN` and other members remain; a sole admin who is also the sole member leaving deletes the whole group |
+| `DELETE` | `/groups/:id/members/:userId` | Admin | Kick. `403 { code: 'cannot_kick_self' }` for `userId === caller` — use leave instead |
+| `PATCH` | `/groups/:id/members/:userId` | Admin | `{ role: 'ADMIN' \| 'MEMBER' }`. Demoting the sole `ADMIN` is always `409 last_admin`, regardless of member count — a demotion (unlike leaving) keeps the group alive, and a group with zero admins could never reach an admin-only route again, including this one |
+| `POST` | `/groups/:id/code/regenerate` | Admin | Replaces the code wholesale (never edits it in place); the old code 404s immediately |
+
+**Race safety.** The 20-groups-per-user and 100-members-per-group caps, and the last-admin invariant, are
+each enforced inside a transaction that first takes a Postgres advisory lock (`pg_advisory_xact_lock`,
+auto-released at commit/rollback) scoped to the resource the invariant is about — domain `1` +
+`hashtext(userId)` for the per-user cap, domain `2` + `hashtext(groupId)` for everything else on one group.
+`joinGroup` is the only call site needing both, and always acquires domain 1 before domain 2, so lock
+ordering can't deadlock. See `server/src/services/groupService.ts`'s module docstring. Proved against real
+Postgres concurrency (not a hand-staged conflict) in
+`server/src/__tests__/integration/group.integration.test.ts`: concurrent creates/joins against a
+near-full quota never exceed it and never fall short, and two admins leaving a group at the same instant
+never results in a group with a member but no admin.
+
+**Non-member vs non-existent group.** `requireGroupMember`/`requireGroupAdmin` answer the identical `403`
+body whether `:id` names a real group the caller isn't in or no group at all — the only lookup is
+`GroupMember.findUnique({ userId, groupId })`, and a missing row means the same thing either way. An
+outsider cannot use this API to learn whether a given group id is real.
+
+**Invite codes.** 8 characters from a 30-symbol unambiguous alphabet (`A`–`Z`/`2`–`9` minus `I`, `L`, `O`,
+`U`), drawn with `crypto.randomBytes` + rejection sampling (`server/src/services/inviteCode.ts`) so there is
+no modulo bias. Unique, retried on a collision (`P2002`) up to 10 times. `normalizeInviteCode` strips
+whitespace/dashes and upper-cases before lookup, so `ab-cd 23 45` and `ABCD2345` resolve identically.
+
+**Display name.** Creating or joining a group requires a non-empty `User.username` (`409
+username_required` otherwise) — see `PATCH /users/me` above. Usernames are returned only inside
+`GET /groups/:id`'s member list, i.e. only to a fellow member of a group the caller belongs to; no group
+endpoint ever returns an email.
 
 ### Ratings
 

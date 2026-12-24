@@ -1,0 +1,53 @@
+meta {
+  name: Create group
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/api/groups
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "name": "Household"
+  }
+}
+
+script:post-response {
+  if (res.getStatus() === 201) {
+    bru.setEnvVar("groupId", res.getBody().group.id);
+    bru.setEnvVar("groupCode", res.getBody().code);
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice A — create a group. Registered users only; anonymous tokens 403.
+
+  Body: `{ name }` only — any other key (e.g. `autoShare`/`autoShareCategories`, which belong to
+  Slice C's sharing model, not built yet) is 400.
+  - `name` — 1–40 characters after trimming.
+
+  The creator becomes `ADMIN`. Requires a non-empty `User.username` first (see Update my display
+  name in Users) — without one, this 409s with `username_required`.
+
+  Response:
+  - 201 `{ group: { id, name, createdAt, memberCount: 1, myRole: 'ADMIN' }, code }` — `code` is the
+    8-character invite code (also returned here only; a later `GET /api/groups/:id` only includes
+    it for an `ADMIN` caller).
+  - 400 `{ code: 'invalid_field', field, message }` — bad name or an unrecognised extra key.
+  - 403 — anonymous session (`{ error: 'Registration required' }`).
+  - 409 `{ code: 'username_required', message }` — no display name set yet.
+  - 409 `{ code: 'group_limit_reached', message }` — the caller already belongs to 20 groups
+    (created + joined, combined).
+}

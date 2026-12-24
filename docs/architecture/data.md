@@ -14,7 +14,7 @@ Covers what personal data is stored, why, how long it is kept, what leaves the s
 |-------|-------|------|--------|-----------|
 | Supabase user UUID | `User.id` | No (pseudonym) | Supabase Auth | Until account deletion |
 | Email address | Managed by Supabase | Yes | User sign-up / upgrade | Until account deletion |
-| Username | `User.username` | Yes (chosen by user) | User profile | Until account deletion |
+| Username | `User.username` | Yes (chosen by user) | User profile | Until account deletion. Set via `PATCH /api/users/me` (TICKET-P6-002 Slice A). Visible to the owner only, **except** inside `GET /api/groups/:id`'s member list — there it is returned to every fellow member of a group the user belongs to (never outside that context, and a group never exposes a member's email) |
 | Avatar URL | `User.avatarUrl` | Yes (links to image) | User profile | Until account deletion |
 | `is_anonymous` flag | Supabase JWT claim | No | Supabase Auth | Duration of session / until upgrade |
 | Password hash | Managed by Supabase | Yes | User sign-up | Until account deletion; never stored in app DB |
@@ -36,6 +36,8 @@ Anonymous (guest) users have a Supabase UUID and session but no email or usernam
 | Peer verification vote | `ProductVerification.vote` | Pseudonymous | `userId` links vote to user UUID; `vote` value (`APPROVE`/`REJECT`) is not PII |
 | Category label | `UserCategory.name`/`.slug` | Potentially | TICKET-P6-003 — a free-text name the user picks for their own organisation ("Wine", "Dad's Cigars"); private to the owning `userId`, never exposed to another user. Seed-originated rows (`isSeed: true`) carry only a curated name and are not user-authored text |
 | Rating category assignment | `Rating.categoryId` | Pseudonymous | Links a rating to one of the user's own `UserCategory` rows; never visible to another user (enforced by `requireAuth`-scoped routes, not peer-visible like a rating's score/comment) |
+| Group membership | `GroupMember.userId`/`.groupId`/`.role`/`.joinedAt` | Pseudonymous (+ username, see above) | TICKET-P6-002 Slice A. Which groups a user is in, and their role, is visible only to fellow members of that same group (`requireGroupMember`/`requireGroupAdmin`) — never to an outsider or across groups. Deleting a group or the user cascades these rows; `Rating` has no FK to either, so ratings are never affected |
+| Group identity | `Group.name`/`.code`/`.createdByUserId` | No (group metadata) | The invite code is visible only to a group's `ADMIN`s; regenerating it replaces the value wholesale, so the previous code stops working immediately |
 
 ### 1.3 Behavioural / Derived Data
 
@@ -140,9 +142,12 @@ User ─────────────────────────
  ├─── UserCategory (id PK, userId, name, slug,      │
  │        isSeed, createdAt) — private to userId     │
  │                                                  │
- ├─── GroupMember (userId, groupId, role)           │
+ ├─── GroupMember (id PK, userId, groupId,          │
+ │        role GroupRole, joinedAt) — cascades on   │
+ │        delete of either User or Group             │
  │         │                                        │
- │       Group (id, name, inviteCode)               │
+ │       Group (id, name, code unique,              │
+ │         createdByUserId?, createdAt)              │
  │                                                  │
  ├─── ProductVerification (productId, userId, vote)  │
  │                                                  │
@@ -175,6 +180,14 @@ columns: `Rating.categoryId` (the user's own label on their own rating,
 `onDelete: SetNull`) and `Product.suggestedCategory` (machine-derived, never
 user-authored, never a fact anyone claims — see §1.2/§1.3 above).
 
+TICKET-P6-002 Slice A promoted `GroupMember.role` from a plain `String` to a
+real `GroupRole` enum (hand-written migration, existing rows preserved) and
+added `Group.createdByUserId`/`.createdAt` and `GroupMember.joinedAt`. Both
+`GroupMember` foreign keys are `onDelete: Cascade` — deleting a `User` or a
+`Group` removes memberships, never `Rating` rows (no FK exists between
+`Rating` and either `Group` or `GroupMember`). Sharing (`RatingShare`,
+`autoShare`) is TICKET-P6-002 Slice C and does not exist in the schema yet.
+
 Full schema with types and constraints: `server/prisma/schema.prisma`.
 
 ---
@@ -198,7 +211,7 @@ Full schema with types and constraints: `server/prisma/schema.prisma`.
 
 | Right | Status | How to exercise |
 |-------|--------|----------------|
-| Right of access (Art. 15) | `[TODO]` | `GET /users/me` provides partial data; full export endpoint needed |
+| Right of access (Art. 15) | `[TODO]` | No profile-read endpoint exists yet (`PATCH /api/users/me` only sets the display name); full export endpoint needed |
 | Right to rectification (Art. 16) | Partial | Users can edit profile and ratings |
 | Right to erasure (Art. 17) | `[TODO]` | Account deletion endpoint not yet implemented (in Future Plans) |
 | Right to data portability (Art. 20) | `[TODO]` | Export endpoint needed |

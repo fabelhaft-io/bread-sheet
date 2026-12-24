@@ -1,0 +1,126 @@
+import {
+  GROUP_NAME_MAX_LENGTH,
+  GROUP_NAME_MIN_LENGTH,
+} from '../constants/groupConfig.js';
+
+/**
+ * TICKET-P6-002 Slice A validators for `/api/groups`. Every body is a strict
+ * allowlist, not a subset check: an unknown key — including every Slice C
+ * field (`autoShare`, `autoShareCategories`) — is rejected with `400`, not
+ * silently dropped. This mirrors `customProductValidator.ts`'s
+ * `PackagedFieldNotAllowedError` pattern exactly (same reasoning: a field
+ * that looks accepted but is quietly ignored is worse than a loud 400).
+ */
+
+export class GroupValidationError extends Error {
+  constructor(
+    public readonly field: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'GroupValidationError';
+  }
+}
+
+/** Raw cap == max, measured BEFORE trimming — see groupConfig.ts's docstring. */
+const MAX_RAW_NAME_LENGTH = GROUP_NAME_MAX_LENGTH;
+
+function assertNoUnknownKeys(body: Record<string, unknown>, allowed: ReadonlySet<string>): void {
+  for (const key of Object.keys(body)) {
+    if (!allowed.has(key)) {
+      throw new GroupValidationError(key, `Unknown field: ${key}`);
+    }
+  }
+}
+
+function asBodyObject(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new GroupValidationError('body', 'Request body required');
+  }
+  return body as Record<string, unknown>;
+}
+
+/** 1–40 raw chars, trimmed to a non-empty name — same shape rule for create and rename. */
+export function validateGroupName(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new GroupValidationError('name', 'name must be a string');
+  }
+  if (value.length > MAX_RAW_NAME_LENGTH) {
+    throw new GroupValidationError('name', `name must be at most ${GROUP_NAME_MAX_LENGTH} characters`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length < GROUP_NAME_MIN_LENGTH) {
+    throw new GroupValidationError('name', 'name is required');
+  }
+  return trimmed;
+}
+
+export interface GroupCreateInput {
+  name: string;
+}
+
+const CREATE_KEYS = new Set(['name']);
+
+// `{ name }` only — Slice A. The ticket's wire example also lists
+// `autoShare`/`autoShareCategories`, which belong to Slice C (sharing) and
+// are deliberately not implemented here; sending either now is a 400, not a
+// silent no-op.
+export function validateGroupCreate(body: unknown): GroupCreateInput {
+  const b = asBodyObject(body);
+  assertNoUnknownKeys(b, CREATE_KEYS);
+  return { name: validateGroupName(b.name) };
+}
+
+export interface GroupRenameInput {
+  name: string;
+}
+
+const RENAME_KEYS = new Set(['name']);
+
+export function validateGroupRename(body: unknown): GroupRenameInput {
+  const b = asBodyObject(body);
+  assertNoUnknownKeys(b, RENAME_KEYS);
+  return { name: validateGroupName(b.name) };
+}
+
+export interface GroupJoinInput {
+  code: string;
+}
+
+const JOIN_KEYS = new Set(['code']);
+
+// Raw cap well above any real code (8 chars + normalisation noise) and well
+// below anything that could cost meaningful CPU to process — this body is
+// capped before `normalizeInviteCode`'s regex ever sees it.
+const MAX_RAW_JOIN_CODE_LENGTH = 64;
+
+export function validateGroupJoin(body: unknown): GroupJoinInput {
+  const b = asBodyObject(body);
+  assertNoUnknownKeys(b, JOIN_KEYS);
+  const { code } = b;
+  if (typeof code !== 'string' || code.length === 0) {
+    throw new GroupValidationError('code', 'code is required');
+  }
+  if (code.length > MAX_RAW_JOIN_CODE_LENGTH) {
+    throw new GroupValidationError('code', 'code is too long');
+  }
+  return { code };
+}
+
+export type GroupRoleValue = 'ADMIN' | 'MEMBER';
+
+export interface GroupRoleChangeInput {
+  role: GroupRoleValue;
+}
+
+const ROLE_CHANGE_KEYS = new Set(['role']);
+
+export function validateGroupRoleChange(body: unknown): GroupRoleChangeInput {
+  const b = asBodyObject(body);
+  assertNoUnknownKeys(b, ROLE_CHANGE_KEYS);
+  const { role } = b;
+  if (role !== 'ADMIN' && role !== 'MEMBER') {
+    throw new GroupValidationError('role', 'role must be "ADMIN" or "MEMBER"');
+  }
+  return { role };
+}

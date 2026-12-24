@@ -1,0 +1,37 @@
+meta {
+  name: Rename group
+  type: http
+  seq: 4
+}
+
+patch {
+  url: {{baseUrl}}/api/groups/{{groupId}}
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "name": "The Household"
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice A — rename, admin-only.
+
+  Body: `{ name }` only, same validation as create (1–40 chars after trim).
+
+  Response:
+  - 200 `{ id, name, createdAt, memberCount, myRole: 'ADMIN' }`.
+  - 400 `{ code: 'invalid_field', field, message }` — bad name or an unrecognised extra key.
+  - 403 `{ code: 'not_a_group_member', message }` — not a member (or the group doesn't exist).
+  - 403 `{ code: 'group_admin_required', message }` — a member, but not an `ADMIN`.
+}

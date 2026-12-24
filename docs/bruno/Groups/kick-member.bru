@@ -1,0 +1,30 @@
+meta {
+  name: Kick member
+  type: http
+  seq: 8
+}
+
+delete {
+  url: {{baseUrl}}/api/groups/{{groupId}}/members/{{targetUserId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+docs {
+  TICKET-P6-002 Slice A — remove another member, admin-only. `{{targetUserId}}` is a `User.id`, not
+  the acting admin's own id — use Leave group to remove yourself.
+
+  Response:
+  - 204, empty body.
+  - 400 `{ code: 'invalid_user_id' }` — `:userId` is not a UUID.
+  - 403 `{ code: 'not_a_group_member', message }` — the acting caller is not a member (or the
+    group doesn't exist).
+  - 403 `{ code: 'group_admin_required', message }` — the acting caller is a member, but not an
+    `ADMIN`.
+  - 403 `{ code: 'cannot_kick_self', message }` — `:userId` equals the caller's own id.
+  - 404 `{ code: 'member_not_found', message }` — `:userId` is not a member of this group.
+}
