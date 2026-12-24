@@ -201,11 +201,7 @@ describe('HomeScreen — offline ratings list (P8-002/P8-003)', () => {
     await waitFor(() => expect(mockApiGet).not.toHaveBeenCalled());
   });
 
-  // Bug fix: pull-to-refresh used to run the flush and the ratings refetch
-  // concurrently (`Promise.all`), which raced exactly like the mount-time bug
-  // and, separately, left the spinner stuck forever whenever the flush itself
-  // rejected (never reaching the `setRefreshing(false)` on the next line).
-  describe('pull-to-refresh (bug fix)', () => {
+  describe('pull-to-refresh', () => {
     it('flushes before refreshing, not concurrently with it', async () => {
       mockApiGet.mockResolvedValue([]);
       const order: string[] = [];

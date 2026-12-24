@@ -152,9 +152,9 @@ describe('useCachedResource', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  // Bug fix: the rating outbox's own post-flush revalidation writes straight
-  // to the cache; a mounted consumer needs a way to notice that without
-  // paying for a second request of its own.
+  // The rating outbox's own post-flush revalidation writes straight to the
+  // cache; a mounted consumer needs a way to notice that without paying for
+  // a second request of its own.
   it('reseed() re-reads the cache without calling the fetcher again', async () => {
     const { cache } = makeCache<string[]>({ memory: ['first'] });
     const fetcher = jest.fn(async () => ['first']);

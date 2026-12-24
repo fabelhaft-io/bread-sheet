@@ -2,16 +2,16 @@ import { act, renderHook, waitFor } from '@testing-library/react-native';
 
 import type { RatingEntry } from '@/features/ratings/types';
 import { ratingsCache } from '@/lib/offline/caches';
+import { enqueueRating } from '@/lib/offline/outbox';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
 
 import { useMyRating } from './use-my-rating';
 
 /**
- * Bug fix: "Your rating" on the product screen must stay in step with the
- * rating outbox's post-flush revalidation (`lib/offline/outbox.ts`) — the
- * one place that rewrites the ratings cache with authoritative server state
- * after a sync or a permanent drop — without this hook issuing a request of
- * its own.
+ * "Your rating" on the product screen must stay in step with the rating
+ * outbox — both its post-flush revalidation (`lib/offline/outbox.ts`) and a
+ * queued-but-not-yet-sent change winning over a concurrent `GET` — without
+ * this hook issuing a request of its own.
  */
 
 const mockUseOutbox = jest.fn();
@@ -84,8 +84,16 @@ describe('useMyRating', () => {
     expect(mockApiGet).not.toHaveBeenCalled();
   });
 
-  // Bug fix: without this, a rejected rating kept showing as "saved" on the
-  // product screen until the user navigated away and back.
+  it('overlays a queued change onto a cold GET response, not the server’s stale value', async () => {
+    await enqueueRating({ productId: '111', taste: 8, comment: null });
+    mockApiGet.mockResolvedValue([rating('111', 5)]);
+
+    const { result } = await renderHook(() => useMyRating('u1', '111'));
+
+    await waitFor(() => expect(result.current.isResolved).toBe(true));
+    expect(result.current.rating?.taste).toBe(8);
+  });
+
   it('resyncs from the cache — no network call — once the outbox bumps ratingsVersion after a flush', async () => {
     await ratingsCache.write([rating('111', 99)]);
     const { result, rerender } = await renderHook(

@@ -47,14 +47,10 @@ export function useMyRating(userId: string | null, productId: string) {
       try {
         const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
         if (cancelled) return;
-        // A rating queued in the offline outbox but not yet acknowledged by
-        // the server must not vanish just because this cold-start GET landed
-        // first — same race the Home tab's own fetch guards against.
-        const merged = reconcileRatingsWithOutbox(
-          fresh,
-          peekOutbox().map((item) => item.productId),
-          ratingsCache.peek(),
-        );
+        // A rating queued offline — new or a change to one the server
+        // already has — must not be overwritten by this GET; same
+        // reconciliation the Home tab's own fetch applies.
+        const merged = reconcileRatingsWithOutbox(fresh, peekOutbox(), ratingsCache.peek());
         // The account may have changed while the request was in flight; these
         // are one user's private ratings and must not land in another's cache.
         if (getActiveCacheUser() === userId) await ratingsCache.write(merged);
@@ -76,14 +72,10 @@ export function useMyRating(userId: string | null, productId: string) {
     setRating(entry);
   }, []);
 
-  // Resync with no network request once the outbox has rewritten the cache
-  // with authoritative server state (a sync, or a reverted drop) — mirrors
-  // the Home tab's `reseed` pattern (see app/(tabs)/index.tsx and
-  // `lib/offline/outbox.ts`'s post-flush revalidation). The ref skips the
-  // very first render so a version already nonzero at mount time — this
-  // screen opened after a flush that happened while it wasn't around — does
-  // not trigger a redundant resync; the mount effect above already read the
-  // (already-correct) cache.
+  // Resync with no network request once the outbox rewrites the cache (a
+  // sync or a reverted drop) — mirrors the Home tab's `reseed` pattern. The
+  // ref skips the very first render, since a version already nonzero at
+  // mount time was already reflected by the mount effect above.
   const seenRatingsVersion = useRef(ratingsVersion);
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {

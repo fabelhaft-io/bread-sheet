@@ -548,15 +548,12 @@ export default function HomeScreen() {
 
   const userId = session?.user.id ?? null;
 
-  // Bug fix: a rating still sitting in the offline outbox has to survive this
-  // fetch resolving before the queued `POST /api/ratings` does — the server's
-  // list necessarily has no idea about it yet. `peekOutbox()`/`ratingsCache`
-  // are read synchronously the moment the GET resolves, not captured earlier,
-  // so this always reflects exactly what is still queued at that instant.
+  // A rating still queued — new, or a change to one the server already has —
+  // must survive this fetch regardless of request ordering; reads the queue
+  // and cache synchronously at response time, not a value captured earlier.
   const fetchRatings = useCallback(async () => {
     const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
-    const queuedIds = peekOutbox().map((item) => item.productId);
-    return reconcileRatingsWithOutbox(fresh, queuedIds, ratingsCache.peek());
+    return reconcileRatingsWithOutbox(fresh, peekOutbox(), ratingsCache.peek());
   }, []);
 
   // Anonymous sessions are no longer skipped (P8-003): their ratings live on
@@ -575,13 +572,11 @@ export default function HomeScreen() {
     fetcher: fetchRatings,
   });
 
-  // The rating outbox's own post-flush revalidation (`lib/offline/outbox.ts`)
-  // already rewrote the on-disk ratings cache with authoritative server
-  // state whenever a flush synced or permanently dropped something — this
-  // just notices and re-paints from it, with no request of its own. The ref
-  // skips the very first render so a version already nonzero at mount time
-  // (a flush happened while this screen wasn't around) doesn't trigger a
-  // redundant reseed on top of the mount-time fetch above.
+  // The outbox's own post-flush revalidation already rewrote the cache
+  // whenever a flush synced or dropped something — this just notices and
+  // re-paints from it, no request of its own. The ref skips the very first
+  // render, since a version already nonzero at mount was already picked up
+  // by the fetch above.
   const seenRatingsVersion = useRef(ratingsVersion);
   useEffect(() => {
     if (seenRatingsVersion.current === ratingsVersion) return;
@@ -697,18 +692,12 @@ export default function HomeScreen() {
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
-    // A pull-to-refresh is also the clearest "I expect to be online now"
-    // signal we get without a connectivity library — drain the outbox
-    // *before* refreshing, not concurrently with it: `Promise.all` let the
-    // ratings GET win the exact race this fix exists for (and, separately,
-    // left the spinner spinning forever whenever the flush itself rejected).
-    // Refresh still has to run even if the flush fails outright — the user
-    // explicitly asked for fresh data, and a flush failure is not a reason to
-    // withhold it.
+    // Drain the outbox *before* refreshing, not concurrently with it, and
+    // refresh regardless of whether the flush itself rejects.
     try {
       await flush();
     } catch {
-      // Handled by refresh() below regardless.
+      // refresh() below runs either way.
     }
     await refresh();
     setRefreshing(false);

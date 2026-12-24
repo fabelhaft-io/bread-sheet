@@ -45,13 +45,10 @@ interface OutboxContextValue {
   flush: () => Promise<void>;
   dismissFailures: () => void;
   /**
-   * Bumped once per flush that synced or permanently dropped at least one
-   * item — the only time the on-disk ratings cache was just rewritten with
-   * authoritative server state (see `lib/offline/outbox.ts`'s own
-   * post-flush revalidation). A mounted ratings consumer (the Home tab, the
-   * product screen's `useMyRating`) watches this to resync from the cache
-   * with no network request of its own; a flush that found nothing to send,
-   * or that only backed off a transient failure, never bumps it.
+   * Bumped once per flush that synced or permanently dropped something — the
+   * only time the ratings cache was rewritten with fresh server state. A
+   * mounted consumer (the Home tab, `useMyRating`) watches this to resync
+   * from the cache with no request of its own.
    */
   ratingsVersion: number;
 }

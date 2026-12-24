@@ -3,6 +3,7 @@ import type { RatingEntry } from '@/features/ratings/types';
 
 import {
   PRODUCT_CACHE_LIMIT,
+  type QueuedRatingIntent,
   findCachedRating,
   peekProductIdByGtin,
   productCache,
@@ -64,7 +65,11 @@ function product(id: string, gtin?: string, kind: 'PACKAGED' | 'CUSTOM' = 'PACKA
   };
 }
 
-function rating(productId: string, taste: number): RatingEntry {
+function rating(
+  productId: string,
+  taste: number,
+  category: RatingEntry['category'] = null,
+): RatingEntry {
   return {
     id: `r-${productId}`,
     score: taste,
@@ -72,8 +77,16 @@ function rating(productId: string, taste: number): RatingEntry {
     comment: null,
     createdAt: '2026-07-29T00:00:00.000Z',
     product: { id: productId, kind: 'PACKAGED', name: `Product ${productId}`, brand: null, image: null },
-    category: null,
+    category,
   };
+}
+
+function queued(
+  productId: string,
+  taste: number,
+  overrides: Partial<Pick<QueuedRatingIntent, 'comment' | 'categoryId' | 'seedSlug'>> = {},
+): QueuedRatingIntent {
+  return { productId, taste, comment: null, ...overrides };
 }
 
 describe('offline caches', () => {
@@ -172,23 +185,64 @@ describe('offline caches', () => {
     });
   });
 
-  // Bug fix: a `GET /api/users/me/ratings` that lands before a queued
-  // `POST /api/ratings` must not make the queued rating disappear.
   describe('reconcileRatingsWithOutbox', () => {
     it('keeps a still-queued product’s previous cached entry when the server list lacks it', () => {
       const previousCached = [rating('111', 8), rating('222', 3)];
-      const merged = reconcileRatingsWithOutbox([rating('222', 3)], ['111'], previousCached);
+      const merged = reconcileRatingsWithOutbox([rating('222', 3)], [queued('111', 8)], previousCached);
 
       expect(merged.map((entry) => entry.product.id)).toEqual(['111', '222']);
       expect(merged.find((entry) => entry.product.id === '111')?.taste).toBe(8);
     });
 
-    it('lets the server’s entry win once it actually has one for that product', () => {
+    // A product rated 5 and changed to 8 offline: as long as the change is
+    // still queued, 8 must win even though the server still answers with 5.
+    it('lets the queued change win over a stale server entry', () => {
       const previousCached = [rating('111', 8)];
-      const merged = reconcileRatingsWithOutbox([rating('111', 9)], ['111'], previousCached);
+      const merged = reconcileRatingsWithOutbox([rating('111', 5)], [queued('111', 8)], previousCached);
 
       expect(merged).toHaveLength(1);
-      expect(merged[0].taste).toBe(9);
+      expect(merged[0].taste).toBe(8);
+    });
+
+    it('builds the overlay from the queued item itself, not the cache, when there is nothing cached', () => {
+      const merged = reconcileRatingsWithOutbox([rating('111', 5)], [queued('111', 8)], null);
+      expect(merged[0].taste).toBe(8);
+    });
+
+    it('overlays a comment-only change and leaves the taste alone', () => {
+      const merged = reconcileRatingsWithOutbox(
+        [rating('111', 8)],
+        [queued('111', 8, { comment: 'still great' })],
+        [rating('111', 8)],
+      );
+      expect(merged[0]).toMatchObject({ taste: 8, comment: 'still great' });
+    });
+
+    it('shows an explicit category clear made offline even though the server still has one', () => {
+      const merged = reconcileRatingsWithOutbox(
+        [rating('111', 8, { id: 'cat-1', name: 'Wine' })],
+        [queued('111', 8, { categoryId: null })],
+        [rating('111', 8, { id: 'cat-1', name: 'Wine' })],
+      );
+      expect(merged[0].category).toBeNull();
+    });
+
+    it('leaves the category untouched when the queued item never decided one', () => {
+      const merged = reconcileRatingsWithOutbox(
+        [rating('111', 9, { id: 'cat-1', name: 'Wine' })],
+        [queued('111', 9)],
+        [rating('111', 8, { id: 'cat-1', name: 'Wine' })],
+      );
+      expect(merged[0]).toMatchObject({ taste: 9, category: { id: 'cat-1', name: 'Wine' } });
+    });
+
+    it('shows a seed chosen offline as uncategorised until the flush materialises it', () => {
+      const merged = reconcileRatingsWithOutbox(
+        [rating('111', 7, { id: 'cat-beer', name: 'Beer' })],
+        [queued('111', 9, { seedSlug: 'wine' })],
+        null,
+      );
+      expect(merged[0].category).toBeNull();
     });
 
     it('returns the server list unchanged when nothing is queued', () => {
@@ -196,16 +250,11 @@ describe('offline caches', () => {
       expect(reconcileRatingsWithOutbox(server, [], [rating('111', 8)])).toBe(server);
     });
 
-    it('returns the server list unchanged when there is no previously cached list to recover from', () => {
-      const server = [rating('222', 3)];
-      expect(reconcileRatingsWithOutbox(server, ['111'], null)).toBe(server);
-    });
-
     it('does not inject anything for a queued product this device never cached', () => {
       // Defensive: a queued id with nothing in `previousCached` (should not
       // happen in practice — the optimistic write always precedes the
       // enqueue — but must not crash or inject a hole).
-      const merged = reconcileRatingsWithOutbox([rating('222', 3)], ['999'], [rating('222', 3)]);
+      const merged = reconcileRatingsWithOutbox([rating('222', 3)], [queued('999', 4)], [rating('222', 3)]);
       expect(merged).toEqual([rating('222', 3)]);
     });
   });

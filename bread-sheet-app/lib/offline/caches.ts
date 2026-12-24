@@ -1,6 +1,6 @@
 import type { RatingEntry } from '@/features/ratings/types';
 import type { ProductDetail } from '@/features/products/types';
-import type { UserCategory } from '@/features/categories/types';
+import type { RatingCategory, UserCategory } from '@/features/categories/types';
 import type { CategoryFilterSelection } from '@/features/categories/filter';
 
 import { peekCache, readCache, writeCache } from './store';
@@ -143,33 +143,91 @@ export async function upsertCachedRating(entry: RatingEntry): Promise<void> {
   await ratingsCache.write([entry, ...without]);
 }
 
+/** The parts of a queued rating this reconciliation needs — a structural
+ * subset of `OutboxRating` (`lib/offline/outbox.ts`), kept local to avoid a
+ * dependency the other way. */
+export interface QueuedRatingIntent {
+  productId: string;
+  taste: number;
+  comment: string | null;
+  categoryId?: string | null;
+  seedSlug?: string;
+}
+
 /**
  * Fold ratings still sitting in the offline outbox into a freshly fetched
- * server list (bug fix: "rated offline, rating vanishes from My Ratings").
+ * server list, so a `GET` that lands before (or while) a queued `POST` is
+ * still pending never overwrites the user's latest intent — whether that's
+ * a rating the server has never seen, or a *change* to one it already has.
  *
- * `GET /api/users/me/ratings` and a queued `POST /api/ratings` can resolve in
- * either order. If the GET answers first — the observed case, 5703ms vs.
- * 5713ms in the bug report — it necessarily has no idea about a rating the
- * server hasn't received yet, and naively treating it as the complete truth
- * overwrites the optimistic entry the product screen already wrote with one
- * that is missing it. Anything still queued at the moment this runs keeps
- * its last-known local entry (comment, category, score, all of it) instead
- * of being dropped; anything the server *does* report for a product wins
- * outright, since that is strictly newer information than anything queued
- * locally could be.
+ * While a product is queued, its taste/comment/category decision always
+ * wins over whatever the server currently reports for it; the server only
+ * supplies the fields the queued item has no opinion on (product metadata,
+ * and a category it never touched). Once nothing is queued for a product,
+ * the server's entry passes through untouched.
  */
 export function reconcileRatingsWithOutbox(
   serverRatings: RatingEntry[],
-  queuedProductIds: readonly string[],
+  queuedItems: readonly QueuedRatingIntent[],
   previousCached: RatingEntry[] | null,
 ): RatingEntry[] {
-  if (queuedProductIds.length === 0 || !previousCached) return serverRatings;
+  if (queuedItems.length === 0) return serverRatings;
+
+  const queuedByProduct = new Map(queuedItems.map((item) => [item.productId, item]));
+  const previousByProduct = new Map((previousCached ?? []).map((entry) => [entry.product.id, entry]));
+
+  const merged = serverRatings.map((entry) => {
+    const queued = queuedByProduct.get(entry.product.id);
+    if (!queued) return entry;
+    return overlayQueuedIntent(entry, queued, previousByProduct.get(entry.product.id)?.category ?? null);
+  });
+
   const serverIds = new Set(serverRatings.map((entry) => entry.product.id));
-  const stillMissing = queuedProductIds
-    .filter((id) => !serverIds.has(id))
-    .map((id) => previousCached.find((entry) => entry.product.id === id))
+  const newlyQueued = queuedItems
+    .filter((item) => !serverIds.has(item.productId))
+    .map((item) => {
+      const cached = previousByProduct.get(item.productId);
+      return cached ? overlayQueuedIntent(cached, item, cached.category) : null;
+    })
     .filter((entry): entry is RatingEntry => entry != null);
-  return stillMissing.length ? [...stillMissing, ...serverRatings] : serverRatings;
+
+  return newlyQueued.length ? [...newlyQueued, ...merged] : merged;
+}
+
+/** Applies a queued intent's taste/comment/category decision onto a base entry. */
+function overlayQueuedIntent(
+  base: RatingEntry,
+  queued: QueuedRatingIntent,
+  cachedCategory: RatingCategory | null,
+): RatingEntry {
+  return {
+    ...base,
+    score: queued.taste,
+    taste: queued.taste,
+    comment: queued.comment,
+    category: resolveQueuedCategory(queued, base.category, cachedCategory),
+  };
+}
+
+/**
+ * A seed not yet materialised has no id to display (shown as uncategorised
+ * until the flush resolves it); an explicit `categoryId: null` clears it;
+ * omitting both fields means the category was never touched this session,
+ * so whatever the base entry already has stands. An existing-category id
+ * has no name on the outbox item itself — the cached entry written
+ * alongside the same enqueue usually already carries the matching name.
+ */
+function resolveQueuedCategory(
+  queued: QueuedRatingIntent,
+  baseCategory: RatingCategory | null,
+  cachedCategory: RatingCategory | null,
+): RatingCategory | null {
+  if (queued.seedSlug !== undefined) return null;
+  if (queued.categoryId === undefined) return baseCategory;
+  if (queued.categoryId === null) return null;
+  if (cachedCategory?.id === queued.categoryId) return cachedCategory;
+  if (baseCategory?.id === queued.categoryId) return baseCategory;
+  return baseCategory;
 }
 
 // ─── Recently opened ──────────────────────────────────────────────────────────

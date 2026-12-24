@@ -11,17 +11,10 @@ import type { RatingEntry } from '@/features/ratings/types';
 import HomeScreen from './index';
 
 /**
- * Bug fix: rate a product offline, come back online — the rating used to
- * vanish from "My Ratings" (and stay gone) because:
- *   1. nothing merged a still-queued rating back into a `GET` that landed
- *      before the queued `POST` did, and
- *   2. nothing told the already-mounted Home tab to notice once the flush
- *      (eventually) did settle, whichever way it went.
- *
  * Unlike `home-screen.test.tsx`, this suite uses the *real* `OutboxProvider`
  * (and the real `lib/offline/outbox` module) rather than mocking `useOutbox`
- * — the bug is specifically in how the two wire up, so the wiring has to be
- * real for a regression here to mean anything.
+ * — these are wiring-level regressions, so the wiring has to be real for a
+ * test here to mean anything.
  */
 
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn() };
@@ -164,6 +157,35 @@ describe('Home tab × offline outbox — ratings list sync (bug fix)', () => {
     // keep looking saved.
     await findByTestId('outbox-failures');
     await waitFor(() => expect(queryByText('Sourdough Loaf')).toBeNull());
+  });
+
+  it('keeps a queued change to an already-synced rating winning over a stale GET, including after a 503 on the flush', async () => {
+    // The server already has this rating; the user changes it to 8 while offline.
+    await ratingsCache.write([rating('111', 'Sourdough Loaf', 5)]);
+    await enqueueRating({ productId: '111', taste: 8, comment: null });
+
+    // Home's own mount-time GET answers with the server's old value before
+    // the queued change has landed.
+    mockApiGet.mockResolvedValue([rating('111', 'Sourdough Loaf', 5)]);
+    let rejectPost: (err: unknown) => void = () => {};
+    mockApiPost.mockImplementation(
+      () => new Promise((_resolve, reject) => { rejectPost = reject; }),
+    );
+
+    const { findByText, findByTestId } = await renderHome();
+
+    // 8, not 5 — and still flagged unsynced.
+    await findByText('8.0');
+    await findByTestId('rating-pending-sync-111');
+
+    // The flush's POST comes back 503 — a transient failure, not a drop.
+    await act(async () => {
+      rejectPost(new ApiError(503, 'Service unavailable', {}));
+    });
+
+    // Still 8: a 503 must not let the server's stale answer win.
+    await findByText('8.0');
+    await findByTestId('rating-pending-sync-111');
   });
 
   it('makes exactly one request when the outbox queue is empty', async () => {

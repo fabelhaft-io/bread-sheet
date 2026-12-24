@@ -1,7 +1,7 @@
 import type { RatingEntry } from '@/features/ratings/types';
 import { ApiError, NetworkError, api } from '@/lib/api';
 
-import { ratingsCache } from './caches';
+import { ratingsCache, reconcileRatingsWithOutbox } from './caches';
 import {
   BASE_BACKOFF_MS,
   __resetOutboxFlushForTests,
@@ -266,10 +266,62 @@ describe('rating outbox', () => {
     expect(await readOutbox()).toMatchObject([{ productId: '111', taste: 7, comment: 'kept' }]);
   });
 
-  // Bug fix: nothing revalidated the ratings list after a flush, and a
-  // dropped item was never reverted — both fixed by a single post-flush
-  // GET inside `runFlush` itself (so correctness does not depend on which
-  // screen, if any, happens to be mounted).
+  // A queued *change* to a rating the server already has: as long as it's
+  // still queued, it must win over whatever a concurrent GET reports, in
+  // every ordering.
+  describe('queued changes to an already-synced rating', () => {
+    it('keeps the queued change visible after a 503 on the flush, not the stale GET value', async () => {
+      await ratingsCache.write([savedRating('111', 5)]); // the server's existing rating
+      mockPost.mockRejectedValue(new ApiError(503, 'Service unavailable', {}));
+      await enqueueRating({ productId: '111', taste: 8, comment: null });
+
+      const result = await flushOutbox();
+
+      expect(result.remaining).toHaveLength(1);
+      // A concurrent GET answering with the server's still-old value must
+      // not win over what's still queued.
+      const merged = reconcileRatingsWithOutbox([savedRating('111', 5)], peekOutbox(), ratingsCache.peek());
+      expect(merged[0].taste).toBe(8);
+    });
+
+    it('wins regardless of whether the GET or the POST lands first', async () => {
+      await ratingsCache.write([savedRating('111', 5)]);
+      await enqueueRating({ productId: '111', taste: 8, comment: null });
+
+      // GET before the POST has even been sent.
+      const beforePost = reconcileRatingsWithOutbox([savedRating('111', 5)], peekOutbox(), ratingsCache.peek());
+      expect(beforePost[0].taste).toBe(8);
+
+      mockPost.mockResolvedValue(savedRating('111', 8));
+      await flushOutbox();
+
+      // POST before the next GET — the server itself now agrees, and
+      // nothing is queued any more.
+      const afterPost = reconcileRatingsWithOutbox([savedRating('111', 8)], peekOutbox(), ratingsCache.peek());
+      expect(afterPost[0].taste).toBe(8);
+    });
+
+    it('keeps a newer edit made while its predecessor’s request is still in flight', async () => {
+      let resolvePost!: (value: RatingEntry) => void;
+      mockPost.mockImplementation(() => new Promise((resolve) => { resolvePost = resolve; }));
+      await enqueueRating({ productId: '111', taste: 5, comment: null });
+
+      const flushPromise = flushOutbox();
+      // The user changes the rating again before that in-flight POST resolves.
+      await enqueueRating({ productId: '111', taste: 8, comment: null });
+      resolvePost(savedRating('111', 5));
+      await flushPromise;
+
+      // The attempted request was for taste 5; the newer edit must survive
+      // both the queue and the display, not be wiped by the stale request's
+      // own "it synced" outcome.
+      expect((await readOutbox())[0]).toMatchObject({ productId: '111', taste: 8 });
+      expect((await ratingsCache.read())?.[0]).toMatchObject({ taste: 8 });
+    });
+  });
+
+  // A flush that actually changed server state (synced or dropped) must
+  // revalidate the ratings list once, from inside the flush itself.
   describe('post-flush ratings revalidation', () => {
     it('revalidates the ratings list exactly once after a successful sync', async () => {
       mockPost.mockResolvedValue(savedRating('111', 7));
