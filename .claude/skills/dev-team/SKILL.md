@@ -55,4 +55,5 @@ ask, since everything after this is meant to run unattended.
 ## Scope discipline
 
 Don't expand the ticket, don't "helpfully" fix unrelated things you notice in the worktree, and
-don't merge the PR. If the user wants the next ticket, they run `/dev-team` again.
+don't merge the PR unless the owner has authorised this session to
+(`docs/architecture/agent-dev-team.md` § Merging has the conditions). If the user wants the next ticket, they run `/dev-team` again.
