@@ -20,6 +20,9 @@
 
 set -euo pipefail
 
+# macOS ships bash 3.2, where expanding an empty array under `set -u` is an "unbound variable"
+# error. Optional arrays are therefore expanded as ${extra[@]+"${extra[@]}"}.
+
 REGION=eu-west-1
 DB_INSTANCE=breadsheet-dev-database-1
 CLUSTER=breadsheet-server-dev
@@ -198,7 +201,7 @@ docs/architecture/infrastructure.md § An interrupted resume."
   tf apply -lock-timeout=5m "${TF_VARS[@]}" \
     -var "db_snapshot_identifier=$snapshot" \
     -var "server_image=$image" \
-    "${extra[@]}"
+    ${extra[@]+"${extra[@]}"}
 
   cat >&2 <<EOF
 
@@ -233,7 +236,7 @@ To $action anyway (e.g. with -target), pass --image $IMAGE_REPO:<sha>."
   fi
   note "server_image=$image"
   ensure_init
-  tf "$action" -lock-timeout=5m "${TF_VARS[@]}" -var "server_image=$image" "${extra[@]}"
+  tf "$action" -lock-timeout=5m "${TF_VARS[@]}" -var "server_image=$image" ${extra[@]+"${extra[@]}"}
 }
 
 case "${1:-}" in
