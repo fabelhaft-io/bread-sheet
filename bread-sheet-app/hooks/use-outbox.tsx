@@ -129,6 +129,8 @@ interface OutboxContextValue {
   reportOffline: (id: string, isOffline: boolean, onReconnect?: () => void) => void;
 }
 
+const EMPTY_QUEUE: OutboxRating[] = [];
+
 const OutboxContext = createContext<OutboxContextValue>({
   queued: [],
   failures: [],
@@ -148,7 +150,9 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
   const { session } = useSession();
   const userId = session?.user.id ?? null;
 
-  const [queued, setQueued] = useState<OutboxRating[]>(() => peekOutbox());
+  const [queueSnapshot, setQueueSnapshot] = useState(() => ({ userId, items: peekOutbox() }));
+  // Never expose the previous user's badges while the new queue loads from disk.
+  const queued = queueSnapshot.userId === userId ? queueSnapshot.items : EMPTY_QUEUE;
   const [failures, setFailures] = useState<OutboxFailure[]>([]);
   const [ratingsVersion, setRatingsVersion] = useState(0);
 
@@ -284,12 +288,11 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
 
   const flush = useCallback(async () => {
     if (!userId) return;
-    const startedFor = userId;
-    const result = await flushOutbox();
+    const result = await flushOutbox(userId);
     // The signed-in user changed while this flush was in flight — the result
     // belongs to whoever it started for, not to whoever is signed in now.
-    if (userIdRef.current !== startedFor) return;
-    setQueued(result.remaining);
+    if (result.aborted || userIdRef.current !== userId) return;
+    setQueueSnapshot({ userId, items: result.remaining });
     if (result.dropped.length) {
       setFailures((prev) => [...prev, ...result.dropped]);
     }
@@ -315,9 +318,11 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
       seedSlug?: string;
     }) => {
       const next = await enqueueRating(input);
-      setQueued(next);
+      // A stale completion would replace the incoming user's hydrated snapshot,
+      // hiding their badges even though the old user's badges are scoped out.
+      if (userIdRef.current === userId) setQueueSnapshot({ userId, items: next });
     },
-    [],
+    [userId],
   );
 
   const dismissFailures = useCallback(() => setFailures([]), []);
@@ -333,7 +338,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     if (!userId) {
-      setQueued([]);
+      setQueueSnapshot({ userId, items: EMPTY_QUEUE });
       setFailures([]);
       setRatingsVersion(0);
       return;
@@ -342,7 +347,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
     (async () => {
       const stored = await readOutbox();
       if (cancelled) return;
-      setQueued(stored);
+      setQueueSnapshot({ userId, items: stored });
       if (stored.length) await flush();
     })();
     return () => {

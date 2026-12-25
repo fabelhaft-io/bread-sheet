@@ -1,9 +1,10 @@
 import type { RatingEntry } from '@/features/ratings/types';
 import { ApiError, NetworkError, api } from '@/lib/api';
 
-import { ratingsCache, reconcileRatingsWithOutbox } from './caches';
+import { PRODUCTS_DOC, RATINGS_DOC, ratingsCache, reconcileRatingsWithOutbox } from './caches';
 import {
   BASE_BACKOFF_MS,
+  OUTBOX_DOC,
   __resetOutboxFlushForTests,
   clearOutboxBackoff,
   enqueueRating,
@@ -13,7 +14,8 @@ import {
   probeConnectivity,
   readOutbox,
 } from './outbox';
-import { __resetOfflineStoreForTests, getActiveCacheUser, setActiveCacheUser } from './store';
+import * as store from './store';
+const { __resetOfflineStoreForTests, getActiveCacheUser, setActiveCacheUser } = store;
 
 jest.mock('@/lib/api');
 
@@ -144,7 +146,7 @@ describe('rating outbox', () => {
       comment: undefined,
       categoryId: undefined,
       seedSlug: 'wine',
-    });
+    }, { expectedUserId: 'u1' });
   });
 
   it('keeps the original queue time when an item is replaced', async () => {
@@ -172,7 +174,7 @@ describe('rating outbox', () => {
       productId: '111',
       taste: 7,
       comment: undefined,
-    });
+    }, { expectedUserId: 'u1' });
   });
 
   it('writes the server’s version of a synced rating into the ratings cache', async () => {
@@ -289,7 +291,7 @@ describe('rating outbox', () => {
       expect(result.remaining).toHaveLength(1);
       // A concurrent GET answering with the server's still-old value must
       // not win over what's still queued.
-      const merged = reconcileRatingsWithOutbox([savedRating('111', 5)], peekOutbox(), ratingsCache.peek());
+      const merged = await reconcileRatingsWithOutbox([savedRating('111', 5)], peekOutbox(), ratingsCache.peek());
       expect(merged[0].taste).toBe(8);
     });
 
@@ -298,7 +300,7 @@ describe('rating outbox', () => {
       await enqueueRating({ productId: '111', taste: 8, comment: null });
 
       // GET before the POST has even been sent.
-      const beforePost = reconcileRatingsWithOutbox([savedRating('111', 5)], peekOutbox(), ratingsCache.peek());
+      const beforePost = await reconcileRatingsWithOutbox([savedRating('111', 5)], peekOutbox(), ratingsCache.peek());
       expect(beforePost[0].taste).toBe(8);
 
       mockPost.mockResolvedValue(savedRating('111', 8));
@@ -306,7 +308,7 @@ describe('rating outbox', () => {
 
       // POST before the next GET — the server itself now agrees, and
       // nothing is queued any more.
-      const afterPost = reconcileRatingsWithOutbox([savedRating('111', 8)], peekOutbox(), ratingsCache.peek());
+      const afterPost = await reconcileRatingsWithOutbox([savedRating('111', 8)], peekOutbox(), ratingsCache.peek());
       expect(afterPost[0].taste).toBe(8);
     });
 
@@ -339,7 +341,7 @@ describe('rating outbox', () => {
       await flushOutbox();
 
       expect(mockGet).toHaveBeenCalledTimes(1);
-      expect(mockGet).toHaveBeenCalledWith('/api/users/me/ratings');
+      expect(mockGet).toHaveBeenCalledWith('/api/users/me/ratings', { expectedUserId: 'u1' });
     });
 
     it('reverts the cache to the server’s state when a rating is permanently dropped, instead of leaving it looking saved', async () => {
@@ -397,7 +399,7 @@ describe('rating outbox', () => {
     it('makes no request at all when the queue is empty', async () => {
       const result = await flushOutbox();
 
-      expect(result).toEqual({ synced: [], dropped: [], remaining: [] });
+      expect(result).toEqual({ aborted: false, synced: [], dropped: [], remaining: [] });
       expect(mockPost).not.toHaveBeenCalled();
       expect(mockGet).not.toHaveBeenCalled();
     });
@@ -453,9 +455,15 @@ describe('rating outbox', () => {
       const flushing = flushOutbox();
       await until(() => mockPost.mock.calls.length > 0);
       // The session changes while A's POST is still in flight.
-      setActiveCacheUser('B');
-      release(savedRating('p', 5));
-      await flushing;
+      const read = jest.spyOn(store, 'readCache');
+      try {
+        setActiveCacheUser('B');
+        release(savedRating('p', 5));
+        await expect(flushing).resolves.toMatchObject({ aborted: true });
+        expect(read).not.toHaveBeenCalled();
+      } finally {
+        read.mockRestore();
+      }
 
       expect(getActiveCacheUser()).toBe('B');
       expect(ratingsCache.peek()).toBeNull();
@@ -478,6 +486,122 @@ describe('rating outbox', () => {
       expect(await readOutbox()).toEqual([]);
     });
 
+    it('shares a pass only for the same user and lets B flush while A is still waiting', async () => {
+      await enqueueRating({ productId: 'a', taste: 5, comment: null });
+      let release!: (entry: RatingEntry) => void;
+      mockPost.mockImplementationOnce(() => new Promise<RatingEntry>((resolve) => { release = resolve; }));
+      const a = flushOutbox();
+      expect(flushOutbox()).toBe(a);
+      await until(() => !!release);
+
+      setActiveCacheUser('B');
+      await enqueueRating({ productId: 'b', taste: 7, comment: null });
+      mockPost.mockResolvedValueOnce(savedRating('b', 7));
+      const b = flushOutbox();
+      expect(b).not.toBe(a);
+      expect(flushOutbox()).toBe(b);
+      await expect(b).resolves.toMatchObject({ aborted: false, synced: ['b'], remaining: [] });
+      release(savedRating('a', 5));
+      await expect(a).resolves.toMatchObject({ aborted: true });
+      expect(await ratingsCache.read()).toEqual([savedRating('b', 7)]);
+      expect(await readOutbox()).toEqual([]);
+      setActiveCacheUser('u1');
+      expect(await ratingsCache.read()).toBeNull();
+      expect(await readOutbox()).toMatchObject([{ productId: 'a' }]);
+    });
+
+    it.each([
+      ['initial queue read', 'read', OUTBOX_DOC, 1, false],
+      ['synced rating cache read', 'read', RATINGS_DOC, 1, false],
+      ['latest queue read', 'read', OUTBOX_DOC, 2, false],
+      ['queue disk write', 'write', OUTBOX_DOC, 1, true],
+      ['revalidation GET', 'get', '', 1, true],
+      ['revalidation cache read', 'read', RATINGS_DOC, 1, true],
+      ['revalidation product read', 'read', PRODUCTS_DOC, 1, true],
+      ['revalidation disk write', 'write', RATINGS_DOC, 1, true],
+    ] as const)('isolates both accounts during %s', async (_label, operation, doc, nth, committed) => {
+      // Set up both namespaces before arming the pause. Use an overlapping
+      // product id so an accidental A queue commit can really delete B's edit.
+      setActiveCacheUser('B');
+      const bQueue = await enqueueRating({ productId: 'a', taste: 9, comment: null });
+      const bRatings = [savedRating('b', 8)];
+      await ratingsCache.write(bRatings);
+      setActiveCacheUser('u1');
+      const aQueue = await enqueueRating({ productId: 'a', taste: 5, comment: null });
+      const read = store.readCache;
+      const write = store.writeCache;
+      let seen = 0;
+      let release!: () => void;
+      const pause = (name: string) => name === doc && ++seen === nth
+        ? new Promise<void>((resolve) => { release = resolve; })
+        : Promise.resolve();
+      const readSpy = jest.spyOn(store, 'readCache').mockImplementation(async <T,>(name: string) => {
+        const value = await read<T>(name);
+        if (operation === 'read') await pause(name);
+        return value;
+      });
+      const writeSpy = jest.spyOn(store, 'writeCache').mockImplementation(async (name, value) => {
+        await write(name, value);
+        if (operation === 'write') await pause(name);
+      });
+      // Revalidation needs a permanent failure (no cache upsert) and a
+      // second, still-queued product to make falling back to products observable.
+      const revalidating = _label.startsWith('revalidation');
+      if (revalidating) {
+        await enqueueRating({ productId: 'missing', taste: 6, comment: null });
+        mockPost.mockRejectedValueOnce(new ApiError(400, 'rejected', {}))
+          .mockRejectedValueOnce(new NetworkError());
+      } else {
+        mockPost.mockResolvedValue(savedRating('a', 5));
+      }
+      seen = 0;
+      mockGet.mockImplementation(async () => {
+        if (operation === 'get') await pause('');
+        return [savedRating('server', 3)];
+      });
+      try {
+        const flushing = flushOutbox();
+        await until(() => !!release);
+        setActiveCacheUser('B');
+        const readsAtSwitch = readSpy.mock.calls.length;
+        release();
+        await expect(flushing).resolves.toMatchObject({ aborted: true });
+        if (_label === 'initial queue read') expect(mockPost).not.toHaveBeenCalled();
+        if (_label === 'synced rating cache read' || _label === 'revalidation GET' || _label === 'revalidation cache read') {
+          expect(readSpy).toHaveBeenCalledTimes(readsAtSwitch);
+        }
+        if (!revalidating) expect(mockGet).not.toHaveBeenCalled();
+        expect(await readOutbox()).toEqual(bQueue);
+        expect(await ratingsCache.read()).toEqual(bRatings);
+        setActiveCacheUser('u1');
+        const actualQueue = await readOutbox();
+        if (revalidating) expect(actualQueue.map((item) => item.productId)).toEqual(['missing']);
+        else expect(actualQueue).toEqual(committed ? [] : aQueue);
+        expect(await ratingsCache.read()).toEqual(
+          _label === 'revalidation disk write' ? [savedRating('server', 3)]
+            : revalidating || _label === 'initial queue read' || _label === 'synced rating cache read' ? null
+            : [savedRating('a', 5)],
+        );
+      } finally {
+        readSpy.mockRestore();
+        writeSpy.mockRestore();
+      }
+    });
+
+    it('does not start a stale A caller against B’s active queue', async () => {
+      setActiveCacheUser('B');
+      const queued = await enqueueRating({ productId: 'b', taste: 8, comment: null });
+      const read = jest.spyOn(store, 'readCache');
+      try {
+        await expect(flushOutbox('u1')).resolves.toMatchObject({ aborted: true });
+        expect(read).not.toHaveBeenCalled();
+        expect(mockPost).not.toHaveBeenCalled();
+      } finally {
+        read.mockRestore();
+      }
+      expect(await readOutbox()).toEqual(queued);
+    });
+
     it('does not POST A’s queue once the session is gone before the flush starts', async () => {
       await enqueueRating({ productId: 'p', taste: 5, comment: null });
       setActiveCacheUser(null);
@@ -485,7 +609,7 @@ describe('rating outbox', () => {
       const result = await flushOutbox();
 
       expect(mockPost).not.toHaveBeenCalled();
-      expect(result.remaining).toEqual([]);
+      expect(result.aborted).toBe(true);
     });
   });
 
