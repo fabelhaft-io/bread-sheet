@@ -21,6 +21,19 @@ export default function TabLayout() {
   // custom rail component. This is a pure `screenOptions` change — the same
   // `Tabs`/`Tabs.Screen` tree renders regardless of window class, so
   // unfolding or resizing mid-navigation never remounts a tab's screen.
+  //
+  // Left at its defaults, `tabBarPosition: 'left'` renders a full Material
+  // "navigation drawer" — `getDefaultSidebarWidth()` hardcodes 360dp (the M3
+  // permanent-drawer spec width), discovered by measuring the rendered rail
+  // in a browser, not from a doc comment — which ate more than 40% of an
+  // 841dp window and was the actual cause of the Home grid rendering one
+  // column instead of two at `expanded` (the grid had correctly measured
+  // its *own* available width; that width was just wrong). `tabBarVariant:
+  // 'material'` + `tabBarLabelPosition: 'below-icon'` is the fork's own
+  // compact "navigation rail" shape (icon over a short label, ~80dp) instead
+  // — `below-icon` throws for the default 'uikit' variant at left/right, so
+  // the two options are set together, and only while the rail itself is
+  // showing (compact's bottom bar keeps every default untouched).
   const { useSideRail } = useWindowClass();
   const tabBarPosition = useSideRail ? 'left' : 'bottom';
 
@@ -31,6 +44,7 @@ export default function TabLayout() {
         headerShown: false,
         tabBarButton: HapticTab,
         tabBarPosition,
+        ...(useSideRail ? { tabBarVariant: 'material', tabBarLabelPosition: 'below-icon' } : null),
       }}>
       <Tabs.Screen
         name="index"
