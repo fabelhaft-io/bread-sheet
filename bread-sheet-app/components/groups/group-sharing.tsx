@@ -148,12 +148,13 @@ export function GroupSharing({ group, onMembershipLost, onSettingsSaved }: {
         {error && <ThemedText accessibilityRole="alert">{error}</ThemedText>}
         {isOffline && !error && <ThemedText>{OFFLINE_MESSAGE}</ThemedText>}
         {!!loadError && <ThemedText>{formatGroupError(loadError, 'Could not load your ratings.')}</ThemedText>}
-        <View style={styles.actions}>
+        {data?.length === 0 && <ThemedText>You haven&apos;t rated anything yet.</ThemedText>}
+        {!!data?.length && <View style={styles.actions}>
           <SharingButton disabled={sharesBusy} onPress={() => bulk('Share all', { mode: 'ALL' }, () => true)}>Share all</SharingButton>
           {ratedCategories.map((category) => <SharingButton key={category.id} disabled={sharesBusy}
             onPress={() => bulk(`Share all ${category.name}`, { mode: 'CATEGORIES', categories: [category.id] },
               (rating) => rating.category?.id === category.id)}>Share all {category.name}</SharingButton>)}
-        </View>
+        </View>}
         {data?.map((rating) => <SharingSwitch key={rating.id} label={rating.product.name}
           badge={<ScoreBadge score={rating.score} theme={theme} />}
           accessibilityLabel={`Share ${rating.product.name} with ${group.name}`} disabled={sharesBusy || !isSaved(rating)}

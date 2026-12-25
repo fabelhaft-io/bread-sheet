@@ -511,6 +511,8 @@ it('opens My sharing after join, saves only nonempty category rules, and reverts
     ? [{ id: 'c1', name: 'Bread' }] : path.endsWith('/ratings') ? [] : detail());
   mockApiPatch.mockImplementation(async (_path: string, settings: unknown) => settings);
   const screen = await render(<GroupDetailScreen />);
+  expect(await screen.findByText("You haven't rated anything yet.")).toBeTruthy();
+  expect(screen.queryByText('Share all')).toBeNull();
   await fireEvent.press(await screen.findByText('Chosen categories'));
   expect(mockApiPatch).not.toHaveBeenCalled();
   await fireEvent.press(await screen.findByText('Bread'));

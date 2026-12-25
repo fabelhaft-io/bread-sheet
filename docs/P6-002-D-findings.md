@@ -1,80 +1,82 @@
 # TICKET-P6-002 Findings — Slice D (sharing in the app + three server additions)
 
-**Verdict: BLOCKED.** One blocker: the committed Playwright spec `e2e/groups.spec.ts` cannot pass
-against this branch — CI runs it (`.github/workflows/test.yml:280`). Everything else checks out.
+**Verdict: PASS** (second review). The single blocker from the first review is fixed and the fix
+cycle introduced no new problems. Reviewed `git diff agent/P9-017...HEAD`; P9-017 is in `main`.
 
-## What was implemented (reviewed `git diff agent/P9-017...HEAD`)
-- **Server.** `sharedGroupIds` on `GET /api/users/me/ratings` and the `POST /api/ratings` response via
-  `RATING_INCLUDE.shares` (one query, no per-rating read; POST re-reads after auto-share). Optional
-  `shareGroupIds` on create reuses `evaluateAutoShareOnCreate`'s locking statements (`shareService.ts:26-55`)
-  — `[]` shares with nobody, unknown/left ids dropped silently, ignored on update and for guests.
-  Activity `product.image` goes through `resolveImageUrl`. Backend doc + both Bruno files updated.
-- **App.** Group page split into Activity / Members / My sharing (`group/[id].tsx` 638 → 146 lines);
-  Members is a pure extraction (only page-level states and the `CenteredColumn` wrapper moved). Product
-  screen gets the sharing line + sheet and the summary card; outbox carries `shareGroupIds`;
-  `rating-card.tsx` extracted from Home. `docs/architecture/frontend.md` updated.
+## Previous blocker — fixed
+- `e2e/groups.spec.ts:149` now taps `group-tab-members` before waiting on the Members-only testIDs,
+  and stubs `GET /api/users/me/categories` (`:127`) and `GET /api/groups/e2e-group-1/activity` (`:128`)
+  so the My-sharing / Activity tabs seen on the way don't fire real requests. Coordinator reports the
+  full 15-spec suite green on this commit; e2e was not re-run here (out of scope for this role's run).
 
 ## Privacy walk — "a group sees a rating only if you share it there"
-- New rating untouched → `shareGroupIds` omitted → the server's policy decides; the preview recomputes
-  with the chosen category, and a `CATEGORIES` rule can never match a category the user does not have
-  yet (new/seed), so preview and the server's `finalCategoryId` agree. Changing category updates the
-  preview; an explicit choice then overrides the preview, and the same list is what is sent.
-- Touched → the explicit list is sent, `[]` included (`shareFields` keeps `[]`); a group left/deleted in
-  between is dropped server-side, never a 400 or a leak.
-- Queued: `[]` survives (`??`, not `||`, `outbox.ts:135`), an earlier unsent choice survives a later edit
-  that omits it (same line + `outbox.test.ts`), the preview reads the queued choice back, replay sends it
-  unchanged, and `sameIntent` includes it so a reshuffle re-queues.
-- Existing rating: switches act online only via PUT/DELETE; failure clears the pending flip and shows the
-  error (tested), nothing queued. Group-tab settings, per-rating and bulk shares revert the same way.
-- Notes (not blocking): omit-by-default means an offline-queued rating replays against the policy *at
-  replay time*, so a stale or elsewhere-changed cache can disagree with the outcome; and after an
-  upgrade cached ratings lack `sharedGroupIds`, so an existing shared rating reads "Not shared with a
-  group" (`use-product-sharing.ts:23`) until the ratings list revalidates.
+- **New rating, groups loaded (fresh or cached):** `shareGroupIds` is always sent and is exactly the
+  rendered set (`use-product-sharing.ts:21-22`, `product/[id].tsx:422`). A stale `autoShare` setting,
+  a category swap or an offline queue therefore cannot share more than the screen showed. `[]` is
+  preserved (`shareFields` keeps an empty array; `outbox.ts` uses `??`); ids of groups left/kicked
+  in between are dropped server-side. Tests: `product-screen-offline.test.tsx:391-407` (cached
+  policies / cached empty list / unknown groups), `product-screen-categories.test.tsx` (category
+  chosen → the list for that category).
+- **Existing rating:** unchanged — `shareGroupIds` is `undefined` (`use-product-sharing.ts:22`), the
+  server ignores it on update, and the switches still act online-only through PUT/DELETE, reverting
+  and reporting the error.
+- **Residual (non-blocking, accepted by the fix assignment):** when the caller's groups were *never*
+  loaded (`groupsKnown` false) the field is omitted and the server's policy decides while the screen
+  shows no sharing line. Only reachable before the first groups read resolves, or when no read has
+  ever succeeded; the outcome still follows the user's own settings.
+- **Queued:** the outbox still carries `shareGroupIds` verbatim, a later queued edit keeps the earlier
+  choice, and My sharing now shows the queued choice (`caches.ts:255`, `group-sharing.tsx:160`,
+  `group/[id].test.tsx` "shows the queued sharing choice").
 
-## Membership, errors, caches
-- Members behaviour unchanged (side-by-side panel intact); the old tests now open the Members tab and
-  pass. `403 not_a_group_member` behaves as before on the group page and now also drops the group's
-  Activity cache (`dropGroupFromCaches`); on the product sheet it reverts the switch, drops the group and
-  refreshes. Leave/delete remove Activity; share/unshare rewrites the ratings cache and drops the
-  affected products' summary caches; account switches are guarded by `getActiveCacheUser()`.
+## Fix-cycle items 2–10
+- Averages one decimal (`product-ratings-summary.tsx:17`), Everyone row hidden when
+  `global.average == null` (`:32`), card hidden when nothing is left (`:14`). Tests:
+  `product-screen-offline.test.tsx:409-421`.
+- Summary card moved below the submit button, in the rating column, same padding as the form
+  (`product/[id].tsx:952`); heading "Ratings".
+- Sharing line: "SHARING" label in the category label style, left-aligned, 14/600 text style, chevron,
+  44 dp target (`product-sharing.tsx:26-33, 56-57`).
+- Group page: `GroupTitle` (name + Rename) sits above the tabs in every section
+  (`group/[id].tsx:133-137`); "You're an admin · N members" stays in Members
+  (`group-members.tsx:322`). Test covers all three sections.
+- My sharing: `SegmentedControl` for the policy, `CategoryChipButton` chips (new shared component,
+  also used by Home — net −50 lines there), 24 dp between sections (`group-sharing.tsx:169`), one row
+  per rating with name + `ScoreBadge` + switch, outlined "Share all", "Share all <category>" only for
+  categories present in the ratings (`:121,153`). "Chosen categories" with no categories explains
+  itself instead of dead-ending (`:142`).
+- `SharingSwitch`: 44 dp row, tap anywhere toggles, no size props on the Switch (`sharing-controls.tsx:24-38`).
+- Done is primary, empty-Activity button outlined with the new wording (`product-sharing.tsx:47`,
+  `group-activity.tsx:66-67`); activity cards now carry background + border (`group-activity.tsx:72`).
+- Caches, 403 handling, Members behaviour, outbox, and the three server additions (`sharedGroupIds`,
+  `shareGroupIds`, `resolveImageUrl` on activity) are untouched by the fix cycle and still covered.
 
 ## Simplicity & maintainability
-- Good reuse: `SharingButton`/`SharingSwitch`, `features/groups/sharing.ts`, `useSheetDialogStyle`,
-  `useCachedResource`, `confirmAction`, the extracted rating card. No new dependency.
-- Minor, non-blocking: "share → rewrite ratings cache → refresh summary → 403 cleanup" exists twice
-  (`hooks/use-product-sharing.ts:34-50`, `components/groups/group-sharing.tsx:85-100`);
-  `saveSettings` hand-writes two caches (`group-sharing.tsx:71-77`); `GroupActivity`'s
-  `more?.first === data` identity trick (`group-activity.tsx:31`) has no comment saying a refresh is
-  what resets paging.
+- Fix cycle net-shrunk the code: chip row extracted to one component, `group-members.tsx` shed the
+  title/rename block it shared with the route, `use-product-sharing` lost the `peekOutbox` special
+  case (the queued choice now arrives through the rating overlay).
+- Checked for duplication: share→cache→summary exists once per screen with different follow-ups
+  (`use-product-sharing.ts:32-39` vs `group-sharing.tsx:95-105`) — similar shape, neither copies the
+  other's error/403 handling. `saveSettings` writes two caches by hand (`group-sharing.tsx:81-87`).
+  Both are small notes, not debt.
 
-## Design & usability
-- "Chosen categories" with zero categories says "Choose at least one category." and offers no chips —
-  a dead end (`group-sharing.tsx:118-129`).
-- Queued ratings show in "Your ratings" with the switch off and disabled even when the queued
-  `shareGroupIds` would share them (`overlayQueuedIntent` doesn't carry the field) — the one place the
-  list disagrees with what will be sent.
-- "Share all" is a confirm away from sharing everything, and there is no bulk unshare.
+## Design & usability (read from the code, no screenshots this run)
+- Card order puts the user's own score first — a first rating isn't anchored by other people's numbers.
+- Sharing chips are ~29 dp tall (the established Home chip size); small for a primary decision, worth
+  revisiting as a global chip change rather than here.
 
-## Test results (real runs, this workspace)
+## Test results (real runs on this commit)
 | command | exit | observed |
 |---|---|---|
 | `npm --prefix server run typecheck` | 0 | clean |
 | `npm --prefix server test` | 0 | 55 files / 777 passed, 76 DB tests skipped |
 | `TEST_DATABASE_URL=… npm --prefix server run test:db` | 0 | 12 files / 96 passed, real Postgres |
-| `npm --prefix bread-sheet-app run typecheck` | 0 | app + test tsc clean |
+| `npm --prefix bread-sheet-app run typecheck` | 0 | clean |
 | `npm --prefix bread-sheet-app run lint` | 0 | expo lint + eslint scripts clean |
-| `npm --prefix bread-sheet-app test` | 0 | 64 suites / 830 tests passed |
-| `test:e2e` / `test:maestro` | — | not_run (scope: skip e2e/maestro; no camera/scan diff) |
+| `npm --prefix bread-sheet-app test` | 0 | 64 suites / 837 passed |
+| `test:e2e` / `test:maestro` | — | not_run here (coordinator ran 15 specs green; no camera/scan diff) |
 
-## Blocking — B1: `bread-sheet-app/e2e/groups.spec.ts` no longer passes
-- After creating (or joining) a group the app opens the detail on **My sharing**
-  (`app/(tabs)/groups.tsx:173`, `app/(app)/group/[id].tsx:29`). Every testID the spec then waits on or
-  clicks — `group-detail-screen` (`:146`), `group-detail-name` (`:147`), `group-detail-code`
-  (`:148`, `:157`), `group-detail-share-code` (`:151`), `group-detail-regenerate` (`:157`),
-  `group-detail-leave` (`:161`) — is rendered only by `components/groups/group-members.tsx`
-  (lines 350, 404, 287, 293, 300, 323), which is mounted only on the Members section. The spec never
-  taps `group-tab-members` (`app/(app)/group/[id].tsx:22`), so it times out at line 146.
-- Repro: `npm --prefix bread-sheet-app run test:e2e -- groups.spec.ts` (needs the local Supabase stack
-  CI starts at `test.yml:215-276`); the failure is static — the selector does not exist on that tab.
-- Fix: click `group-tab-members` after the detail opens, before line 146; stub
-  `GET /api/users/me/categories` so the My sharing tab seen first doesn't fire a real request.
+## FEATURES.md
+Every P6-002 box is already ticked on `main`; slice D had none left to tick, so no edit was made.
+
+## Open questions
+None.
