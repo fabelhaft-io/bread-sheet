@@ -20,6 +20,7 @@ import Animated, {
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { CategoryPickerSheet, type PickerActionResult } from '@/components/category-picker-sheet';
@@ -353,7 +354,7 @@ export default function ProductScreen() {
 
   const { addRecentProduct } = useRecentProducts();
   const { isAnonymous, session } = useSession();
-  const { enqueue, isQueued } = useOutbox();
+  const { enqueue, isQueued, reportOffline } = useOutbox();
   const userId = session?.user.id ?? null;
 
   const { compact, scrollProps } = useFitToScreen();
@@ -380,6 +381,19 @@ export default function ProductScreen() {
   // existed). Unlike the gtin resolver's not-found state there is no gtin to
   // offer "add this product" against — an id is opaque.
   const notFound = loadError instanceof ApiError && loadError.status === 404;
+
+  // P9-013: unlike the Home tab's ratings list, this screen's own resource is
+  // not covered by `ratingsVersion` — a reseed of the ratings cache would do
+  // nothing for `product-offline-indicator`/`product-offline` below. Register
+  // under a stable per-product id with an `onReconnect` that re-runs the real
+  // fetch, so both of those states clear within the same ~30s window the
+  // self-healing poll already gives the Home tab, the same request already
+  // paid for (nothing extra while the product loaded fine).
+  useEffect(() => {
+    const reporterId = `product-${id}`;
+    reportOffline(reporterId, isOffline, () => { void refreshProduct(); });
+    return () => reportOffline(reporterId, false);
+  }, [id, isOffline, reportOffline, refreshProduct]);
 
   // Pending edit on a VERIFIED product (P5-006). Drives both the "review this
   // change" banner and the hide-edit-button-with-notice state.
@@ -815,12 +829,14 @@ export default function ProductScreen() {
   }
 
   return (
-    <ScrollView
-      testID="product-screen"
-      style={{ flex: 1, backgroundColor: colors.background }}
-      contentContainerStyle={[styles.scrollContent, compact && compactStyles.scrollContent]}
-      {...scrollProps}
-    >
+    <KeyboardAvoidingScreen style={{ flex: 1, backgroundColor: colors.background }} headerShown>
+      <ScrollView
+        testID="product-screen"
+        style={{ flex: 1, backgroundColor: colors.background }}
+        contentContainerStyle={[styles.scrollContent, compact && compactStyles.scrollContent]}
+        keyboardShouldPersistTaps="handled"
+        {...scrollProps}
+      >
       {product?.image && !imageError ? (
         // `memory-disk` is what makes the hero shot render on an offline
         // launch — RN's own Image keeps nothing across restarts (P8-002).
@@ -1147,7 +1163,8 @@ export default function ProductScreen() {
         onCreate={handleCreateCategory}
         onClear={handleClearCategory}
       />
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingScreen>
   );
 }
 

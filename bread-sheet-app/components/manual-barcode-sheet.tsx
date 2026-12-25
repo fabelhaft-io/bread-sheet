@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import {
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -12,6 +10,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
@@ -116,10 +115,7 @@ function SheetBody({
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.backdrop}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <KeyboardAvoidingScreen style={styles.backdrop} headerShown={false}>
       {/* Tapping the dimmed area dismisses, matching every other sheet. */}
       <Pressable
         testID="manual-barcode-backdrop"
@@ -182,7 +178,7 @@ function SheetBody({
           <Text style={[styles.cancelText, { color: colors.icon }]}>Cancel</Text>
         </TouchableOpacity>
       </View>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingScreen>
   );
 }
 

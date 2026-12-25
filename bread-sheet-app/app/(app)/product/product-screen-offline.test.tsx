@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { ApiError, NetworkError } from '@/lib/api';
@@ -20,6 +20,20 @@ const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), navig
 const mockUseSession = jest.fn();
 const mockEnqueue = jest.fn().mockResolvedValue(undefined);
 const mockIsQueued = jest.fn().mockReturnValue(false);
+const mockReportOffline = jest.fn();
+
+/**
+ * The most recent `onReconnect` the screen registered for `reporterId` while
+ * `isOffline` — i.e. the callback the P9-013 self-healing poll (real
+ * `OutboxProvider`, mocked away in this file) would invoke once a probe
+ * confirms connectivity is back.
+ */
+function latestOnReconnect(reporterId: string): (() => void) | undefined {
+  const call = [...mockReportOffline.mock.calls]
+    .reverse()
+    .find(([id, isOffline]) => id === reporterId && isOffline === true);
+  return call?.[2];
+}
 
 jest.mock('expo-router', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -45,6 +59,7 @@ jest.mock('@/hooks/use-outbox', () => ({
     flush: jest.fn(),
     dismissFailures: jest.fn(),
     ratingsVersion: 0,
+    reportOffline: mockReportOffline,
   }),
 }));
 
@@ -144,6 +159,45 @@ describe('ProductScreen — offline (P8-002)', () => {
 
     await findByTestId('product-offline');
     expect(queryByTestId('product-id-not-found')).toBeNull();
+  });
+
+  it('registers for the P9-013 self-healing poll and clears the offline strip once its reconnect callback fires (cached product)', async () => {
+    await productCache(PRODUCT.id).write(PRODUCT);
+    await ratingsCache.write([]);
+    mockApiGet.mockRejectedValue(new NetworkError());
+
+    const { findByTestId, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await findByTestId('product-offline-indicator');
+
+    const onReconnect = latestOnReconnect('product-p1');
+    expect(onReconnect).toBeDefined();
+
+    // This is what the self-healing poll (hooks/use-outbox.tsx) calls once a
+    // probe confirms connectivity is back — unlike a ratings reseed, this
+    // must actually re-run the product's own fetch.
+    mockApiGet.mockResolvedValue(PRODUCT);
+    await act(async () => {
+      onReconnect?.();
+    });
+
+    await waitFor(() => expect(queryByTestId('product-offline-indicator')).toBeNull());
+  });
+
+  it('registers for the P9-013 self-healing poll and resolves the uncached-offline state once its reconnect callback fires', async () => {
+    mockApiGet.mockRejectedValue(new NetworkError());
+
+    const { findByTestId, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await findByTestId('product-offline');
+
+    const onReconnect = latestOnReconnect('product-p1');
+    expect(onReconnect).toBeDefined();
+
+    mockApiGet.mockResolvedValue(PRODUCT);
+    await act(async () => {
+      onReconnect?.();
+    });
+
+    await waitFor(() => expect(queryByTestId('product-offline')).toBeNull());
   });
 
   it('shows the plain id-not-found state when the server genuinely answers 404', async () => {

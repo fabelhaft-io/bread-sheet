@@ -109,6 +109,7 @@ function outbox() {
     flush: jest.fn().mockResolvedValue(undefined),
     dismissFailures: jest.fn(),
     ratingsVersion: 0,
+    reportOffline: jest.fn(),
   };
 }
 

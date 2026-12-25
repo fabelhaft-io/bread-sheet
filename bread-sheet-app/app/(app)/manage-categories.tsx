@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { Colors } from '@/constants/theme';
 import { SPACING_COMPACT } from '@/constants/spacing';
@@ -133,11 +134,13 @@ export default function ManageCategoriesScreen() {
   };
 
   return (
-    <ScrollView
-      testID="manage-categories-screen"
-      style={[styles.container, { backgroundColor: colors.background }]}
-      {...scrollProps}
-    >
+    <KeyboardAvoidingScreen style={[styles.container, { backgroundColor: colors.background }]} headerShown>
+      <ScrollView
+        testID="manage-categories-screen"
+        style={styles.container}
+        keyboardShouldPersistTaps="handled"
+        {...scrollProps}
+      >
       <View style={[styles.header, compact && compactStyles.header]}>
         <ThemedText style={styles.headerText}>
           Rename, merge or delete your own categories. Ratings are never deleted — only the label.
@@ -282,7 +285,8 @@ export default function ManageCategoriesScreen() {
       )}
 
       <View style={[styles.bottomPad, compact && compactStyles.bottomPad]} />
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingScreen>
   );
 }
 

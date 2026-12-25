@@ -1,3 +1,4 @@
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
@@ -7,8 +8,6 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Platform,
   StyleSheet,
   TextInput,
   TouchableOpacity,
@@ -39,10 +38,7 @@ export default function ChangeEmailScreen() {
   }
 
   return (
-    <KeyboardAvoidingView
-      style={styles.keyboardView}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
+    <KeyboardAvoidingScreen style={styles.keyboardView} headerShown>
       <ThemedView style={styles.container}>
         <ThemedText style={styles.description}>
           Enter your new email address. You&lsquo;ll need to verify it before the change takes effect.
@@ -70,7 +66,7 @@ export default function ChangeEmailScreen() {
           </ThemedText>
         </TouchableOpacity>
       </ThemedView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingScreen>
   );
 }
 

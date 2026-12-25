@@ -1,3 +1,4 @@
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
@@ -7,8 +8,6 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Platform,
   StyleSheet,
   TextInput,
   TouchableOpacity,
@@ -44,10 +43,7 @@ export default function ChangePasswordScreen() {
   const canSubmit = password.length >= 6 && password === confirm;
 
   return (
-    <KeyboardAvoidingView
-      style={styles.keyboardView}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
+    <KeyboardAvoidingScreen style={styles.keyboardView} headerShown>
       <ThemedView style={styles.container}>
         <ThemedText style={styles.description}>
           Choose a new password. It must be at least 6 characters.
@@ -83,7 +79,7 @@ export default function ChangePasswordScreen() {
           </ThemedText>
         </TouchableOpacity>
       </ThemedView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingScreen>
   );
 }
 
