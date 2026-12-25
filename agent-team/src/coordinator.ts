@@ -68,10 +68,11 @@ function readPriorFindings(worktreePath: string, ticketId: string): string | nul
   }
 }
 
-/** Ticket title as the subject; the implementers' summaries go in the body. */
+/** `<id>: <title>` as the subject; the implementers' summaries go in the body. */
 function commitMessageFromHandoffs(ticket: Ticket, handoffs: ImplementerHandoff[]): string {
   const summaries = handoffs.map((h) => h.summary.trim()).filter(Boolean);
-  return `${ticket.heading.replace(/^[#\s]*\[TICKET-([^\]]+)\]/, '$1:')}\n\n${summaries.join('\n\n')}`.slice(0, 2000);
+  const title = ticket.heading.replace(/^\[[^\]]*\]\s*/, '');
+  return `${ticket.id}: ${title}\n\n${summaries.join('\n\n')}`.slice(0, 2000);
 }
 
 /**

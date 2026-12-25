@@ -153,8 +153,8 @@ check instead.
 After each implementer turn it commits only `filterCommittableImplementerFiles`'s result
 (pillar prefixes plus each pillar's documented doc exceptions — `FRONTEND_EXTRA_PATHS`/
 `BACKEND_EXTRA_PATHS`/`BACKEND_EXTRA_PREFIXES` in `handoff.ts`, the same source of truth each
-agent's `LocalFilesystem.allowedPaths` reads from), using the implementer's `summary` as the
-message. After the reviewer, it commits `filterCommittableReviewerFiles`'s result (`docs/` +
+agent's `LocalFilesystem.allowedPaths` reads from), with the ticket's id and title as the
+subject and the implementers' `summary` as the body. After the reviewer, it commits `filterCommittableReviewerFiles`'s result (`docs/` +
 `FEATURES.md`). On `PASS` it pushes the branch and opens the PR (`gh api`) itself using the
 reviewer's `prTitle`/`prBody`, returning the real URL `gh` prints — not a model-reported one.
 
