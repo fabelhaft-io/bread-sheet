@@ -280,15 +280,28 @@ export default function ScanScreen() {
 
       <Text style={styles.hint}>Align barcode within the frame</Text>
 
-      <TouchableOpacity
-        testID="scan-torch"
-        style={styles.torchButton}
-        onPress={() => setTorchOn(v => !v)}
-      >
-        <Text style={styles.torchText}>{torchOn ? '🔦 Off' : '🔦 On'}</Text>
-      </TouchableOpacity>
+      {/*
+        BUG 4 (P9-013): the torch button and the manual-entry dock used to be
+        two independently `position: 'absolute'`-ed views, each pinned by a
+        guessed `bottom` offset — correct only as long as neither view's real
+        height (which grows with the font scale, and the dock's with how many
+        buttons it holds) exceeded the gap the two guesses happened to leave
+        between them. One `bottomControls` column puts both in the same
+        layout flow instead, so Yoga stacks them by their actual measured
+        height and they structurally cannot overlap, at any font scale or
+        screen size.
+      */}
+      <View style={styles.bottomControls}>
+        <TouchableOpacity
+          testID="scan-torch"
+          style={styles.torchButton}
+          onPress={() => setTorchOn(v => !v)}
+        >
+          <Text style={styles.torchText}>{torchOn ? '🔦 Off' : '🔦 On'}</Text>
+        </TouchableOpacity>
 
-      <View style={styles.manualDock}>{manualEntry}</View>
+        {manualEntry}
+      </View>
     </View>
   );
 }
@@ -392,9 +405,22 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.7)',
     fontSize: 13,
   },
-  torchButton: {
+  // BUG 4 (P9-013): the torch button and the manual-entry dock used to be
+  // two separately `position: 'absolute'`-ed views, each pinned by its own
+  // guessed `bottom` offset — the camera-permission-granted branch now
+  // stacks both inside one `bottomControls` column instead (see scan.tsx),
+  // so neither guesses at the other's height and they structurally cannot
+  // overlap, at any font scale or screen size. `torchButton` itself is no
+  // longer separately positioned; it is laid out in the normal flow of that
+  // column, same as the manual-entry buttons it sits above.
+  bottomControls: {
     position: 'absolute',
-    bottom: 60,
+    bottom: 14,
+    alignSelf: 'center',
+    alignItems: 'center',
+    gap: 8,
+  },
+  torchButton: {
     backgroundColor: 'rgba(255,255,255,0.15)',
     paddingHorizontal: 20,
     paddingVertical: 10,
@@ -406,7 +432,9 @@ const styles = StyleSheet.create({
   },
 
   // Manual entry (P6-006). Sits below the torch so it is present in every
-  // permission state, including the ones with no viewfinder at all.
+  // permission state, including the ones with no viewfinder at all. Still
+  // used by itself (no torch button alongside it, so no overlap risk) in
+  // the two permission states that never render the camera.
   manualDock: {
     position: 'absolute',
     bottom: 14,

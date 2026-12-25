@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { Linking } from 'react-native';
+import { Linking, StyleSheet } from 'react-native';
 
 import ScanScreen from './scan';
 
@@ -171,6 +171,40 @@ describe('ScanScreen', () => {
       // The mocked `useFocusEffect` above runs its callback once on mount —
       // which is a focus — so the re-check already happened by here.
       expect(recheckPermission).toHaveBeenCalled();
+    });
+  });
+
+  // BUG 4 (P9-013): the torch button and the manual-entry dock used to be two
+  // independently absolute-positioned views, each pinned by a guessed
+  // `bottom` offset that only happened to leave enough of a gap between them
+  // at the font scale and screen size someone tested at. Unit tests cannot
+  // measure real pixel layout, so these assert the structural guarantee the
+  // fix actually relies on: both now live in one flow-laid-out parent, and
+  // the torch button is no longer independently absolute-positioned, so Yoga
+  // — not a guessed offset — is what keeps them apart, at any font scale.
+  describe('torch / manual-entry dock layout (BUG 4, P9-013)', () => {
+    it('lays the torch button and manual-entry dock out in the same flow container, not two independently positioned ones', async () => {
+      await render(<ScanScreen />);
+
+      const torch = screen.getByTestId('scan-torch');
+      const manualEntry = screen.getByTestId('scan-manual-entry');
+      const searchByName = screen.getByTestId('scan-search-by-name');
+
+      // Siblings under one shared parent — not each anchored to the screen
+      // independently of the other.
+      expect(torch.parent).toBe(manualEntry.parent);
+      expect(manualEntry.parent).toBe(searchByName.parent);
+    });
+
+    it('does not pin the torch button to its own absolute offset', async () => {
+      await render(<ScanScreen />);
+
+      const torchStyle = StyleSheet.flatten(screen.getByTestId('scan-torch').props.style);
+      // The overlap this bug report described came from this exact pattern:
+      // an independent `position: 'absolute'` + a hand-picked `bottom`,
+      // sized against a guess about the other view's height rather than its
+      // own parent's layout.
+      expect(torchStyle.position).not.toBe('absolute');
     });
   });
 
