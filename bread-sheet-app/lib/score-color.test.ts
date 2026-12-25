@@ -49,7 +49,7 @@ function contrastRatio(hexA: string, hexB: string): number {
 const ALL_SCORES = Array.from({ length: 21 }, (_, i) => i / 2);
 
 describe('scoreTextColor — WCAG contrast (TICKET-P9-015)', () => {
-  const cases: Array<[ScoreTheme, ScoreTextSize]> = [
+  const cases: [ScoreTheme, ScoreTextSize][] = [
     ['light', 'small'],
     ['light', 'large'],
     ['dark', 'small'],

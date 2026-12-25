@@ -359,8 +359,12 @@ describe('ProductScreen — rating submission errors', () => {
         {},
       ),
     );
-    const { findByText, queryByText, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    // TICKET-P9-015: no accidental 5.0 — a score has to be chosen (the −/+
+    // steppers jump straight to 5.0 from the unset state) before Submit is
+    // even enabled.
+    await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
     await findByText(/Could not submit your rating/i);
     expect(queryByText(/Prisma|Rating_userId_fkey|Foreign key/i)).toBeNull();
@@ -370,8 +374,9 @@ describe('ProductScreen — rating submission errors', () => {
     mockApiPost.mockRejectedValue(
       new ApiError(400, 'taste must be between 0 and 10 in 0.5 increments', {}),
     );
-    const { findByText, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
     await findByText(/taste must be between/i);
   });
@@ -385,8 +390,9 @@ describe('ProductScreen — rating submission errors', () => {
       createdAt: new Date().toISOString(),
       product: { id: 'p1', kind: 'PACKAGED', name: 'Sourdough Loaf', brand: 'Artisan', image: null },
     });
-    const { findByText, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
     await findByText(/Rating Submitted!/i);
     expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', {
@@ -394,6 +400,23 @@ describe('ProductScreen — rating submission errors', () => {
       taste: 5,
       comment: undefined,
     });
+  });
+
+  it('disables Submit with a visible hint until a score is chosen (TICKET-P9-015)', async () => {
+    const { findByText, getByText, getByTestId, queryByText } = await render(<ProductScreen />, {
+      wrapper: GestureHandlerRootView,
+    });
+    await findByText('Sourdough Loaf');
+    expect(getByText('–')).toBeTruthy();
+    expect(getByText('Choose a score first')).toBeTruthy();
+    const submit = getByTestId('rating-submit-button');
+    expect(submit.props.accessibilityState?.disabled).toBe(true);
+
+    await fireEvent.press(getByTestId('taste-step-plus'));
+
+    expect(queryByText('Choose a score first')).toBeNull();
+    expect(getByText('5.0')).toBeTruthy();
+    expect(submit.props.accessibilityState?.disabled).toBeFalsy();
   });
 });
 
@@ -532,6 +555,8 @@ describe('ProductScreen — leaving the success card', () => {
   async function submitRating() {
     const view = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await view.findByText('Sourdough Loaf');
+    // TICKET-P9-015: no accidental 5.0 — choose a score first.
+    await fireEvent.press(view.getByTestId('taste-step-plus'));
     await fireEvent.press(view.getByText('Submit Rating'));
     await view.findByTestId('rating-submitted');
     return view;

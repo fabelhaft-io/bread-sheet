@@ -136,8 +136,10 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
       categories: [category('c1', 'Wine', 'wine', 3)],
     });
 
-    const { findByText, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    // TICKET-P9-015: no accidental 5.0 — choose a score first.
+    await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
 
     await waitFor(() =>
@@ -153,8 +155,9 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
   it('offers an unmatched seed as a one-tap create, materialising exactly one category', async () => {
     mockLoad({ product: withSuggestion('wine'), categories: [] });
 
-    const { findByTestId, findByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId, findByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    await fireEvent.press(getByTestId('taste-step-plus'));
 
     const suggestionChip = await findByTestId('category-chip-suggestion');
     expect(suggestionChip).toHaveTextContent(/Wine/);
@@ -204,8 +207,9 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
   it('skipping sends no category field at all', async () => {
     mockLoad({ product: withSuggestion(null), categories: [] });
 
-    const { findByText, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
 
     await waitFor(() =>
@@ -228,6 +232,8 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
     const { findByTestId, getByText } = await render(<ProductScreen />, {
       wrapper: GestureHandlerRootView,
     });
+    // TICKET-P9-015: no accidental 5.0 — choose a score first.
+    await fireEvent.press(await findByTestId('taste-step-plus'));
     await fireEvent.press(await findByTestId('category-chip-add'));
     await fireEvent.press(await findByTestId('category-picker-own-c2'));
 
@@ -265,6 +271,7 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
     const { findByTestId, getByText } = await render(<ProductScreen />, {
       wrapper: GestureHandlerRootView,
     });
+    await fireEvent.press(await findByTestId('taste-step-plus'));
     await fireEvent.press(await findByTestId('category-chip-add'));
     await fireEvent.press(await findByTestId('category-picker-new'));
     await fireEvent.changeText(await findByTestId('category-picker-name-input'), 'Negroni');
@@ -328,6 +335,8 @@ describe('ProductScreen — offline seed selection (TICKET-P6-003)', () => {
     });
 
     const { findByTestId, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    // TICKET-P9-015: no accidental 5.0 — choose a score first.
+    await fireEvent.press(await findByTestId('taste-step-plus'));
     const suggestionChip = await findByTestId('category-chip-suggestion');
     await fireEvent.press(suggestionChip);
 
