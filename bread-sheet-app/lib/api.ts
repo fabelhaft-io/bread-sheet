@@ -41,7 +41,8 @@ export class NetworkError extends Error {
 
 async function authHeaders(expectedUserId?: string): Promise<Record<string, string>> {
   const { data: { session } } = await supabase.auth.getSession();
-  if (expectedUserId !== undefined && session?.user.id !== expectedUserId) {
+  // No session (e.g. an expired token while offline) isn't another account: let the request fail on its own.
+  if (session && expectedUserId !== undefined && session.user.id !== expectedUserId) {
     throw new ApiError(401, 'The active account changed', null);
   }
   if (!session) return {};

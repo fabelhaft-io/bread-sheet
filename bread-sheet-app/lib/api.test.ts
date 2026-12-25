@@ -46,6 +46,14 @@ describe('api', () => {
     }));
   });
 
+  it('reports being offline, not an account change, when there is no session to compare', async () => {
+    jest.mocked(supabase.auth.getSession).mockResolvedValueOnce(
+      { data: { session: null } } as Awaited<ReturnType<typeof supabase.auth.getSession>>,
+    );
+    jest.mocked(global.fetch).mockRejectedValueOnce(new TypeError('Network request failed'));
+    await expect(api.post('/api/ratings', {}, { expectedUserId: 'A' })).rejects.toBeInstanceOf(NetworkError);
+  });
+
   it('throws ApiError carrying the HTTP status on a non-2xx response', async () => {
     (global.fetch as jest.Mock).mockResolvedValue({
       ok: false,
