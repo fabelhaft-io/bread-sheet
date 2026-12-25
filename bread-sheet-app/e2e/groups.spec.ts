@@ -30,10 +30,15 @@ async function signUpAsRegistered(page: import('@playwright/test').Page) {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
   });
   const email = `p6002b-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
-  await page.goto('/(auth)/signup');
-  await page.getByPlaceholder('Email').fill(email);
-  await page.getByPlaceholder('Password').fill('correct horse battery staple 1');
-  await page.getByText('Sign Up', { exact: true }).click();
+  // Through the login screen, like a user: opening /signup directly puts the
+  // tabs underneath it, and Home is then mounted twice.
+  await page.goto('/');
+  await page.getByText(/sign up/i).click();
+  await expect(page.getByText('Create account')).toBeVisible();
+  const visible = { visible: true };
+  await page.getByPlaceholder('Email').filter(visible).fill(email);
+  await page.getByPlaceholder('Password').filter(visible).fill('correct horse battery staple 1');
+  await page.getByText('Sign Up', { exact: true }).filter(visible).click();
   await expect(page.getByTestId('home-screen')).toBeVisible({ timeout: 15_000 });
 }
 

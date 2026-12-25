@@ -202,10 +202,11 @@ export default function GroupDetailScreen() {
   };
 
   // The list must not show the group again until its next refresh, and a deep
-  // link may have opened this screen with nothing to go back to.
+  // link may have opened this screen with nothing to go back to. `dismissTo`
+  // returns to the open list; `navigate` would push a second copy on top.
   const closeGoneGroup = async (groupId: string) => {
     await dropGroupFromCaches(groupId);
-    router.navigate('/(tabs)/groups');
+    router.dismissTo('/(tabs)/groups');
   };
 
   const handleDelete = () => {
@@ -333,7 +334,7 @@ export default function GroupDetailScreen() {
         <TouchableOpacity
           testID="group-detail-back-to-groups"
           style={[styles.button, { backgroundColor: colors.tint }]}
-          onPress={() => router.navigate('/(tabs)/groups')}
+          onPress={() => router.dismissTo('/(tabs)/groups')}
         >
           <Text style={[styles.buttonText, { color: colors.background }]}>Back to Groups</Text>
         </TouchableOpacity>

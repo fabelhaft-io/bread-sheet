@@ -21,7 +21,7 @@ import GroupDetailScreen from './[id]';
  * would show and to invoke `onConfirm` ourselves once a test has asserted it.
  */
 
-const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), navigate: jest.fn(), setParams: jest.fn() };
+const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), dismissTo: jest.fn(), setParams: jest.fn() };
 const mockUseSession = jest.fn();
 const mockReportOffline = jest.fn();
 const mockUseLocalSearchParams = jest.fn();
@@ -164,7 +164,7 @@ describe('GroupDetailScreen — loading and errors', () => {
     expect(await groupsCache.read()).toEqual([]);
 
     fireEvent.press(await findByTestId('group-detail-back-to-groups'));
-    expect(mockRouter.navigate).toHaveBeenCalledWith('/(tabs)/groups');
+    expect(mockRouter.dismissTo).toHaveBeenCalledWith('/(tabs)/groups');
   });
 });
 
@@ -305,7 +305,7 @@ describe('GroupDetailScreen — admin actions', () => {
     expect(lastConfirm?.opts.message).toMatch(/ratings are kept/i);
     lastConfirm?.onConfirm();
     await waitFor(() => expect(mockApiDelete).toHaveBeenCalledWith('/api/groups/g1'));
-    await waitFor(() => expect(mockRouter.navigate).toHaveBeenCalledWith('/(tabs)/groups'));
+    await waitFor(() => expect(mockRouter.dismissTo).toHaveBeenCalledWith('/(tabs)/groups'));
   });
 
   it('a demoted admin\'s in-flight action gets group_admin_required and the screen resyncs', async () => {
@@ -350,7 +350,7 @@ describe('GroupDetailScreen — leave', () => {
     expect(lastConfirm?.opts.confirmLabel).toBe('Delete and leave');
     lastConfirm?.onConfirm();
     await waitFor(() => expect(mockApiDelete).toHaveBeenCalledWith('/api/groups/g1/members/me'));
-    await waitFor(() => expect(mockRouter.navigate).toHaveBeenCalledWith('/(tabs)/groups'));
+    await waitFor(() => expect(mockRouter.dismissTo).toHaveBeenCalledWith('/(tabs)/groups'));
   });
 
   it('lets a plain member leave with a simple confirmation', async () => {

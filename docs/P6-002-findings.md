@@ -1285,3 +1285,6 @@ back to Groups. All pass. Found and fixed on the way:
   return while the current code works.
 - A server error no longer hides the cached list; leaving or deleting drops the group from the caches and goes
   to the list, also when the screen was opened from a link.
+- `router.navigate` to the tabs pushed a second copy of them, after leaving a group and, long before this
+  ticket, after every rating ("Done"). Back then led to the finished rating or the group just left. Both use
+  `router.dismissTo` now; checked with three ratings in a row (one Home mounted) and `e2e/groups.spec.ts`.
