@@ -1901,6 +1901,19 @@ this product" path for an unknown barcode.
       screen's title is no longer "Looking up…" once on that state.
 - [x] `npm run typecheck`, `npm test` pass in both `server/` and `bread-sheet-app/`.
 
+### [TICKET-P9-016] A Failed Sign-Out Must Not Delete Unsent Ratings
+**Goal:** Signing out without a connection never costs the user data.
+**Context:** Found in the P9-013 browser test. Supabase keeps the session when its sign-out request fails,
+but `features/auth#signOut()` called `clearAllCaches()` regardless: the user stayed signed in and every
+rating still waiting in the outbox was deleted without ever being sent.
+**Implementation:** Clear the caches only once the session has ended; otherwise keep everything and say the
+user is still signed in. Signing out keeps needing a connection (allowing it offline is a product decision).
+**Acceptance Criteria:**
+- [ ] Offline sign-out with a queued rating: still signed in, told why, and the rating is sent after reconnecting.
+- [ ] A server failure keeps the data too, without blaming the connection.
+- [ ] A successful sign-out still clears every cache and the outbox.
+- [ ] The message is visible on web as well as on native.
+
 ### [TICKET-P9-012] Prove the Rate Limiters Actually Throttle
 **Goal:** "Rate-limited" in an acceptance criterion means a test saw a `429`, not that a middleware is
 mounted.
