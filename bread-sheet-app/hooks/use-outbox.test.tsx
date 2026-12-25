@@ -20,6 +20,7 @@ jest.mock('@/lib/offline/outbox', () => ({
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const outbox = require('@/lib/offline/outbox');
+const mockEnqueueRating = outbox.enqueueRating as jest.Mock;
 const mockFlushOutbox = outbox.flushOutbox as jest.Mock;
 const mockReadOutbox = outbox.readOutbox as jest.Mock;
 const mockProbeConnectivity = outbox.probeConnectivity as jest.Mock;
@@ -78,6 +79,37 @@ describe('OutboxProvider', () => {
     expect(result.current.ratingsVersion).toBe(0);
   });
 
+  it('keeps B’s hydrated badges when A’s enqueue finishes after the switch', async () => {
+    const input = { productId: 'a', taste: 8, comment: null };
+    const a = { ...input, queuedAt: 1, attempts: 0, nextAttemptAt: 0 };
+    const b = { ...a, productId: 'b' };
+    const queues: Record<string, OutboxRating[]> = { A: [], B: [b] };
+    let activeUser = 'A';
+    mockUseSession.mockImplementation(() => session(activeUser));
+    mockReadOutbox.mockImplementation(async () => queues[activeUser]);
+    mockFlushOutbox.mockResolvedValueOnce({ aborted: false, synced: [], dropped: [], remaining: queues.B });
+    let finishEnqueue!: () => void;
+    mockEnqueueRating.mockImplementationOnce(() => {
+      const owner = activeUser;
+      queues[owner] = [a];
+      return new Promise((resolve) => { finishEnqueue = () => resolve(queues[owner]); });
+    });
+
+    const { result, rerender } = await renderHook(() => useOutbox(), { wrapper: OutboxProvider });
+    const pending = result.current.enqueue(input);
+    expect(mockEnqueueRating).toHaveBeenCalledWith(input);
+
+    activeUser = 'B';
+    await rerender({});
+    expect(result.current.isQueued('b')).toBe(true);
+    await act(async () => {
+      finishEnqueue();
+      await pending;
+    });
+
+    expect(result.current.isQueued('a')).toBe(false);
+    expect(result.current.isQueued('b')).toBe(true);
+  });
 });
 
 describe('OutboxProvider — connectivity self-healing (P9-013)', () => {

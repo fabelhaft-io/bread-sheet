@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react-native';
+import { getInfoAsync } from 'expo-file-system/legacy';
 
 import type { RatingEntry } from '@/features/ratings/types';
 import { ratingsCache } from '@/lib/offline/caches';
@@ -92,6 +93,39 @@ describe('useMyRating', () => {
 
     await waitFor(() => expect(result.current.isResolved).toBe(true));
     expect(result.current.rating?.taste).toBe(8);
+  });
+
+  it('does not cache a GET response if the account changes during outbox reconciliation', async () => {
+    const otherRatings = [rating('222', 9)];
+    setActiveCacheUser('u2');
+    await ratingsCache.write(otherRatings);
+    setActiveCacheUser('u1');
+    const before = new Map(files);
+
+    let resolveGet!: (entries: RatingEntry[]) => void;
+    mockApiGet.mockImplementationOnce(() => new Promise((resolve) => { resolveGet = resolve; }));
+    const { result } = await renderHook(() => useMyRating('u1', '111'));
+    await waitFor(() => expect(mockApiGet).toHaveBeenCalledTimes(1));
+
+    // The initial cache miss and GET have started. Pause a disk lookup in
+    // readRatingsWithOutbox(fresh) after the GET resolves, before any write.
+    let finishLookup!: () => void;
+    const getInfo = jest.mocked(getInfoAsync);
+    getInfo.mockImplementationOnce((uri) => new Promise((resolve) => {
+      finishLookup = () => resolve({ exists: false, isDirectory: false, uri });
+    }));
+    await act(async () => { resolveGet([rating('111', 5)]); });
+    expect(finishLookup).toBeDefined();
+    expect(result.current.isResolved).toBe(false);
+
+    // The cache namespace changes before React cleans up the old effect.
+    setActiveCacheUser('u2');
+    await act(async () => { finishLookup(); });
+    expect(result.current.isResolved).toBe(true);
+    expect(await ratingsCache.read()).toEqual(otherRatings);
+    setActiveCacheUser('u1');
+    expect(await ratingsCache.read()).toBeNull();
+    expect(files).toEqual(before);
   });
 
   it('resyncs from the cache — no network call — once the outbox bumps ratingsVersion after a flush', async () => {

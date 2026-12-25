@@ -318,6 +318,8 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
       seedSlug?: string;
     }) => {
       const next = await enqueueRating(input);
+      // A stale completion would replace the incoming user's hydrated snapshot,
+      // hiding their badges even though the old user's badges are scoped out.
       if (userIdRef.current === userId) setQueueSnapshot({ userId, items: next });
     },
     [userId],
