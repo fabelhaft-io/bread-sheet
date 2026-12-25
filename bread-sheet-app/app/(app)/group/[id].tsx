@@ -300,7 +300,11 @@ export default function GroupDetailScreen() {
   }
 
   // ─── No longer a member (kicked / left elsewhere / group deleted) ─────
-  if (!group && error && isNotGroupMemberAnymore(error)) {
+  // Checked ahead of `!group`: a *confirmed* 403 overrides stale cached data
+  // too — continuing to show a group's member list after the server has
+  // said you're not in it any more would be worse than losing the
+  // stale-while-revalidate benefit for this one terminal case.
+  if (error && isNotGroupMemberAnymore(error)) {
     return (
       <ThemedView style={styles.center} testID="group-detail-not-member">
         <Text style={styles.icon}>👋</Text>
