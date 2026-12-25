@@ -492,8 +492,9 @@ function CategoryChipRow({
 }
 
 const chipRowStyles = StyleSheet.create({
+  // Sits between the "My ratings" heading (which brings its own bottom gap) and the first card.
   container: {
-    marginTop: 12,
+    marginBottom: 12,
   },
   content: {
     paddingHorizontal: 16,
