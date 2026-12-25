@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { ThemedText } from '@/components/themed-text';
@@ -86,9 +86,16 @@ export default function ProductGtinResolverScreen() {
     };
   }, [gtin, router, attempt]);
 
+  // `_layout.tsx` sets a static "Looking up…" title for this route. Once we
+  // land on any other state there is nothing left to look up — reusing
+  // `product/[id]`'s plain "Product" title (TICKET-P9-014) so a failed or
+  // not-found lookup doesn't sit under a title that still promises progress.
+  const title = state === 'resolving' ? 'Looking up…' : 'Product';
+
   if (state === 'resolving') {
     return (
       <ThemedView style={styles.center}>
+        <Stack.Screen options={{ title }} />
         <ActivityIndicator size="large" color={colors.tint} />
       </ThemedView>
     );
@@ -100,6 +107,7 @@ export default function ProductGtinResolverScreen() {
   if (state === 'invalid') {
     return (
       <ThemedView style={styles.center} testID="product-invalid-barcode">
+        <Stack.Screen options={{ title }} />
         <Text style={styles.successIcon}>🔢</Text>
         <ThemedText type="title" style={styles.successTitle}>
           That code doesn&apos;t look right
@@ -132,6 +140,7 @@ export default function ProductGtinResolverScreen() {
   if (state === 'offline') {
     return (
       <ThemedView style={styles.center} testID="product-offline">
+        <Stack.Screen options={{ title }} />
         <Text style={styles.successIcon}>📴</Text>
         <ThemedText type="title" style={styles.successTitle}>
           You&apos;re offline
@@ -154,6 +163,7 @@ export default function ProductGtinResolverScreen() {
   if (state === 'not-found') {
     return (
       <ThemedView style={styles.center} testID="product-not-found">
+        <Stack.Screen options={{ title }} />
         <Text style={styles.successIcon}>🤔</Text>
         <ThemedText type="title" style={styles.successTitle}>
           Product not found
@@ -206,10 +216,18 @@ export default function ProductGtinResolverScreen() {
   // `error`: a non-400/404 failure from the lookup (5xx, 429, …). Not a ticket
   // acceptance case, but the product screen always had this branch and losing
   // it would turn a transient backend hiccup into a dead end with no retry.
+  // TICKET-P9-014: `formatApiError` collapses every 5xx to this `fallback`
+  // string (never the raw server message — see `lib/format-error.ts`), so an
+  // OFF outage (503 `upstream_unavailable`) reads as plain, specific copy
+  // instead of the previous generic "Could not look up this product."
   return (
     <ThemedView style={styles.center} testID="product-error">
+      <Stack.Screen options={{ title }} />
       <ThemedText style={styles.errorText}>
-        {formatApiError(loadError, 'Could not look up this product. Please try again.')}
+        {formatApiError(
+          loadError,
+          "The product database isn't answering right now. Please try again in a moment.",
+        )}
       </ThemedText>
       <TouchableOpacity
         testID="product-error-retry"

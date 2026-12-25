@@ -1,0 +1,51 @@
+meta {
+  name: Get group
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/groups/{{groupId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+script:post-response {
+  if (res.getStatus() === 200) {
+    const members = res.getBody().members || [];
+    if (members.length > 0) {
+      // fix-cycle-1 F11 — wires `targetUserId` for Kick member / Change
+      // member role the same way Create group wires `groupId`/`groupCode`,
+      // so those two requests 403/404 for a real reason instead of out of
+      // the box against an unset variable. Picks the first member in the
+      // list — run Join group with a second account first if you need this
+      // to be someone other than yourself.
+      bru.setEnvVar("targetUserId", members[0].userId);
+    }
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice A — group detail, member-only.
+
+  `code` is present only when the caller is an `ADMIN` of this group — a plain `MEMBER`'s response
+  OMITS the `code` key entirely (fix-cycle-1: was `code: null`, which still advertised a code
+  exists and is being withheld; omitting the key is the same convention `serializeProduct` uses for
+  `submittedByUserId`). Member `username`s are returned because this is already a fellow-member-only
+  read.
+
+  Response:
+  - 200 `{ id, name, createdAt, memberCount, myRole, code?: string,
+    members: [{ userId, username, role, joinedAt }] }` — `code` present only for an `ADMIN` caller.
+  - 400 `{ code: 'invalid_group_id' }` — `:id` is not a UUID.
+  - 403 `{ code: 'not_a_group_member', message }` — the caller is not a member of this group. A
+    `:id` that is a well-formed UUID but names no real group answers with this **exact same** body
+    — a non-member can't use this endpoint to learn whether a given id even exists. This also now
+    covers the group being deleted between the router guard's lookup and this read (fix-cycle-1
+    F6 — was previously a stray `404` in that one race window, the single crack in an otherwise
+    uniform "403, never 404" story).
+}

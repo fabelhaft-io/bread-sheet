@@ -2,7 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { requireAuth } from '../middlewares/authMiddleware.js';
 import { syncLimiter, userLimiter } from '../middlewares/rateLimit.js';
 import { isValidUuid } from '../validators/idValidator.js';
-import { syncUser } from '../controllers/userController.js';
+import { getMe, syncUser, updateMe } from '../controllers/userController.js';
 import { getMyRatings } from '../controllers/ratingController.js';
 import {
   createCategoryHandler,
@@ -22,6 +22,10 @@ router.param('id', (req: Request, res: Response, next: NextFunction, value: stri
 });
 
 router.post('/sync', syncLimiter, requireAuth, syncUser);
+// TICKET-P6-002 fix-cycle-1 — lets a client learn whether a display name is
+// already set without guessing from a create/join 409.
+router.get('/me', requireAuth, userLimiter, getMe);
+router.patch('/me', requireAuth, userLimiter, updateMe);
 router.get('/me/ratings', requireAuth, userLimiter, getMyRatings);
 
 // TICKET-P6-003 — requireAuth only, deliberately NOT requireRegistered: a

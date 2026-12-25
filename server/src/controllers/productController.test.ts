@@ -105,10 +105,12 @@ vi.mock('../middlewares/rateLimit.js', () => ({
   apiLimiter: (_req: any, _res: any, next: any) => next(),
   userLimiter: (_req: any, _res: any, next: any) => next(),
   syncLimiter: (_req: any, _res: any, next: any) => next(),
+  joinLimiter: (_req: any, _res: any, next: any) => next(),
 }));
 
 import app from '../app.js';
 import {
+  OpenFoodFactsUnavailableError,
   ProductAlreadyVerifiedError,
   ProductPendingByAnotherUserError,
   ProductPreviouslyRejectedError,
@@ -282,6 +284,24 @@ describe('GET /api/products/gtin/:gtin', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.id).toBe(PRODUCT_ID);
+  });
+
+  // TICKET-P9-014 — intermittent OFF lookups: a retry-exhausted failure must
+  // reach the client as a 503 with a branchable `code`, and (per
+  // `errorHandler`'s 5xx rule) never the raw server-side message.
+  it('answers 503 { code: "upstream_unavailable" } when Open Food Facts stays unreachable, without leaking the raw message', async () => {
+    mockPackagedFindUnique.mockResolvedValue(null);
+    mockFetchFromOFF.mockRejectedValue(
+      new OpenFoodFactsUnavailableError(VALID_GTIN, 2, 350),
+    );
+
+    const res = await request(app)
+      .get(`/api/products/gtin/${VALID_GTIN}`)
+      .set('Authorization', 'Bearer token');
+
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('upstream_unavailable');
+    expect(res.body.message).not.toMatch(/Open Food Facts unavailable/);
   });
 
   it('returns unverified: true and a flat submission block for a PENDING_REVIEW product', async () => {

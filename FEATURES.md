@@ -576,10 +576,20 @@ added/removed chips rather than old-value/new-value text.
 member keeps their own opinion, and nothing is shared outside the group unless the owner shares it.
 **Depends on:** P6-003 (the category-scoped share policy needs the taxonomy).
 
+**Slices** (2026-12-24, one PR each; a box is ticked by the slice that completes it):
+- **A — membership, server:** schema for groups and roles, `requireGroupMember` / `requireGroupAdmin`, all
+  `/api/groups` endpoints except shares and activity, `PATCH /api/users/me` for the display name.
+- **B — membership, app:** the Explore tab becomes Groups: list, create, join by code, members and admin
+  actions, display-name prompt, offline reads.
+- **C — sharing, server:** `RatingShare`, `autoShare` and its settings, bulk share/unshare, activity, and
+  `GET /api/products/:productId/ratings/summary`.
+- **D — sharing, app:** share choice when joining and rating, "My sharing" and Activity tabs, group card on
+  the product screen.
+
 **Group identity & lifecycle:**
 - Name 1–40 chars. Creator becomes `ADMIN`; `Group.createdByUserId` and `createdAt` are recorded.
-- **Invite code:** 8 characters from a 32-symbol unambiguous alphabet (Crockford-style: no `I`, `L`, `O`,
-  `U`, `0`, `1`), uppercase, `@unique`, generated with a collision retry. Regenerating invalidates the
+- **Invite code:** 8 characters from a 30-symbol unambiguous alphabet (`A`–`Z` and `2`–`9` without `I`, `L`,
+  `O`, `U`), uppercase, `@unique`, generated with a collision retry. Regenerating invalidates the
   previous code immediately. Codes do not expire. Join attempts are rate-limited per user.
 - Only `ADMIN`s can see the invite code, rename the group, kick members, change roles, regenerate the
   code, or delete the group. Deleting a group cascades memberships and shares; the ratings themselves are
@@ -612,7 +622,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
 - **Leaving a group deletes the caller's `RatingShare` rows for it.** Rejoining starts from nothing shared.
 
 **Aggregation & display rules:**
-- New endpoint `GET /api/products/:barcode/ratings/summary` — the single read path for "how is this product
+- New endpoint `GET /api/products/:productId/ratings/summary` — the single read path for "how is this product
   rated", consumed by the product screen and by P6-004:
   ```json
   {
@@ -655,7 +665,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
 | `PUT` | `/api/groups/:id/shares` | member | bulk: `{ mode: 'ALL' \| 'CATEGORIES' \| 'SELECTED', categories?, ratingIds? }` |
 | `DELETE` | `/api/groups/:id/shares/:ratingId` | member | unshare one of my ratings |
 | `GET` | `/api/groups/:id/activity` | member | ratings shared into the group, newest first, cursor-paginated |
-| `GET` | `/api/products/:barcode/ratings/summary` | — | see above |
+| `GET` | `/api/products/:productId/ratings/summary` | — | see above |
 
 - **Middleware pulled forward from P7-002:** `requireGroupMember` and `requireGroupAdmin` are built here,
   as composable router-level guards, because groups are unusable without them. P7-002 keeps the
@@ -671,7 +681,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
 - Product screen: a **group summary card** — one row per group with average, count, and the top rating
   with the member's name when the rule above says to show it; a global row underneath. Full presentation
   treatment is P6-004.
-- Offline: group list, group detail and the per-barcode summary are `useCachedResource` reads with the
+- Offline: group list, group detail and the per-product summary are `useCachedResource` reads with the
   standard offline banner. Create/join/leave/share are online-only — they surface `OFFLINE_MESSAGE` via
   `formatApiError` rather than queueing.
 
@@ -687,17 +697,17 @@ groupId)` row exists. Everything else is a way of creating or removing those row
   legitimately contain a "Mum".
 
 **Acceptance Criteria:**
-- [ ] A registered user can create a group and gets an 8-character invite code from the unambiguous
+- [x] A registered user can create a group and gets an 8-character invite code from the unambiguous
       alphabet; the creator is `ADMIN`.
-- [ ] Another user can join with the code. An unknown code returns `404`, a second join `409`, and a full
+- [x] Another user can join with the code. An unknown code returns `404`, a second join `409`, and a full
       group `409` naming the limit.
 - [ ] Creating or joining without a display name prompts for one first and stores it on `User.username`.
-- [ ] Regenerating the code invalidates the previous one immediately.
-- [ ] Only admins see the invite code, rename, kick, change roles, regenerate, or delete.
-- [ ] The last admin of a group with other members cannot leave until they promote someone (`409`); the
+- [x] Regenerating the code invalidates the previous one immediately.
+- [x] Only admins see the invite code, rename, kick, change roles, regenerate, or delete.
+- [x] The last admin of a group with other members cannot leave until they promote someone (`409`); the
       last member leaving deletes the group.
-- [ ] Anonymous tokens receive `403` from every group endpoint.
-- [ ] A non-member receives `403` (not `404`) from every endpoint of a group they do not belong to.
+- [x] Anonymous tokens receive `403` from every group endpoint.
+- [x] A non-member receives `403` (not `404`) from every endpoint of a group they do not belong to.
 - [ ] `autoShare = ALL` shares each new rating with that group; `NONE` shares none; `CATEGORIES` shares
       only ratings of products in the selected categories.
 - [ ] Changing `autoShare` leaves existing shares untouched — nothing is retroactively added or removed.
@@ -711,7 +721,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
 - [ ] `global` returns an average with no names or per-user rows, and suppresses `count` below 3 ratings.
 - [ ] `GET /api/ratings/product/:productId` no longer exists; no endpoint returns another user's identity
       alongside their rating outside a shared group context.
-- [ ] `requireGroupMember` and `requireGroupAdmin` are composable router-level middleware, not inline
+- [x] `requireGroupMember` and `requireGroupAdmin` are composable router-level middleware, not inline
       controller checks, and are covered by integration tests.
 - [ ] Group reads render from cache offline with the offline indicator; group writes report being offline
       and are not queued.
@@ -898,7 +908,7 @@ real chip ∧ query test, then tick the P6-008 box.
 **Goal:** The dominant in-store question is "have we already decided about this?", not "let me rate this".
 When a product already carries the caller's rating or any rating in one of their groups, opening it must
 answer that question first and offer the editor second.
-**Depends on:** P6-002 (`GET /api/products/:barcode/ratings/summary`).
+**Depends on:** P6-002 (`GET /api/products/:productId/ratings/summary`).
 
 **Behaviour:**
 - **Overview state** (`mine` exists, or any group has `count > 0`): the rating control is replaced by an
@@ -1479,9 +1489,9 @@ ticket is blocked on it and should not be started first.
 - Add integration tests covering: own resource access succeeds, cross-user access returns `403`, non-member group access returns `403`, member-only group admin action returns `403`.
 **Acceptance Criteria:**
 - [ ] A user cannot read or modify another user's profile, ratings, or history.
-- [ ] A non-member cannot read any data from a group they do not belong to.
-- [ ] A group `MEMBER` cannot perform admin-only actions (delete group, manage members, regenerate code).
-- [ ] A group `ADMIN` can perform all admin-only actions within their group.
+- [x] A non-member cannot read any data from a group they do not belong to.
+- [x] A group `MEMBER` cannot perform admin-only actions (delete group, manage members, regenerate code).
+- [x] A group `ADMIN` can perform all admin-only actions within their group.
 - [ ] A Moderator or ADMIN can allow products directly
 - [ ] Ownership guards are implemented as composable middleware, not adD-hoc per-controller checks.
 - [ ] All new authorization rules are covered by integration tests.
@@ -1756,6 +1766,59 @@ same gap, and P6-007's `custom_product_name_unique` index will too. Follow-up 1 
       F6). Also cover the apply-time rename collision (edit auto-`REJECTED`), which P6-007 unit-tests but
       never reproduced live.
 - [x] Locally, `npm test` without the guard var still needs no database.
+
+### [TICKET-P9-014] Fix Unreliable Product Lookups (`GET /api/products/gtin/:gtin`)
+**Goal:** A barcode scan or manual entry for a product not yet cached locally resolves reliably, instead
+of intermittently telling the user "Could not look up this product. Please try again." for a product
+that in fact exists.
+**Context:** Hands-on testing against the real AWS dev server found `GET /api/products/gtin/:gtin`
+failing on 5 of 11 lookups of uncached GTINs — including the same code failing, then succeeding, on a
+later attempt. Each failure came back in about 2.5 s or less, so this is unlikely to be the previous 5 s
+per-request timeout. The *exact* upstream (Open Food Facts) status behind these failures was never
+confirmed — this ticket does not claim to know it. `services/productService.ts#fetchFromOpenFoodFacts`
+had three structural gaps regardless of the exact cause: it sent no custom `User-Agent`, although Open
+Food Facts requires one of the form `AppName/Version (contact)`; it made a single attempt with no retry;
+and a non-ok response became a plain `Error`, which `errorHandler` turned into a generic `500` with no
+`code` and no server-side record of what the upstream actually said (CLAUDE.md: a dependency failing
+should be a `502`/`503` with a `code`, never a generic `500` — see `services/geminiDeadline.ts`). On the
+app side, the GTIN resolver's `400`/`404`/offline states are already specific, but its generic `error`
+state showed the same copy for every non-400/404/offline failure, including a 5xx that hides the "add
+this product" path for an unknown barcode.
+**Implementation:**
+- Send a custom `User-Agent` on every Open Food Facts request: `BreadSheet/<package version>
+  (https://github.com/fabelhaft-io/bread-sheet)` — a fixed constant, never an email address.
+- One short, bounded retry: at most 2 attempts total inside a budget well inside the app's and API
+  Gateway's own limits (30 s at the gateway; aim for at most ~8 s total). Retry only on a network
+  error/timeout or a 5xx — never on `404` (OFF's legitimate "not in catalogue" answer) or `403`. A `429`
+  must never be hammered: honour a small `Retry-After` only if it still fits the remaining budget,
+  otherwise fail without a second attempt.
+- On final failure, answer `503 { code: 'upstream_unavailable' }` (or `502`, consistent with the existing
+  `services/geminiDeadline.ts` convention) instead of a generic `500`.
+- Log a structured warning per failed attempt (upstream status, attempt number, duration, gtin — no
+  secrets) so a recurrence is diagnosable from CloudWatch.
+- `app/(app)/product/gtin/[gtin].tsx`'s generic error state shows plain, specific copy for this failure
+  (e.g. "The product database isn't answering right now. Please try again in a moment.") through the
+  existing `formatApiError` chokepoint (5xx never shows the raw server message), with the existing "Try
+  again" button unchanged. The screen's title also moves off `_layout.tsx`'s static "Looking up…" once
+  it lands on an error/not-found state.
+- No other UI changes, and no change to the existing "empty OFF product name → persisted as `Unknown
+  Product`" behaviour — that's a known, documented open question, not something this ticket fixes.
+**Acceptance Criteria:**
+- [x] `fetchFromOpenFoodFacts` sends the `BreadSheet/<version> (https://github.com/fabelhaft-io/bread-sheet)`
+      User-Agent on every request.
+- [x] A network error/timeout or 5xx triggers exactly one retry, then succeeds if the retried request
+      succeeds (verified with a test using fake timers).
+- [x] A `404` or `403` from Open Food Facts is never retried.
+- [x] A `429`'s `Retry-After` is honoured only when small and within the remaining budget; otherwise the
+      lookup fails without hammering OFF again. The total retry budget never exceeds ~8 s end to end.
+- [x] Exhausting the retry answers `503 { code: 'upstream_unavailable' }` (or `502`, matching the
+      existing convention) — never a generic `500` and never the raw upstream message.
+- [x] A structured warning is logged for each failed attempt, naming the upstream status, attempt number,
+      duration and gtin, with no secrets.
+- [x] The GTIN resolver's error state shows the new plain copy for this failure (verified via
+      `lib/format-error.ts`'s existing 5xx rule — the raw server message is never rendered) and the
+      screen's title is no longer "Looking up…" once on that state.
+- [x] `npm run typecheck`, `npm test` pass in both `server/` and `bread-sheet-app/`.
 
 ### [TICKET-P9-012] Prove the Rate Limiters Actually Throttle
 **Goal:** "Rate-limited" in an acceptance criterion means a test saw a `429`, not that a middleware is

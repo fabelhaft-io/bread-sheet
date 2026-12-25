@@ -38,18 +38,19 @@ Applied in order in `app.ts`:
 | 2 | `requireOriginSecret` | `/api/*` | ADR 0005 Phase 2 — 403s any request lacking the `X-Origin-Verify` header the CloudFront distribution sends as an origin `custom_header`. No-op when `ORIGIN_VERIFY_SECRET` is unset (local dev, tests, any stage with no CloudFront front end) |
 | 3 | `requestLogger` | global | Structured per-request log (`request:start` + `request:finish`) including method, path, status, duration, userId, isAnonymous, IP, and `x-request-id` |
 | 4 | `apiLimiter` | every method, `/api/*` | 100 req / 15 min, IP-keyed. Mounted once, globally (`app.use('/api', apiLimiter)`) — no route also mounts it, so every `/api/*` request counts exactly once against this budget |
-| 5 | `userLimiter` | per-user `/api/*` routes (ratings, categories, product search/reads) | 60 req / 15 min, keyed on `req.user.id`; `skip`s (no-ops) for an unauthenticated caller, who is still covered by `apiLimiter` above |
+| 5 | `userLimiter` | per-user `/api/*` routes (ratings, categories, product search/reads, group reads) | 60 req / 15 min, keyed on `req.user.id`; `skip`s (no-ops) for an unauthenticated caller, who is still covered by `apiLimiter` above |
 | 6 | `syncLimiter` | `POST /api/users/sync` only | IP-keyed, 1 hr window; cap is `20` in production, `500` otherwise (`NODE_ENV`-gated in `rateLimit.ts`). Mounted **before** `requireAuth` on this one route, so it applies regardless of auth outcome |
+| 6b | `joinLimiter` | `POST /api/groups/join` only | Per-user, 10 req / 15 min (TICKET-P6-002 Slice A) — stricter than `userLimiter` and dedicated, since `join` is the one group write that takes caller-supplied, guessable input (the invite code); every other group write relies on the 20-group/100-member hard caps instead of a request-rate ceiling (see Groups below) |
 | 7 | `requireAuth` | protected routes | Validates Supabase Bearer JWT; injects `req.user` |
 | 8 | `requireRegistered` | contribution routes | Checks `is_anonymous !== true`; rejects guests with `403` |
-| 9 | `requireSelf(param)` | user-scoped routes | Compares `req.user.id` to route param; `403` on mismatch |
-| 10 | `requireGroupMember` | group routes | Verifies `GroupMember` record exists; `403` if not |
-| 11 | `requireGroupAdmin` | group admin routes | Same as above + asserts `role === 'ADMIN'` |
+| 9 | `requireSelf(param)` | user-scoped routes | **Not yet implemented** — planned by TICKET-P7-002, out of scope of TICKET-P6-002 Slice A |
+| 10 | `requireGroupMember` | every `/api/groups/:id*` route | TICKET-P6-002 Slice A. Looks up the caller's `GroupMember` row for `:id`; `403 { code: 'not_a_group_member' }` if none — a non-existent group id answers with the identical body, so an outsider learns nothing about which case it was |
+| 11 | `requireGroupAdmin` | admin-only `/api/groups/:id*` routes (rename, delete, kick, role change, code regenerate) | TICKET-P6-002 Slice A. Same lookup as above, plus asserts `role === 'ADMIN'`; `403 { code: 'group_admin_required' }` for a non-admin member, the same `not_a_group_member` body as above for a non-member. This is the fast path only — `groupService.ts` re-checks the actor's role again inside its own locked transaction (fix-cycle-1 F1), since this guard's lookup predates that lock and can be stale by the time the write runs. See Groups below |
 | 12 | `requestDeadline()` | the two Gemini routes | 25 s handler deadline; `503 request_timeout` if nothing has responded by then |
 | 13 | Controllers | — | Handle request, call service, send response |
 | 14 | `errorHandler` | global | Two-channel sanitiser — full detail to logs, generic copy to client; returns early if the response already started |
 
-Authorization guards (9–11) are composable and applied at the **router layer**, not inside controllers. `server/src/__tests__/rateLimiters.test.ts` drives each of rows 4–6 to a real `429` and walks the live router tree to confirm no route carries a limiter more than once.
+Authorization guards (10–11) are composable and applied at the **router layer** (`src/routes/groupRoutes.ts`), not inside controllers — `src/middlewares/groupAuth.ts`. `server/src/__tests__/rateLimiters.test.ts` drives each rate limiter (rows 4–6b) to a real `429` and walks the live router tree to confirm no route carries a limiter more than once; `server/src/__tests__/groupRouteGuards.test.ts` does the equivalent for rows 10–11 — it boots the real app and asserts, route by route, that a non-member/non-admin caller is actually rejected by the mounted guard, so dropping a guard from one route definition fails that route's own assertion.
 
 **Why `cors` is mounted first.** It only *adds* response headers, so its position grants no access — but
 every middleware below it can reject a request, and a rejection without `Access-Control-Allow-Origin` is
@@ -138,8 +139,8 @@ Full schema: `server/prisma/schema.prisma`. Summary of core models:
 | `PackagedProduct` | `productId` (PK, FK → `Product.id`, `onDelete: Cascade`), `gtin` (unique), `genericName`, nutrition fields, `servingSize`, `ingredients` | 1:1 with a `PACKAGED` `Product`; a `CUSTOM` product has no row here, so it structurally cannot hold nutrition or ingredient data. The invariant "`kind = PACKAGED` ⇔ exactly one `PackagedProduct` row" is enforced by writing both rows in one transaction (`productService.ts`), not a DB constraint |
 | `Rating` | `userId`, `productId`, `taste` (Float 0–10, 0.5 steps), `comment?`, `categoryId?` (FK → `UserCategory`, `onDelete: SetNull`), `createdAt`, `updatedAt` | `@@unique([userId, productId])` — one rating per user per product; resubmission upserts the existing row (`createdAt` preserved, `updatedAt` advances). `categoryId` (TICKET-P6-003) is the user's own organisational label; `@@index([categoryId])` |
 | `UserCategory` | `id` (PK, UUID), `userId` (FK → `User`, `onDelete: Cascade`), `name`, `slug`, `isSeed` (default `false`), `createdAt` | **TICKET-P6-003** — a private, user-owned label ("wine", "cigars"). `@@unique([userId, slug])`: the fragmentation guard, scoped per user. A seed (`constants/categorySeeds.ts`) and a custom category are the same row shape, distinguished only by `isSeed`; nothing is written until a user picks or creates one |
-| `Group` | `id`, `name`, `inviteCode` | Invite code is unique |
-| `GroupMember` | `userId`, `groupId`, `role` | `role`: `ADMIN \| MEMBER` |
+| `Group` | `id`, `name`, `code`, `createdByUserId?`, `createdAt` | **TICKET-P6-002 Slice A.** `code` is the 8-character invite code (`@unique`), replaced wholesale on regeneration. `createdByUserId` is recorded but not used for any access check — membership (`GroupMember`) is. Sharing (`RatingShare`, `autoShare`) is Slice C and not part of this model yet |
+| `GroupMember` | `id`, `userId`, `groupId`, `role` (`GroupRole` enum), `joinedAt` | `role`: `ADMIN \| MEMBER` — promoted from a plain unvalidated `String` to a real enum in the same migration that added `joinedAt` (`20261224180645_group_management_roles_and_timestamps`, hand-written `ALTER COLUMN ... TYPE ... USING` cast, not Prisma's default drop-and-recreate, so existing rows survive). `@@unique([userId, groupId])`. Both FKs (`user`, `group`) are `onDelete: Cascade` — deleting a group or a user removes memberships, never `Rating` rows (no FK exists between them) |
 | `ProductVerification` | `productId`, `userId`, `vote`, `createdAt` | `@@unique([productId, userId])`; 2 net-approvals flip to `VERIFIED`; 2 net-rejections flip to `REJECTED` |
 | `ProductEdit` | `id`, `productId` (FK → `Product.id`, renamed from `barcode` in P6-009), `authorUserId`, `originalValues` (JSON), `proposedChanges` (JSON), `status`, `createdAt`, `expiresAt` | `status`: `PENDING \| APPLIED \| REJECTED \| EXPIRED`. Partial unique index `one_pending_edit_per_product` (`productId` WHERE `status='PENDING'`) enforces one pending edit per product at the DB layer. `originalValues`/`proposedChanges` stay flat JSON keyed by field name regardless of which table (`Product` or `PackagedProduct`) the field lives on |
 | `ProductEditVote` | `editId`, `userId`, `vote` | `vote`: `APPROVE \| REJECT`; composite unique `(editId, userId)` |
@@ -162,7 +163,7 @@ Full schema: `server/prisma/schema.prisma`. Summary of core models:
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/products/search?q=&cursor=` | Any | Name/brand search over the whole catalogue (TICKET-P6-008 Slice B). See the dedicated section below. Registered before both `/gtin/:gtin` and `/:productId` in the router — otherwise `/:productId`'s `router.param` would 400 "search" as a non-UUID id |
-| `GET` | `/products/gtin/:gtin` | Any | The only way to resolve a GTIN to a product (TICKET-P6-009, replaces `GET /products/:barcode`). Validates `^\d{8,13}$` (`400`), looks up `PackagedProduct.gtin`, falls back to Open Food Facts on a miss and creates `Product` + `PackagedProduct` in one transaction. A concurrent first scan of the same new GTIN hits `P2002` on `gtin`; the controller catches it and re-reads instead of 409ing — two people scanning the same new product at once is normal. Registered before `/:productId` in the router |
+| `GET` | `/products/gtin/:gtin` | Any | The only way to resolve a GTIN to a product (TICKET-P6-009, replaces `GET /products/:barcode`). Validates `^\d{8,13}$` (`400`), looks up `PackagedProduct.gtin`, falls back to Open Food Facts on a miss and creates `Product` + `PackagedProduct` in one transaction. A concurrent first scan of the same new GTIN hits `P2002` on `gtin`; the controller catches it and re-reads instead of 409ing — two people scanning the same new product at once is normal. On a transient OFF failure, `503 { code: 'upstream_unavailable' }` (TICKET-P9-014, see below). Registered before `/:productId` in the router |
 | `GET` | `/products/:productId` | Any | Fetch product by id. Adds `unverified`, `submittedByUserId`, and `submission` block for user-submitted products. `PENDING_REVIEW` products are visible to every caller (P5-007), but the anonymous copy omits `submittedByUserId`. `REJECTED` products return `404` for every caller (via `productVisibility`) |
 | `POST` | `/products/upload-image` | Registered | Multipart image → plausibility/abuse gate → S3 upload. `422 { error: 'image_rejected', reason }` if rejected (nothing stored). For `kind=product` returns `{ imageKey, name, brand, genericName }`; for `kind=label` returns `{ imageKey }`. `imageKey` is the `processed/{uuid}.jpg` S3 object key — echoed back as `productImageKey` in the submission. `requireRegistered` since ADR 0005 L-1 — the plausibility gate runs a paid Gemini call before anything is persisted, so anonymous sessions are turned away before they can spend it |
 | `POST` | `/products/extract-label` | Registered | Structure nutritional data from OCR text or label image; `VISION_MODE` selects the image pipeline (mock/live/llm) |
@@ -188,8 +189,8 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/users/me` | Self | Fetch own profile |
-| `PATCH` | `/users/me` | Self | Update own profile |
+| `GET` | `/users/me` | Auth (not `requireRegistered`) | TICKET-P6-002 fix-cycle-1. The caller's own minimal profile: `{ id, username: string \| null, isAnonymous }` — never the email. Lets a client learn whether a display name is already set without guessing from a create/join `409 username_required`; harmless for a guest session |
+| `PATCH` | `/users/me` | Auth (not `requireRegistered`) | Set own display name — `{ username }`, 2–30 chars after trim and no control characters (`400` otherwise — fix-cycle-1 F4), any other body key `400`s. Returns `{ id, username }`, never the email. `requireAuth`-only since setting a display name is harmless for an anonymous session and is only ever consumed by the (separately `requireRegistered`-gated) group routes below (TICKET-P6-002 Slice A) |
 | `GET` | `/users/me/ratings` | Self | Fetch own rating history. Each entry includes `category: { id, name } \| null` (TICKET-P6-003) |
 | `GET` | `/users/me/categories` | Auth (not `requireRegistered`) | My categories + rating counts (TICKET-P6-003). See Categories below |
 | `POST` | `/users/me/categories` | Auth | Find-or-create `{ name }` or `{ seedSlug }` |
@@ -197,16 +198,102 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 | `DELETE` | `/users/me/categories/:id` | Auth, owner | Delete; ratings survive, uncategorised |
 | `POST` | `/users/me/categories/:id/merge` | Auth, owner | `{ intoId }` — reassign the source's ratings to the target, then delete the source |
 
-### Groups
+### Groups (TICKET-P6-002 Slice A, fix cycle 1)
 
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| `POST` | `/groups` | Registered | Create group |
-| `GET` | `/groups/:id` | Member | Fetch group details |
-| `PATCH` | `/groups/:id` | Admin | Update group name |
-| `DELETE` | `/groups/:id` | Admin | Delete group |
-| `POST` | `/groups/join` | Registered | Join group by invite code |
-| `DELETE` | `/groups/:id/members/:userId` | Admin | Remove member |
+Membership only — `RatingShare`, `autoShare`/its settings, bulk share/unshare, activity, and
+`GET /api/products/:productId/ratings/summary` are Slice C and not built yet. Every endpoint below is
+`requireAuth` + `requireRegistered` (an anonymous token gets `403` everywhere — covered by a
+mutation-proof test, `groupRouteGuards.test.ts`, that walks the live router and asserts
+`requireRegistered` is on every discovered route by identity, not a hand-copied list); `:id` and
+`:userId` are validated as UUIDs by `router.param` and lower-cased before use (`400`ing a non-UUID value
+first — every id this app generates is already lower-case, and the columns are case-sensitive, so this
+is what makes a well-formed-but-upper-case id behave identically to its lower-case form instead of an
+avoidable `403`).
+
+| Method | Path | Guard | Description |
+|--------|------|-------|-------------|
+| `POST` | `/groups` | — | `{ name }` (1–40 raw chars, no control characters; no other key allowed). Creator becomes `ADMIN`. `201 { group, code }`. `409 { code: 'group_limit_reached' }` past 20 memberships (created + joined, combined); `409 { code: 'username_required' }` with no `User.username` set |
+| `GET` | `/groups` | — | `userLimiter`. Every group the caller belongs to, with `memberCount` and `myRole` |
+| `POST` | `/groups/join` | — | `joinLimiter` (10/15min, per user). `{ code }` — case/space/dash-insensitive; a code that normalises to the empty string is `400`, not a pointless lookup. `404 { code: 'group_not_found' }` for an unknown code (same body whether the code never existed or its group was since deleted); `409 already_member`; `409 { code: 'group_full' }` past 100 members; `409 username_required` as above |
+| `GET` | `/groups/:id` | Member | `userLimiter`. Members (name, role, joined date), own role; `code` key present only when the caller is an `ADMIN` (omitted entirely for a plain member, not sent as `null`) |
+| `PATCH` | `/groups/:id` | Admin | `{ name }` rename, same validation as create |
+| `DELETE` | `/groups/:id` | Admin | Cascades `GroupMember` rows; `Rating` has no FK to either table, so ratings are untouched by construction |
+| `DELETE` | `/groups/:id/members/me` | Member | Leave. `409 { code: 'last_admin' }` if the caller is the sole `ADMIN` and other members remain; a sole admin who is also the sole member leaving deletes the whole group |
+| `DELETE` | `/groups/:id/members/:userId` | Admin | Kick. `400 { code: 'cannot_kick_self' }` for `userId === caller` — a request-shape error (use leave instead), not an authorization failure, hence `400` rather than `403` |
+| `PATCH` | `/groups/:id/members/:userId` | Admin | `{ role: 'ADMIN' \| 'MEMBER' }`. Demoting the sole `ADMIN` is always `409 last_admin`, regardless of member count — a demotion (unlike leaving) keeps the group alive, and a group with zero admins could never reach an admin-only route again, including this one |
+| `POST` | `/groups/:id/code/regenerate` | Admin | Replaces the code wholesale (never edits it in place); the old code 404s immediately. A collision with the freshly generated code retries the whole request transparently |
+
+**Authorization is re-checked at write time, not just by the router guard.** `requireGroupAdmin`
+looks up the actor's membership once, in the router, strictly BEFORE the service's transaction
+even opens. Every admin-only service function (`renameGroup`, `deleteGroup`, `kickMember`,
+`changeMemberRole`, `regenerateInviteCode`) therefore re-reads the ACTOR's own `GroupMember` row
+*after* taking the group's advisory lock (`assertActingAdmin` in `groupService.ts`) and throws
+`NotGroupAdminError` — mapped by the controller to the exact same `403 { code:
+'group_admin_required' }` body the router guard itself answers with — if the actor is no longer an
+`ADMIN`. Without this, an admin demoted (or kicked) while their own request was in flight could
+still delete the group, kick members, regenerate the invite code, and even promote a confederate to
+`ADMIN` — chainable into stranding a group with members and zero admins, the exact state the
+last-admin invariant below exists to prevent. `kickMember`'s pre-existing self-kick refusal (it is
+never its own target) is what then keeps kicking from EVER reducing the admin count to zero, once
+the actor is confirmed to still be an admin. `leaveGroup`/`joinGroup` already re-derive every
+invariant from a fresh, lock-protected read of the actor's own row rather than anything the router
+computed, so neither needed an equivalent change. `GET /groups/:id` similarly re-reads the group
+with a plain `findUnique` rather than `findUniqueOrThrow`, so a group deleted in the race window
+between the guard and this read answers the same uniform `403 { code: 'not_a_group_member' }` as a
+genuine non-member instead of leaking a stray `404`. Real-Postgres, deterministic proof (a second
+`pg` connection holds the group's own advisory lock while the acting user is demoted/removed via a
+direct write that bypasses it) lives in
+`server/src/__tests__/integration/groupAuthzRace.integration.test.ts` — confirmed to fail (the
+service resolved instead of rejecting, including the promote-a-confederate case) against the code
+with `assertActingAdmin` temporarily neutralized.
+
+**Race safety.** The 20-groups-per-user and 100-members-per-group caps, and the last-admin invariant, are
+each enforced inside a transaction that first takes a Postgres advisory lock (`pg_advisory_xact_lock`,
+auto-released at commit/rollback) scoped to the resource the invariant is about — domain `1` +
+`hashtext(userId)` for the per-user cap, domain `2` + `hashtext(groupId)` for everything else on one group.
+`joinGroup` is the only call site needing both, and always acquires domain 1 before domain 2, so lock
+ordering can't deadlock. `renameGroup` now takes the domain-2 lock too, purely so its `assertActingAdmin`
+re-check above is race-safe against a concurrent demotion (it has no cross-row invariant of its own). See
+`server/src/services/groupService.ts`'s module docstring. Proved against real Postgres concurrency (not a
+hand-staged conflict) in `server/src/__tests__/integration/group.integration.test.ts`: concurrent
+creates/joins against a near-full quota never exceed it and never fall short, and two admins leaving a
+group at the same instant never results in a group with a member but no admin.
+
+**Non-member vs non-existent group.** `requireGroupMember`/`requireGroupAdmin` answer the identical `403`
+body whether `:id` names a real group the caller isn't in or no group at all — the only lookup is
+`GroupMember.findUnique({ userId, groupId })`, and a missing row means the same thing either way. An
+outsider cannot use this API to learn whether a given group id is real.
+
+**Invite codes.** 8 characters from a 30-symbol unambiguous alphabet (`A`–`Z`/`2`–`9` minus `I`, `L`, `O`,
+`U`), drawn with `crypto.randomBytes` + rejection sampling (`server/src/services/inviteCode.ts`) so there is
+no modulo bias. Unique, and a collision retries the WHOLE transaction with a freshly generated code
+(`runWithFreshCodePerAttempt` in `groupService.ts`, up to 10 attempts) — **not** a statement inside one
+transaction, which is dead code: a `P2002` aborts a Prisma interactive transaction outright (no
+per-statement savepoints), so the next statement throws `P2039` ("transaction already closed") instead of
+a second unique violation, and the caller used to see a bare `500` on the (astronomically rare) collision.
+Forced-collision proof against real Postgres (`generateInviteCode` mocked to return an already-taken code
+exactly once) for both `POST /groups` and `POST /groups/:id/code/regenerate` lives in
+`group.integration.test.ts`. `normalizeInviteCode` strips whitespace/dashes and upper-cases before lookup,
+so `ab-cd 23 45` and `ABCD2345` resolve identically; a code that normalises to the empty string is rejected
+at validation.
+
+**Display name.** Creating or joining a group requires a non-empty `User.username` (`409
+username_required` otherwise) — see `PATCH /users/me` above. `GET /users/me` (fix-cycle-1) lets a client
+check this up front instead of guessing from a `409`. Usernames are returned only inside
+`GET /groups/:id`'s member list, i.e. only to a fellow member of a group the caller belongs to; no group
+endpoint ever returns an email. Group name and username both reject a NUL byte or any other C0 control
+character (`validators/controlCharacters.ts`) — previously reached Postgres unvalidated and surfaced as an
+unexplained `500` (`text` columns can't store U+0000 at all).
+
+**The enum migration is wrapped in `BEGIN`/`COMMIT`**
+(`20261224180645_group_management_roles_and_timestamps`) so a failed `GroupMember.role` TEXT→enum cast —
+unreachable against this repo's own data (no code wrote these tables before this ticket) but not against a
+hand-seeded row — rolls back every statement in the file instead of leaving the two `DROP CONSTRAINT`s
+applied with no referential integrity until someone ran `prisma migrate resolve` by hand. Confirmed
+empirically against Prisma 7.10.1 (`migrate deploy`) on a disposable database: wrapped, a forced cast
+failure now leaves `GroupMember` with its original FKs, original `role` type and no new columns; a clean
+apply still succeeds identically to the unwrapped version. Postgres supports fully transactional DDL, so
+this is safe for this file specifically — it would not be for one using `CREATE INDEX CONCURRENTLY`.
 
 ### Ratings
 
@@ -216,6 +303,19 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 | `DELETE` | `/ratings/:id` | Owner | Delete own rating |
 
 `GET /ratings/me/:barcode` was **deleted** in TICKET-P6-009 (unused by the app since P8-002 — the product screen reads "my rating" out of the cached `/users/me/ratings` payload instead), not re-keyed.
+
+---
+
+## Open Food Facts Lookup Reliability (`GET /api/products/gtin/:gtin`, TICKET-P9-014)
+
+Hands-on testing against the real dev server found `fetchFromOpenFoodFacts` (`services/productService.ts`) failing intermittently — 5 of 11 lookups of uncached GTINs, the same code failing then succeeding on a later attempt, each failure returning in well under the previous 5 s per-request timeout. The exact upstream status behind those failures was never confirmed (nothing was logged at the time); what's fixed here is the client's behaviour under that uncertainty, not a specific diagnosed cause.
+
+- **User-Agent.** OFF's API requires a custom `User-Agent` of the form `AppName/Version (contact)`, or it may degrade or reject requests. `fetch` now sends `BreadSheet/<package version> (https://github.com/fabelhaft-io/bread-sheet)` (`OFF_USER_AGENT`, built once at module load by `resolveOffUserAgent()`) on every request — a fixed repo URL, deliberately never an email address. `resolveOffUserAgent` takes its file read as an injectable parameter and is wrapped in a `try`/`catch`: an unreadable or malformed `package.json` degrades to a version-less `BreadSheet (https://github.com/fabelhaft-io/bread-sheet)` rather than throwing at module load — this module sits on the static import chain (`server.ts → app.ts → routes → productController → productService`), so an unhandled throw here would have taken the whole process down on startup over a cosmetic string.
+- **One short, bounded retry.** At most 2 attempts total, inside an **8 s** overall budget (well under the 30 s API Gateway integration timeout and the app's own expectations) — never on `404` (OFF's legitimate "not in catalogue" answer, returned as `null` to the caller unchanged) or `403` (OFF actively refusing the request; retrying identically would just repeat it). The **first** attempt keeps a full 5 s timeout (unchanged from the previous single-shot behaviour, so a merely-slow-but-successful OFF response is never turned into a failure by this ticket); the retry, if one happens, is given whatever remains of the 8 s total budget rather than its own separate cap. A `429` is never hammered: its `Retry-After` is honoured only if it is both small (≤ 2 s) and still fits the remaining budget, otherwise the lookup fails without a second attempt. Any other 5xx or a network error/timeout gets one retry after a short fixed delay, budget permitting. A failed response's body is explicitly drained (`res.body?.cancel()`, best-effort) rather than left unread.
+- **Failure shape.** Retries exhausted (or no budget left) raises `OpenFoodFactsUnavailableError` — `503 { code: 'upstream_unavailable' }` via the same `AppError`/`errorHandler` contract as `services/geminiDeadline.ts`'s Gemini errors: a dependency failing is never a 4xx, and the 5xx collapses to generic client copy (never the raw upstream status or message) per `errorHandler`'s two-channel design. The error's `attempts` field always equals the number of `fetch` calls actually made — budget exhaustion is checked *before* an attempt is counted, not after, so a budget-exhausted exit never over-reports an attempt that never happened.
+- **Logging.** Every failed *attempt* logs a structured `logger.warn('off:lookup failed', { gtin, attempt, upstreamStatus?, durationMs, errorName?, errorMessage? })` — no secrets, no User-Agent value. There is no separate log line for the final exhaustion itself: the thrown `OpenFoodFactsUnavailableError` is what the controller and `errorHandler` log (per their own, pre-existing logging, unchanged by this ticket) once it propagates. Between the per-attempt warns and that, a recurrence is diagnosable from CloudWatch instead of only from a client-side "please try again".
+- **Client copy.** `app/(app)/product/gtin/[gtin].tsx`'s generic error state passes a specific fallback ("The product database isn't answering right now. Please try again in a moment.") to `formatApiError`, which still only shows it for a 5xx — the raw server message is never rendered, per `lib/format-error.ts`'s existing rule. The screen's title also swaps from `_layout.tsx`'s static "Looking up…" to "Product" once it lands on this (or any other non-resolving) state, via a `<Stack.Screen options={{ title }} />` rendered from the screen itself.
+- **Open question, not changed by this ticket:** when OFF returns a product with an empty `product_name`, `fetchFromOpenFoodFacts` still persists a `VERIFIED` product named `"Unknown Product"` (unchanged fallback). That is a pre-existing data-quality gap, not a reliability one — left for a follow-up ticket.
 
 ---
 

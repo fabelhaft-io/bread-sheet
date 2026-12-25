@@ -47,6 +47,7 @@ vi.mock('../middlewares/rateLimit.js', () => ({
   apiLimiter: (_req: any, _res: any, next: any) => next(),
   userLimiter: (_req: any, _res: any, next: any) => next(),
   syncLimiter: (_req: any, _res: any, next: any) => next(),
+  joinLimiter: (_req: any, _res: any, next: any) => next(),
 }));
 
 import app from '../app.js';
