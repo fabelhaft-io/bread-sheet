@@ -1048,7 +1048,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   buttonDisabled: {
-    opacity: 0.6,
+    // The label is an instruction, so it has to stay readable (3.3:1).
+    opacity: 0.8,
   },
   buttonText: {
     fontSize: 16,
