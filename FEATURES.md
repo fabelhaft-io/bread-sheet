@@ -1428,9 +1428,9 @@ fails if it regresses.
 - Add a `CUSTOM` case to `app/(app)/edit-product/edit-product.test.tsx` that asserts no packaged-only field
   `testID` renders, with a `PACKAGED` control in the same file.
 **Acceptance Criteria:**
-- [ ] Removing the `UserAbuseFlag` write for `kind=item` fails a server test.
-- [ ] Deliberately failing one `add-custom-product` test leaves the others green.
-- [ ] Rendering a packaged-only field for a `CUSTOM` product fails `edit-product.test.tsx`.
+- [x] Removing the `UserAbuseFlag` write for `kind=item` fails a server test.
+- [x] Deliberately failing one `add-custom-product` test leaves the others green.
+- [x] Rendering a packaged-only field for a `CUSTOM` product fails `edit-product.test.tsx`.
 
 ### [TICKET-P6-015] Backfill `Product.suggestedCategory` for Already-Cached OFF Products
 **Goal:** `PACKAGED` products cached from Open Food Facts before TICKET-P6-003 shipped have
