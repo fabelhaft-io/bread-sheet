@@ -1831,7 +1831,7 @@ user is still signed in. Signing out keeps needing a connection (allowing it off
 - [ ] Offline sign-out with a queued rating: still signed in, told why, and the rating is sent after reconnecting.
 - [x] A server failure keeps the data too, without blaming the connection.
 - [x] A successful sign-out still clears every cache and the outbox.
-- [ ] The message is visible on web as well as on native.
+- [x] The message is visible on web as well as on native.
 
 ### [TICKET-P9-012] Prove the Rate Limiters Actually Throttle
 **Goal:** "Rate-limited" in an acceptance criterion means a test saw a `429`, not that a middleware is
