@@ -1,204 +1,94 @@
 # TICKET-P9-017 Findings — Layouts for Foldables and Tablets
 
-**Role: implementer.** These are the frontend implementer's notes, not a reviewer verdict — no
-`PASS`/`BLOCKED` is claimed here. Branch `agent/P9-017`, worktree
-`/home/claude/bread-sheet-agent-P9-017`. `origin/main` (de16f5b, the squashed P6-002 Slice B PR) was
-merged forward into this branch partway through (merge commit `3349e7f`) — this branch's own history
-above that merge still carries the unsquashed P6-002/P9-013/P9-015/P9-016 commit chain it was cut from
-before the squash, which is cosmetic only: `git diff origin/main -- . ':!<every file this ticket
-touched>'` is empty, i.e. the tree outside this ticket's own changes is byte-identical to `origin/main`.
+**Verdict: BLOCKED** (reviewer, branch `agent/P9-017`, base `main`). Frontend-only; `server/` untouched.
+The layout work is sound and well-evidenced. The blocker is `components/taste-slider.tsx`, rewritten by this
+ticket: its measured width is unreachable (F1), its test asserts states the code can't produce (F2), and as
+shipped it overflows the product screen's rating column across the whole medium class (F3).
 
-## Scope and approach
+## What was done
+`useWindowClass()` (`hooks/use-window-class.ts:23-24,76-89`) is the single breakpoint source; three style-only
+primitives (`CenteredColumn`, `ResponsiveGrid`, `useSheetDialogStyle`); side rail via `tabBarPosition:'left'`
++ `tabBarVariant:'material'`; product two-column; group-detail split at expanded; scan viewfinder by shorter
+side with controls beside it in landscape; `plugins/withFoldSafeConfigChanges.js` (`density`);
+taste-slider track measurement.
 
-The brief (`/home/claude/large-screen-brief.md`) asked for layout by **window width in dp**, never
-device type or split-screen count — compact <600, medium 600–839, expanded ≥840 — with compact staying
-pixel-identical to today, and no screen allowed to remount (losing in-progress state) when a resize
-crosses a boundary mid-session. `hooks/use-window-class.ts` is the one source of truth for the
-breakpoint; every touched screen reads it and **restyles**, never swaps which component tree renders.
-`components/responsive/centered-column.tsx`, `responsive-grid.tsx` and `sheet-dialog.ts` are the three
-shared primitives this produced — plain style wrappers, each a documented no-op below its own
-breakpoint, so a screen that only gained one of these imports is provably unchanged at compact.
+## Test results — what I actually ran
+| command (in `bread-sheet-app/`) | exit | observed |
+|---|---|---|
+| `npm run typecheck` | 0 | app + test tsc projects clean |
+| `npm run lint` | 0 | expo lint (incl. `plugins/**`) + `eslint scripts` clean |
+| `npm test` | 0 | 65 suites / 808 tests pass, incl. `plugins/withFoldSafeConfigChanges.test.js` |
+| `npx expo config --type introspect --json` | 0 | MainActivity `android:configChanges=…\|smallestScreenSize\|density`, `screenOrientation="portrait"`; Info.plist iPhone portrait+upside-down, `~ipad` all four |
+| `test:e2e`, `test:maestro`, server checks | — | `not_run` (coordinator instruction; no local Supabase; Android SDK/Maestro absent per known env; no server change) |
 
-## Orientation research — the brief's "iPad all orientations" assumption
+The plugin is proven end-to-end, not just unit-tested: introspect runs the real `withAndroidManifest` mod
+chain and shows `density` appended with every other category intact.
 
-The brief assumed (without having checked) that an iPad build could support all orientations while an
-iPhone build stays portrait-only, via a per-idiom override. Checked against the actual installed
-`expo-orientation`/`@expo/config-plugins` config-plugin source rather than assumed: the plugin that
-writes `UISupportedInterfaceOrientations` (`withOrientation`'s iOS half) writes **one** key, applied
-identically regardless of device idiom — there is no `~ipad`-suffixed variant key it emits, and the
-plugin API gives no per-idiom hook to add one without hand-editing `Info.plist` outside the managed
-workflow (a maintenance burden this ticket doesn't take on, and the brief doesn't ask for CNG to be
-bypassed). `app.json` therefore keeps a single `"orientation": "portrait"` for both idioms, exactly as
-it already did — this ticket changes layout at a given size, never rotation, and the brief explicitly
-scoped rotation to "`app.json` keeps `portrait`", so this isn't a regression against the ticket's actual
-acceptance criteria, only against an incidental assumption in its context section. Flagged here as an
-open question for the coordinator/product owner: if "an iPad can rotate" is actually wanted later, it
-is a separate, larger change (hand-editing the generated `Info.plist` via a config plugin's
-`withInfoPlist` and re-deriving `useWindowClass()`'s `isLandscape` reasoning for a case it currently
-doesn't need to handle on this platform) and should be its own ticket, not folded into this one.
+## Blocking findings
+- **F1 — `components/taste-slider.tsx:287-290` (`containerStretch`) cannot do what its comment claims.** The
+  slider's own `container` (`:276-280`) has `alignItems: 'center'`; `containerStretch` only sets
+  `alignSelf`/`width`, so `stepperRow` (`:182-185`, style `:312-316`, no width) still shrink-wraps. Its
+  `onLayout` reports `40+12+trackWidth+12+40 = 92 + trackWidth`, and `onStepperRowLayout` (`:66-72`) computes
+  `available = rowWidth - STEPPER_CHROME_WIDTH = trackWidth` — a fixed point. `trackWidth` is 280 at **every**
+  window size, so the medium/expanded measurement path is dead code.
+- **F2 — `components/taste-slider.test.tsx:73,81` fabricates layout widths** (500 → 396, 300 → 220) this
+  component's flex tree cannot produce, so both assertions enshrine states the code can never reach and pass
+  regardless of the code. The 220 case also encodes F3: a 300dp row with a 220dp track needs 92+220 = 312dp.
+- **F3 — the slider overflows the product screen's rating column across medium.** At 673×841 (a brief check
+  size): ~593dp after the ~80dp rail, two `flex:1` columns (`product/[id].tsx:962-978`) ≈286dp each, minus
+  `ratingSection`'s `padding: 20` (`:1028-1032`) ≈246dp. The stepper row needs 92+280 = 372dp as shipped, and
+  still 312dp if only F1 were fixed, because `MIN_TRACK_WIDTH = 220` is clamped *up* (`:47`, `:70`) instead of
+  against the space available; `labelsRow` is pinned to `{width: trackWidth}` (`:263`). ~126dp of spill, ±
+  buttons and 0/5/10 labels outside the card, for every window from 600dp to ~800dp. **Simplest fix: revert
+  the taste-slider change** — the brief never asked for a wider slider (the product criterion is side-by-side
+  plus a visible form), reverting drops the F2 test too and makes compact identity automatic. If kept: give
+  `stepperRow` `width:'100%'` (or drop the container's `alignItems:'center'`) and floor the track at ~120dp.
 
-On Android, the equivalent plugin (`expo-screen-orientation`'s `withAndroidOrientation`, the one that
-actually governs this app since `app.json`'s top-level `orientation` is read by both platforms' CNG
-plugins) also writes one `android:screenOrientation="portrait"` value with no per-form-factor
-exception — confirmed by inspecting the real generated manifest from a `npx expo prebuild
---platform android --no-install` run (see below). Same conclusion: single value, both device classes,
-unchanged by this ticket.
+## Notes — not blocking, cheap to fold into the same fix cycle
+- **The group-detail "remount exception" is not a real risk; the docs overstate it.** The two moved blocks
+  (`group/[id].tsx:407-443` invite code, `:445-469` leave/delete) hold no local state — all they render is
+  parent state (`:96-105`). The rename `TextInput` lives in the `FlatList` header (`:491-526`) at every width,
+  is controlled by `renameValue` (`:97`), and is never one of the moved blocks, so crossing 840dp cannot lose
+  a half-typed rename; the screen's dialogs are native `Alert`s (`lib/confirm`), not tied to the tree, so an
+  open confirm survives too. No layout restructuring needed — just correct `FEATURES.md:2029-2032`,
+  `CLAUDE.md` and `docs/architecture/frontend.md`.
+- `product/[id].tsx:580` hardcodes `maxWidth={900}` — a second copy of `GRID_CONTENT_MAX_WIDTH`
+  (`hooks/use-window-class.ts:31`) used by the other three grids; import the constant.
+- `app/(tabs)/groups.tsx:511` passes `minCardWidth={260}` where the brief says 280 and the other grids use the
+  default; use the default or say why.
+- `components/responsive/responsive-grid.tsx:46` keys the item wrapper by index, discarding the caller's
+  `key={entry.id}`; a refresh/reorder then remounts cards. Pass the child's own key through.
+- Empty style objects kept only to hold a comment: `group/[id].tsx:642`, `product/[id].tsx:962-978`,
+  `scan.tsx` `viewfinder: {}`.
+- Docs tell the same story four times (`CLAUDE.md`, `docs/architecture/frontend.md` +158 lines,
+  `FEATURES.md:2005-2053`, this doc) — keep the architecture section, cut the rest to pointers.
+- `FEATURES.md:2057-2058` can't have both "2-column at ≥600dp" and "never narrower than minCardWidth": with
+  the rail, `gridColumns(520, 280, 3) === 1` at a 600–639dp window. The code follows the min-width rule
+  correctly; the AC should say "from ~640dp".
 
-## The Android fold/unfold Activity-recreation bug
+## Simplicity & maintainability
+One hook, one grid, one dialog style, one centred column; no duplicated breakpoints (grepped literal
+600/840/560/480 across `app`/`components`/`hooks` — none outside the hook and the `900` above). ~1.1k lines
+of app code is proportionate for a cross-cutting layout ticket; the taste-slider rewrite (~93 lines + test)
+is both out of brief scope and broken, so removing it is the simplest design. Comments and the plugin header
+are long but each records a non-obvious cause (360dp drawer, missing `density`).
 
-**Reported by the coordinator**, found on a real foldable emulator against the pre-this-ticket build:
-changing the emulator's posture from phone to unfolded and back put the app on the Home tab while it
-had been showing Groups — in-app navigation state was lost, which only happens if the Activity itself
-was destroyed and recreated.
+## Design & usability
+No images seen — pixels left to the coordinator's emulator pass. Structurally fine: ~80dp rail (not the 360dp
+drawer), 480dp centred dialogs, scan controls in the existing right-hand dim strip (`scan.tsx:477-488`;
+`bottom: undefined` genuinely clears the compact anchor, asserted in `scan-screen.test.tsx`). Look on device
+at: the product screen at 673dp once F3 is fixed (two ~286dp columns may feel cramped), and the group-detail
+admin panel's `paddingBottom: 40` inside a 16dp-padded panel (`group/[id].tsx:645-646,659`). Compact
+pixel-identity is structural only (maxWidth never binds; `ResponsiveGrid` adds a 100%-wide box around cards
+that bring their own margins) — not executed, needs the screenshots.
 
-**Root-caused, not inferred:** ran a real `npx expo prebuild --platform android --no-install` and read
-the generated `android/app/src/main/AndroidManifest.xml`. The base Expo template's `MainActivity`
-carries:
+Emulator/screenshot-only criteria, **left unticked**: compact pixel-identity; grid columns per class; product
+form visible without scrolling; group detail side by side at ≥840dp; forms centred; sheets as dialogs; rail
+share of the window; scan frame sizing and landscape controls; a real fold/unfold not restarting the Activity;
+`rotate 1` not turning a slab phone.
 
-```
-android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|smallestScreenSize|assetsPaths"
-```
-
-— every category is present **except `density`**. A fold/unfold posture change can alter effective
-screen density (the OS computes a different `dp`-to-px ratio for the new physical size), and Android
-destroys and recreates an Activity for any configuration-change category not listed in
-`android:configChanges`. Grepped every installed Expo/React Native package
-(`node_modules/@expo`, `expo-camera`, `react-native-screens`, …) for anything that touches
-`configChanges` at all — nothing does; this is a straight gap in the base template, not something an
-existing plugin almost-but-not-quite covers.
-
-**Fix:** `plugins/withFoldSafeConfigChanges.js`, a small `withAndroidManifest`-based config plugin
-(`@expo/config-plugins`) that reads `MainActivity`'s `android:configChanges`, appends `density` if
-missing (idempotent — a second run is a no-op), and otherwise leaves every existing category alone.
-Registered in `app.json`'s `plugins` array. Verified end-to-end, not just unit-tested: a fresh
-`expo prebuild` run after adding the plugin produced
-`android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|smallestScreenSize|assetsPaths|density"`,
-with `android:screenOrientation="portrait"` still present from the orientation plugin untouched. The
-generated `android/`/`ios/`/`.expo` directories were deleted afterward (`rm -rf android ios .expo`) —
-this project is pure-managed with no committed native folders, confirmed via a clean `git status`
-afterward.
-
-`plugins/withFoldSafeConfigChanges.test.js` covers: appending while preserving existing categories;
-idempotency; a no-op when `density` is already present anywhere in the list; a no-op (leaves
-`undefined` alone) if the attribute is entirely missing; and that it propagates the same error
-`@expo/config-plugins` would throw if `MainActivity` itself is missing from the manifest.
-
-**Verification status:** the plugin's manifest-generation effect is proven (the real `expo prebuild`
-run above) and its logic is unit-tested. The actual fold/unfold-no-longer-loses-state behaviour on a
-real foldable emulator is the coordinator's to re-confirm, per their own message ("I'll verify it on
-the emulator") — not re-run here, since this sandbox has no Android SDK (confirmed:
-`MAESTRO_PREREQS_ONLY=1 npm run test:maestro` fails on "Android SDK not found", which is expected and
-unrelated to this fix).
-
-## The side-rail width bug (the Home grid rendering fewer columns than expected)
-
-Wiring `tabBarPosition: 'left'` for the side rail (medium+) was a one-line change, but a live browser
-render at 841×673 showed the Home ratings grid producing **1** column instead of the expected 2 — the
-grid math (`gridColumns`) was correct against the width it was given, so the container width itself was
-wrong. Measured it directly (a throwaway Playwright script against the DOM, not guessed): the rail was
-consuming 360px of the 841px window, leaving only 481px for content.
-
-Traced into the bundled `expo-router`/`@react-navigation/bottom-tabs` fork's source
-(`getDefaultSidebarWidth.js`): it hardcodes `DEFAULT_DRAWER_WIDTH = 360` (Material 3's *permanent
-drawer* spec) whenever the rail's labels render horizontally (`uikit` variant's default) —
-`shouldUseHorizontalLabels()` only returns false, collapsing the rail to its intrinsic icon+short-label
-width (the *navigation rail* spec, ~80dp), when `tabBarLabelPosition === 'below-icon'` is explicitly
-set. That combination is only accepted by the bundled fork's `tabBarVariant: 'material'` — setting
-`tabBarLabelPosition: 'below-icon'` with the default `uikit` variant while `tabBarPosition` is
-left/right throws; setting `tabBarVariant: 'material'` while `tabBarPosition` is `'bottom'` also
-throws. So both have to be set together, and only conditionally, exactly while the rail itself is
-showing:
-
-```ts
-const { useSideRail } = useWindowClass();
-const tabBarPosition = useSideRail ? 'left' : 'bottom';
-// ...
-...(useSideRail ? { tabBarVariant: 'material', tabBarLabelPosition: 'below-icon' } : null),
-```
-
-Re-measured after the fix: the rail shrank to ~80px, the Home grid correctly produced 2 columns at
-841×673 (each 50% of the remaining width) and 3 at 1280×800. This also fixed an unrelated visual wart
-the review would otherwise have flagged separately: the active-tab highlight went from an ugly
-full-width blue box (the drawer-variant selection indicator) to a small rounded pill (the rail
-variant's).
-
-## Group detail's admin panel — the one accepted remount exception
-
-Every other screen in this ticket restyles in place across a resize. Group detail
-(`app/(app)/group/[id].tsx`) is a `FlatList`, not a `ScrollView`, and achieving a genuine side-by-side
-"members | admin panel" layout at expanded meant the invite-code box and the leave/delete "danger zone"
-had to move from being rendered inside `ListHeaderComponent`/`ListFooterComponent` (compact/medium) to
-a sibling `View` beside the list (expanded) — two different positions in the tree, not a style
-variant of one position. Both blocks are built as local JSX variables once per render and placed in
-whichever slot applies, so **everything else** on this screen (the member rows, scroll position) is
-unaffected by a resize. But if a resize crosses the 840dp boundary while, say, "Code copied" feedback
-is showing in the invite-code box, that specific feedback state is lost — those two blocks remount.
-Documented in-code at the point of the conditional, and here: this is a known, accepted, narrow
-exception to the ticket's general "restyle, never remount" rule, scoped to exactly those two blocks on
-exactly this one screen.
-
-## manage-categories — kept single-column, not a grid
-
-The brief groups "search results, categories, groups list" under "the same grid rule", which could be
-read as asking for `manage-categories.tsx` to become a multi-column grid too. Decided against it:
-every row on that screen is an interactive mini-form (tapping Rename or Merge expands the row into a
-taller sub-mode with its own inputs and buttons, of variable height), not a browsable card — a grid of
-these would reflow the whole layout awkwardly mid-interaction (expanding one row's sub-form would
-shove a sibling in the same visual row sideways). Wrapped the whole screen in `CenteredColumn` instead
-(capped at 560dp, the form-screen convention), left the rows themselves single-column at every window
-class. Flagged here as a judgement call, not a hard brief requirement either way.
-
-## Screenshot review
-
-Shot a representative matrix (Home, product rated/unrated, groups list, group detail, manage-login,
-manual-barcode sheet, category-picker sheet, scan denied-permission, add-custom-product) across all
-seven of the brief's required sizes (412×915, 320×568, 673×841, 841×673, 852×883, 800×1280, 1280×800),
-light and dark at three of those sizes, against a locally-run Expo web build (not a device — this
-sandbox has no emulator). Confirmed visually:
-- Home: 1 column at compact, 2 at medium and at 852×883 (side rail narrows the usable content width
-  below the full 852px, so 2 rather than 3 columns there is the grid correctly reacting to its own
-  measured width, not a bug), 3 at 1280×800.
-- Product screen at medium+: photo/details left, rating form right, Submit visible with no scroll.
-- Group detail: single-column (stacked) at compact and at 673×841 (medium), side-by-side admin panel
-  only at 841×673 and 1280×800 (expanded) — the 840dp threshold lands exactly where intended.
-- Sheets (manual-barcode) render as a centred, width-capped dialog over a dimmed backdrop at medium+.
-- Forms (login) stay centred and capped rather than stretching to the window's full width at 1280px.
-- Compact screenshots (412×915) match the pre-ticket single-column look; dark-mode contrast looked
-  correct on the few screens spot-checked.
-- `add-custom-product`'s search-results screen stays capped at 900dp (`GRID_CONTENT_MAX_WIDTH`) rather
-  than stretching full-width at 1280px.
-
-Not screenshotted: the scan tab's real viewfinder (this sandbox's headless browser has no camera, so
-`scan.tsx` only ever reaches its denied-permission branch, which doesn't exercise the viewfinder-sizing
-code at all) — covered by the dedicated jest tests in `scan-screen.test.tsx` instead, and by the
-Maestro suite on a real emulator (not runnable in this sandbox — no Android SDK).
-
-## Test results (this session, after the origin/main merge)
-
-- `npx tsc -p tsconfig.json --noEmit` — clean.
-- `npx eslint .` — 0 errors (2 pre-existing warnings unrelated to this ticket: an unused
-  eslint-disable in the generated `.expo/types/router.d.ts`, and a `require()`-style import in
-  `lib/api.test.ts`).
-- `npx jest` — **65 suites, 806 tests, all passed.**
-- `npx playwright test` (against a locally-started Expo web build on port 8090 + the already-running
-  local Supabase stack on 54321) — **15 specs, all passed**, including the two new
-  `e2e/responsive-resize.spec.ts` specs proving a compact↔medium resize mid-session never remounts a
-  screen (a typed Home search query survives; an open manual-barcode sheet with a half-typed code
-  survives).
-- `MAESTRO_PREREQS_ONLY=1 npm run test:maestro` — fails on "Android SDK not found", expected in this
-  sandbox; not a result either way for this ticket's own changes. The coordinator's separate emulator
-  session is the one that can actually exercise the camera/scan flows and the real fold/unfold Activity
-  behaviour.
-
-## Open questions / follow-ups for the coordinator
-
-1. The iPad-all-orientations assumption above — confirm whether that's actually wanted as a follow-up
-   ticket, since it's a larger, platform-specific change than this ticket's scope.
-2. The group-detail admin-panel remount-on-840dp-crossing exception — acceptable as documented, or
-   worth a follow-up to also extract those two blocks into position-stable children (e.g. hoisting
-   their own state out of the blocks themselves, which fixes the specific "Code copied" case without
-   restructuring the whole screen)?
-3. `manage-categories.tsx` staying single-column — confirm this reading of "the same grid rule" is the
-   intended one.
-4. Table-top/hinge postures remain explicitly out of scope, as the brief said — not evaluated at all
-   here.
+## Open questions for the next fix cycle
+1. Taste slider (F1/F2/F3): revert it, or fix the stretch and drop the clamp-up floor? (Recommend revert.)
+2. Correct the group-detail remount wording in `FEATURES.md` / `CLAUDE.md` / `frontend.md`?
+3. `minCardWidth={260}` on the groups list: keep with a justification, or back to the brief's 280?
+4. Fold the notes above (`900` literal, index keys, empty style objects, doc trim) into the same pass?
