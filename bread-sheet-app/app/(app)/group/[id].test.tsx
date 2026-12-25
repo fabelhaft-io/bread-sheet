@@ -228,6 +228,22 @@ describe('GroupDetailScreen — rename', () => {
   });
 });
 
+describe('GroupDetailScreen — admin rights lost while the screen is open', () => {
+  it('drops the admin controls and the invite code when a rename is refused', async () => {
+    primeGet(detail());
+    const { findByTestId, findByText, queryByTestId } = await render(<GroupDetailScreen />);
+    await fireEvent.press(await findByTestId('group-detail-rename-start'));
+    primeGet(detail({ myRole: 'MEMBER', code: undefined }));
+    mockApiPatch.mockRejectedValue(new ApiError(403, 'x', { code: 'group_admin_required' }));
+    await fireEvent.press(await findByTestId('group-detail-rename-save'));
+
+    await findByText('Only a group admin can do that.');
+    await waitFor(() => expect(queryByTestId('group-detail-code')).toBeNull());
+    expect(queryByTestId('group-detail-rename-input')).toBeNull();
+    expect(queryByTestId('group-detail-delete')).toBeNull();
+  });
+});
+
 describe('GroupDetailScreen — admin actions', () => {
   it('make-admin asks a non-destructive confirmation and sends the role change', async () => {
     primeGet(detail());

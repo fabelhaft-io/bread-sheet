@@ -24,7 +24,7 @@ import {
   regenerateInviteCode,
   renameGroup,
 } from '@/features/groups/api';
-import { formatGroupError, isNotGroupMemberAnymore } from '@/features/groups/errors';
+import { formatGroupError, groupErrorCode, isNotGroupMemberAnymore } from '@/features/groups/errors';
 import type { GroupMemberView, GroupRole } from '@/features/groups/types';
 import { validateGroupName } from '@/features/groups/validation';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -110,7 +110,16 @@ export default function GroupDetailScreen() {
       await refresh();
       setRenaming(false);
     } catch (err) {
-      setRenameError(formatGroupError(err, 'Could not rename the group. Please try again.'));
+      const message = formatGroupError(err, 'Could not rename the group. Please try again.');
+      if (groupErrorCode(err) === 'group_admin_required') {
+        // No longer an admin: close the form and reload, or the screen would
+        // go on offering admin actions and showing the invite code.
+        setRenaming(false);
+        setActionError(message);
+        void refresh();
+      } else {
+        setRenameError(message);
+      }
     } finally {
       setRenamePending(false);
     }
@@ -182,9 +191,9 @@ export default function GroupDetailScreen() {
     if (!id) return;
     confirmAction(
       {
-        title: 'Regenerate invite code',
+        title: 'Create a new invite code?',
         message: "The current code will stop working immediately. Anyone who hasn't joined yet will need the new code.",
-        confirmLabel: 'Regenerate',
+        confirmLabel: 'Create new code',
       },
       () => void runAction('regenerate', async () => {
         await regenerateInviteCode(id);
@@ -478,7 +487,7 @@ export default function GroupDetailScreen() {
                     {pendingAction === 'regenerate' ? (
                       <ActivityIndicator size="small" color={colors.tint} />
                     ) : (
-                      <Text style={[styles.linkText, { color: colors.tint }]}>Regenerate</Text>
+                      <Text style={[styles.linkText, { color: colors.tint }]}>New code</Text>
                     )}
                   </TouchableOpacity>
                 </View>
@@ -573,14 +582,14 @@ export default function GroupDetailScreen() {
             {isAdmin ? (
               <TouchableOpacity
                 testID="group-detail-delete"
-                style={[styles.button, { backgroundColor: '#c0392b' }]}
+                style={styles.button}
                 onPress={handleDelete}
                 disabled={deleting}
               >
                 {deleting ? (
-                  <ActivityIndicator size="small" color="#fff" />
+                  <ActivityIndicator size="small" color="#c0392b" />
                 ) : (
-                  <Text style={[styles.buttonText, { color: '#fff' }]}>Delete group</Text>
+                  <Text style={styles.deleteText}>Delete group for everyone</Text>
                 )}
               </TouchableOpacity>
             ) : null}
