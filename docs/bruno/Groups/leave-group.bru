@@ -1,0 +1,29 @@
+meta {
+  name: Leave group
+  type: http
+  seq: 7
+}
+
+delete {
+  url: {{baseUrl}}/api/groups/{{groupId}}/members/me
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+docs {
+  TICKET-P6-002 Slice A — leave a group, any member (including an `ADMIN`).
+
+  If the caller is the sole `ADMIN` and other members remain, this is refused — promote someone
+  first. If the caller is the sole `ADMIN` and the sole member, leaving deletes the whole group.
+
+  Response:
+  - 204, empty body (whether the caller's own membership was removed, or the whole group was
+    deleted because they were the last member).
+  - 403 `{ code: 'not_a_group_member', message }` — not a member (or the group doesn't exist).
+  - 409 `{ code: 'last_admin', message }` — the caller is the only `ADMIN` and other members
+    remain; promote one of them first (see Change member role).
+}

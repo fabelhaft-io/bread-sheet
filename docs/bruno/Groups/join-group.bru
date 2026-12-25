@@ -1,0 +1,50 @@
+meta {
+  name: Join group
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/groups/join
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "code": "{{groupCode}}"
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice A — join a group by invite code. Registered users only. Rate-limited per
+  user (`joinLimiter`, 10 req / 15 min) — stricter than the general per-user limiter, since this is
+  the one group write that takes caller-supplied, guessable input.
+
+  Body: `{ code }`. Case-insensitive and tolerant of stray spaces/dashes — `"ab-cd 23 45"` and
+  `"ABCD2345"` resolve identically. A code that is non-empty raw but normalises to the empty string
+  (e.g. `"  --  "`) is rejected at validation (`400 invalid_field`) rather than reaching the
+  database as a pointless `Group.findUnique({ code: '' })` lookup before 404ing (fix-cycle-1 F7).
+
+  Requires a non-empty `User.username` first, same as create.
+
+  Response:
+  - 200 `{ group: { id, name, createdAt, memberCount, myRole: 'MEMBER' } }`.
+  - 400 `{ code: 'invalid_field', field, message }` — missing/empty/over-long code, or an
+    unrecognised extra key.
+  - 403 — anonymous session.
+  - 404 `{ code: 'group_not_found', message }` — unknown code, or a code whose group was since
+    deleted (same body either way — this reveals nothing about which case it was).
+  - 409 `{ code: 'username_required', message }` — no display name set yet.
+  - 409 `{ code: 'already_member', message }` — the caller is already in this group.
+  - 409 `{ code: 'group_full', message }` — the group already has 100 members.
+  - 409 `{ code: 'group_limit_reached', message }` — the caller already belongs to 20 groups.
+}
