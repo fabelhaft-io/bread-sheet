@@ -397,6 +397,7 @@ export default function GroupDetailScreen() {
         testID="group-detail-screen"
         data={group.members}
         keyExtractor={(m) => m.userId}
+        keyboardShouldPersistTaps="handled"
         {...scrollProps}
         ListHeaderComponent={
           <View style={[styles.header, compact && compactStyles.header]}>

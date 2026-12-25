@@ -205,6 +205,17 @@ describe('GroupDetailScreen — members', () => {
     expect(queryByTestId('group-detail-kick-u1')).toBeNull();
     expect(queryByTestId('group-detail-make-admin-u1')).toBeNull();
   });
+
+  // Found on a real Android emulator: tapping "Save" while renaming only
+  // dismissed the keyboard on the first tap — the FlatList (every other
+  // form on this screen uses a ScrollView, which already had the prop) was
+  // swallowing the first tap-outside-the-input as a keyboard dismissal
+  // rather than passing it through to the button underneath.
+  it('lets a tap on a button reach it while the keyboard is still up (keyboardShouldPersistTaps)', async () => {
+    primeGet(detail());
+    const { findByTestId } = await render(<GroupDetailScreen />);
+    expect((await findByTestId('group-detail-screen')).props.keyboardShouldPersistTaps).toBe('handled');
+  });
 });
 
 describe('GroupDetailScreen — rename', () => {
