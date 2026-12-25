@@ -22,7 +22,7 @@ import { join } from 'path';
  */
 const root = join(__dirname, '..');
 
-const SCREENS: { file: string; headerShown: boolean }[] = [
+const SCREENS: { file: string; headerShown: boolean; inputFile?: string }[] = [
   { file: 'app/(auth)/login.tsx', headerShown: false },
   { file: 'app/(auth)/signup.tsx', headerShown: false },
   { file: 'app/(account)/change-email.tsx', headerShown: true },
@@ -32,7 +32,7 @@ const SCREENS: { file: string; headerShown: boolean }[] = [
   { file: 'app/(app)/add-custom-product.tsx', headerShown: true },
   { file: 'app/(app)/edit-product/[id].tsx', headerShown: true },
   { file: 'app/(app)/manage-categories.tsx', headerShown: true },
-  { file: 'components/groups/group-members.tsx', headerShown: true },
+  { file: 'app/(app)/group/[id].tsx', headerShown: true, inputFile: 'components/groups/group-members.tsx' },
   { file: 'app/(app)/product/[id].tsx', headerShown: true },
   { file: 'app/(tabs)/groups.tsx', headerShown: false },
   { file: 'components/manual-barcode-sheet.tsx', headerShown: false },
@@ -54,7 +54,7 @@ function filesWithTextInput(): string[] {
 
 describe('KeyboardAvoidingScreen coverage (P9-013)', () => {
   it('lists every file that renders a TextInput, so a new one cannot be forgotten', () => {
-    expect(filesWithTextInput().sort()).toEqual([...SCREENS.map((s) => s.file), ...EXEMPT].sort());
+    expect(filesWithTextInput().sort()).toEqual([...SCREENS.map((s) => s.inputFile ?? s.file), ...EXEMPT].sort());
   });
 
   it.each(SCREENS)('$file imports and uses the shared KeyboardAvoidingScreen, not a bare KeyboardAvoidingView', ({ file }) => {

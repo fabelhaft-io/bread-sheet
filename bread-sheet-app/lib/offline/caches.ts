@@ -165,6 +165,7 @@ export interface QueuedRatingIntent {
   comment: string | null;
   categoryId?: string | null;
   seedSlug?: string;
+  shareGroupIds?: string[];
 }
 
 /**
@@ -173,7 +174,7 @@ export interface QueuedRatingIntent {
  * still pending never overwrites the user's latest intent — whether that's
  * a rating the server has never seen, or a *change* to one it already has.
  *
- * While a product is queued, its taste/comment/category decision always
+ * While a product is queued, its taste/comment/category/sharing decision always
  * wins over whatever the server currently reports for it; the server only
  * supplies the fields the queued item has no opinion on (product metadata,
  * and a category it never touched). Once nothing is queued for a product,
@@ -240,7 +241,7 @@ function fallbackRatingBase(product?: ProductDetail): RatingEntry | null {
   };
 }
 
-/** Applies a queued intent's taste/comment/category decision onto a base entry. */
+/** Applies the queued intent onto a base entry. */
 function overlayQueuedIntent(
   base: RatingEntry,
   queued: QueuedRatingIntent,
@@ -251,6 +252,7 @@ function overlayQueuedIntent(
     score: queued.taste,
     taste: queued.taste,
     comment: queued.comment,
+    sharedGroupIds: queued.shareGroupIds ?? base.sharedGroupIds,
     category: resolveQueuedCategory(queued, base.category, cachedCategory),
   };
 }

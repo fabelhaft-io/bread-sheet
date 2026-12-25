@@ -7,7 +7,7 @@ import { scoreTextColor, type ScoreTheme } from '@/lib/score-color';
 // comes from the shared `scoreTextColor` (the same function the product
 // screen's slider badge uses) so both places stay WCAG-safe against the
 // card background they actually sit on (`colors.background`).
-function ScoreBadge({ score, theme }: { score: number; theme: ScoreTheme }) {
+export function ScoreBadge({ score, theme }: { score: number; theme: ScoreTheme }) {
   const label = score % 1 === 0 ? score.toFixed(1) : score.toString();
   const color = scoreTextColor(score, theme, 'small');
   return (
@@ -81,6 +81,7 @@ export function relativeTime(dateStr: string | Date): string {
 export function RatingCard({
   entry,
   bg,
+  borderColor,
   textColor,
   iconColor,
   pendingSync,
@@ -91,6 +92,7 @@ export function RatingCard({
   entry: Pick<RatingEntry, 'product' | 'score' | 'createdAt' | 'comment'>;
   memberName?: string;
   bg: string;
+  borderColor?: string;
   textColor: string;
   iconColor: string;
   /** The rating is still sitting in the offline outbox (P8-004). */
@@ -99,7 +101,7 @@ export function RatingCard({
   onPress: () => void;
 }) {
   return (
-    <TouchableOpacity style={[cardStyles.card, { backgroundColor: bg }]} onPress={onPress} accessibilityRole="button" activeOpacity={0.7}>
+    <TouchableOpacity style={[cardStyles.card, { backgroundColor: bg }, borderColor && { borderColor, borderWidth: 1 }]} onPress={onPress} accessibilityRole="button" activeOpacity={0.7}>
       <ProductThumb image={entry.product.image} />
       <View style={cardStyles.info}>
         <Text style={[cardStyles.name, { color: textColor }]} numberOfLines={1}>

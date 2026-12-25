@@ -5,7 +5,8 @@ import { CenteredColumn } from '@/components/responsive/centered-column';
 import { SegmentedControl } from '@/components/segmented-control';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { GroupMembers } from '@/components/groups/group-members';
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { GroupMembers, GroupTitle } from '@/components/groups/group-members';
 import { GroupActivity } from '@/components/groups/group-activity';
 import { GroupSharing } from '@/components/groups/group-sharing';
 import { Colors } from '@/constants/theme';
@@ -127,16 +128,18 @@ function GroupPage({ id, initial }: { id: string | null; initial: Section }) {
 
   return (
     <ThemedView style={{ flex: 1 }}>
-      <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH} style={{ flex: 1 }}>
-        <View style={styles.tabs}>
-          {section !== 'members' && <ThemedText type="title">{group.name}</ThemedText>}
-          <SegmentedControl options={[...sections]} value={section} onChange={select}
-            tint={colors.tint} iconColor={colors.icon} backgroundColor={colors.icon + '12'} />
-        </View>
-        {section === 'activity' && <GroupActivity id={group.id} openSharing={() => select('sharing')} onMembershipLost={onMembershipLost} />}
-        {section === 'members' && <GroupMembers group={group} isOffline={isOffline} refresh={refresh} />}
-        {section === 'sharing' && <GroupSharing group={group} onMembershipLost={onMembershipLost} onSettingsSaved={reseed} />}
-      </CenteredColumn>
+      <KeyboardAvoidingScreen headerShown style={{ flex: 1 }}>
+        <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH} style={{ flex: 1 }}>
+          <View style={styles.tabs}>
+            <GroupTitle group={group} refresh={refresh} />
+            <SegmentedControl options={[...sections]} value={section} onChange={select}
+              tint={colors.tint} iconColor={colors.icon} backgroundColor={colors.icon + '12'} />
+          </View>
+          {section === 'activity' && <GroupActivity id={group.id} openSharing={() => select('sharing')} onMembershipLost={onMembershipLost} />}
+          {section === 'members' && <GroupMembers group={group} isOffline={isOffline} refresh={refresh} />}
+          {section === 'sharing' && <GroupSharing group={group} onMembershipLost={onMembershipLost} onSettingsSaved={reseed} />}
+        </CenteredColumn>
+      </KeyboardAvoidingScreen>
     </ThemedView>
   );
 }

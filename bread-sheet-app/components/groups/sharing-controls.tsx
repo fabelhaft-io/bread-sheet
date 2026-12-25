@@ -1,34 +1,39 @@
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Switch, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
-export function SharingButton({ children, onPress, selected, disabled }: {
-  children: ReactNode; onPress: () => void; selected?: boolean; disabled?: boolean;
+export function SharingButton({ children, onPress, primary, disabled }: {
+  children: ReactNode; onPress: () => void; primary?: boolean; disabled?: boolean;
 }) {
   const colors = Colors[useColorScheme() ?? 'light'];
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ selected, disabled }}
-      disabled={disabled} onPress={onPress} style={[styles.button, selected && { backgroundColor: colors.tint + '22' }]}>
-      <ThemedText style={{ color: colors.tint }}>{children}</ThemedText>
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+      style={[styles.button, { borderColor: colors.tint }, primary && { backgroundColor: colors.tint }, disabled && { opacity: 0.5 }]}>
+      <Text style={[styles.buttonText, { color: primary ? colors.background : colors.tint }]}>{children}</Text>
     </Pressable>
   );
 }
 
-export function SharingSwitch({ label, accessibilityLabel, value, onChange, disabled }: {
-  label: string; accessibilityLabel: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean;
+export function SharingSwitch({ label, badge, accessibilityLabel, value, onChange, disabled }: {
+  label: string; badge?: ReactNode; accessibilityLabel: string; value: boolean;
+  onChange: (value: boolean) => void; disabled?: boolean;
 }) {
   return (
-    <View style={styles.row}>
+    <Pressable style={styles.row} accessibilityRole="switch" accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ checked: value, disabled }} disabled={disabled} onPress={() => onChange(!value)}>
       <ThemedText style={{ flex: 1 }}>{label}</ThemedText>
-      <Switch accessibilityLabel={accessibilityLabel} value={value} onValueChange={onChange}
-        disabled={disabled} style={{ minWidth: 44, minHeight: 44 }} />
-    </View>
+      {badge}
+      <View pointerEvents="none" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <Switch value={value} disabled={disabled} accessible={false} tabIndex={-1} />
+      </View>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  button: { minHeight: 44, minWidth: 44, justifyContent: 'center', paddingHorizontal: 8, borderRadius: 8 },
+  button: { minHeight: 44, justifyContent: 'center', alignItems: 'center', padding: 12, borderWidth: 1, borderRadius: 10 },
+  buttonText: { fontSize: 14, fontWeight: '700' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44 },
 });

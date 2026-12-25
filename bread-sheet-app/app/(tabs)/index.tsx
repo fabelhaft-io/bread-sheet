@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { AddChoiceSheet } from '@/components/add-choice-sheet';
+import { CategoryChipButton } from '@/components/category-chip-button';
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { SegmentedControl, type SegmentedControlOption } from '@/components/segmented-control';
 import { CenteredColumn } from '@/components/responsive/centered-column';
@@ -290,13 +291,11 @@ function CategoryChipRow({
   chips,
   selection,
   onSelect,
-  colors,
   compact,
 }: {
   chips: CategoryChip[];
   selection: CategoryFilterSelection;
   onSelect: (next: CategoryFilterSelection) => void;
-  colors: typeof Colors.light;
   compact: boolean;
 }) {
   return (
@@ -307,22 +306,9 @@ function CategoryChipRow({
       style={[chipRowStyles.container, compact && compactStyles.chipRow]}
       contentContainerStyle={chipRowStyles.content}
     >
-      <TouchableOpacity
-        testID="category-chip-all"
-        accessibilityRole="button"
-        accessibilityState={{ selected: selection.kind === 'all' }}
-        style={[
-          chipRowStyles.chip,
-          selection.kind === 'all' && { backgroundColor: colors.tint + '22', borderColor: colors.tint },
-        ]}
-        onPress={() => onSelect(ALL_FILTER)}
-      >
-        <Text
-          style={[chipRowStyles.chipText, { color: selection.kind === 'all' ? colors.tint : colors.icon }]}
-        >
-          All
-        </Text>
-      </TouchableOpacity>
+      <CategoryChipButton testID="category-chip-all" selected={selection.kind === 'all'} onPress={() => onSelect(ALL_FILTER)}>
+        All
+      </CategoryChipButton>
       {chips.map((chip) => {
         const isUncategorized = chip.id === UNCATEGORIZED_CHIP_ID;
         const next: CategoryFilterSelection = isUncategorized
@@ -332,21 +318,11 @@ function CategoryChipRow({
           (isUncategorized && selection.kind === 'uncategorized') ||
           (selection.kind === 'category' && selection.id === chip.id);
         return (
-          <TouchableOpacity
-            key={chip.id}
+          <CategoryChipButton key={chip.id}
             testID={isUncategorized ? 'category-chip-uncategorized' : `category-chip-${chip.id}`}
-            accessibilityRole="button"
-            accessibilityState={{ selected }}
-            style={[
-              chipRowStyles.chip,
-              selected && { backgroundColor: colors.tint + '22', borderColor: colors.tint },
-            ]}
-            onPress={() => onSelect(next)}
-          >
-            <Text style={[chipRowStyles.chipText, { color: selected ? colors.tint : colors.icon }]}>
-              {chip.name} ({chip.count})
-            </Text>
-          </TouchableOpacity>
+            selected={selected} onPress={() => onSelect(next)}>
+            {`${chip.name} (${chip.count})`}
+          </CategoryChipButton>
         );
       })}
     </ScrollView>
@@ -362,17 +338,6 @@ const chipRowStyles = StyleSheet.create({
     paddingHorizontal: 16,
     gap: 8,
     flexDirection: 'row',
-  },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  chipText: {
-    fontSize: 13,
-    fontWeight: '600',
   },
 });
 
@@ -676,7 +641,6 @@ export default function HomeScreen() {
               chips={categoryChips}
               selection={categoryFilter}
               onSelect={setCategoryFilter}
-              colors={colors}
               compact={compact}
             />
           ) : null}

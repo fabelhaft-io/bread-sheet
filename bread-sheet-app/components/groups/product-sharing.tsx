@@ -1,13 +1,17 @@
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, View, type TextStyle, type ViewStyle } from 'react-native';
 import { useSheetDialogStyle } from '@/components/responsive/sheet-dialog';
+import { IconSymbol } from '@/components/ui/icon-symbol';
 import { ThemedText } from '@/components/themed-text';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { useProductSharing } from '@/hooks/use-product-sharing';
 import { SharingButton, SharingSwitch } from './sharing-controls';
 
-export function ProductSharing({ sharing, submitting }: { sharing: ReturnType<typeof useProductSharing>; submitting: boolean }) {
+export function ProductSharing({ sharing, submitting, rowStyle, labelStyle, textStyle }: {
+  sharing: ReturnType<typeof useProductSharing>; submitting: boolean;
+  rowStyle: ViewStyle; labelStyle: TextStyle; textStyle: TextStyle;
+}) {
   const { groups, selectedIds, change, existing, error, busy } = sharing;
   const dialog = useSheetDialogStyle();
   const colors = Colors[useColorScheme() ?? 'light'];
@@ -19,7 +23,14 @@ export function ProductSharing({ sharing, submitting }: { sharing: ReturnType<ty
 
   return (
     <>
-      <SharingButton onPress={() => setOpen(true)} disabled={submitting}>{label}</SharingButton>
+      <View style={rowStyle}>
+        <ThemedText style={[labelStyle, { color: colors.icon }]}>Sharing</ThemedText>
+        <Pressable style={styles.trigger} accessibilityRole="button" accessibilityState={{ disabled: submitting }}
+          onPress={() => setOpen(true)} disabled={submitting}>
+          <ThemedText style={[textStyle, styles.triggerText, { color: colors.tint }]}>{label}</ThemedText>
+          <IconSymbol name="chevron.right" size={16} color={colors.tint} />
+        </Pressable>
+      </View>
       {!open && error && <ThemedText accessibilityRole="alert">{error}</ThemedText>}
       <Modal visible={open} transparent animationType="fade" onRequestClose={close}>
         <View style={[styles.backdrop, dialog.backdrop]}>
@@ -33,7 +44,7 @@ export function ProductSharing({ sharing, submitting }: { sharing: ReturnType<ty
                 value={selectedIds.includes(group.id)} onChange={(shared) => void change(group.id, shared)} />)}
             </ScrollView>
             {error && <ThemedText accessibilityRole="alert">{error}</ThemedText>}
-            <SharingButton onPress={close}>Done</SharingButton>
+            <SharingButton primary onPress={close}>Done</SharingButton>
           </View>
         </View>
       </Modal>
@@ -42,6 +53,8 @@ export function ProductSharing({ sharing, submitting }: { sharing: ReturnType<ty
 }
 
 const styles = StyleSheet.create({
+  trigger: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  triggerText: { flexShrink: 1, lineHeight: 20 },
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: '#0008' },
   sheet: { maxHeight: '80%', padding: 20, paddingBottom: 32, borderTopLeftRadius: 20, borderTopRightRadius: 20, gap: 8 },
 });

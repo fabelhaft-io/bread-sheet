@@ -28,6 +28,7 @@ export function GroupActivity({ id, openSharing, onMembershipLost }: {
   const [more, setMore] = useState<{ first: ActivityPage; page: ActivityPage }>();
   const [paging, setPaging] = useState(false);
   const [pageError, setPageError] = useState<string>();
+  // A refreshed first page invalidates the previously appended pages.
   const next = more?.first === data ? more?.page : undefined;
   const cursor = next ? next.nextCursor : data?.nextCursor;
 
@@ -62,13 +63,13 @@ export function GroupActivity({ id, openSharing, onMembershipLost }: {
       {message && <ThemedText accessibilityRole="alert">{message}</ThemedText>}
       {isLoading && <ActivityIndicator />}
       {data && !items.length && <>
-        <ThemedText>Nothing shared yet.</ThemedText>
+        <ThemedText>Nothing shared yet. Choose what you share under My sharing.</ThemedText>
         <SharingButton onPress={openSharing}>My sharing</SharingButton>
       </>}
       <ResponsiveGrid gap={10}>
         {items.map((item) => (
           <RatingCard key={item.ratingId} entry={{ ...item, score: item.taste, createdAt: item.sharedAt }}
-            memberName={item.username ?? 'Unnamed member'} theme={theme} bg={colors.background}
+            memberName={item.username ?? 'Unnamed member'} theme={theme} bg={colors.icon + '12'} borderColor={colors.icon + '22'}
             textColor={colors.text} iconColor={colors.icon}
             onPress={() => router.push({ pathname: '/(app)/product/[id]', params: { id: item.product.id } })} />
         ))}

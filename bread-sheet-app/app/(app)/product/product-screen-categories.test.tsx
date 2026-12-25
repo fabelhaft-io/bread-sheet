@@ -148,6 +148,7 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
     await waitFor(() =>
       expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', {
         productId: 'p1',
+        shareGroupIds: [],
         taste: 5,
         comment: undefined,
         categoryId: 'c1',
@@ -190,6 +191,7 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
     await waitFor(() =>
       expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', {
         productId: 'p1',
+        shareGroupIds: [],
         taste: 5,
         comment: undefined,
         categoryId: 'c-new',
@@ -218,6 +220,7 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
     await waitFor(() =>
       expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', {
         productId: 'p1',
+        shareGroupIds: [],
         taste: 5,
         comment: undefined,
       }),
@@ -247,6 +250,7 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
     await waitFor(() =>
       expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', {
         productId: 'p1',
+        shareGroupIds: [],
         taste: 5,
         comment: undefined,
         categoryId: 'c2',
@@ -287,6 +291,7 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
     await waitFor(() =>
       expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', {
         productId: 'p1',
+        shareGroupIds: [],
         taste: 5,
         comment: undefined,
         categoryId: 'c-new',
@@ -354,6 +359,7 @@ describe('ProductScreen — offline seed selection (TICKET-P6-003)', () => {
     await waitFor(() =>
       expect(mockEnqueue).toHaveBeenCalledWith({
         productId: 'p1',
+        shareGroupIds: [],
         taste: 5,
         comment: null,
         seedSlug: 'wine',

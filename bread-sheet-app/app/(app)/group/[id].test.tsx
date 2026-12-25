@@ -3,6 +3,7 @@ import { Dimensions, Platform } from 'react-native';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 
 import { ApiError, NetworkError } from '@/lib/api';
+import { enqueueRating } from '@/lib/offline/outbox';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
 import { groupActivityCache, groupDetailCache, groupsCache, ratingsCache } from '@/lib/offline/caches';
 import type { GroupDetail } from '@/features/groups/types';
@@ -486,7 +487,7 @@ it('starts on Activity, pages by cursor, opens products and replaces pages on re
   expect((await groupActivityCache('g1').read())?.items).toEqual([shareItem]);
   refreshed = true;
   await act(async () => screen.getByTestId("group-activity").props.refreshControl.props.onRefresh());
-  expect(await screen.findByText('Nothing shared yet.')).toBeTruthy();
+  expect(await screen.findByText('Nothing shared yet. Choose what you share under My sharing.')).toBeTruthy();
   expect(screen.queryByText('Older', { exact: false })).toBeNull();
   await fireEvent.press(screen.getAllByText('My sharing')[1]);
   expect(screen.getByText('Share new ratings automatically')).toBeTruthy();
@@ -525,23 +526,60 @@ it('persists individual and bulk shares and rolls back a failed unshare', async 
   const mockPut = api.put as jest.Mock;
   mockUseLocalSearchParams.mockReturnValue({ id: 'g1', section: 'sharing' });
   mockApiGet.mockImplementation(async (path: string) => path.endsWith('/categories')
-    ? [{ id: 'c1', name: 'Bread' }] : path.endsWith('/ratings') ? [breadRating] : detail());
+    ? [{ id: 'c1', name: 'Bread' }, { id: 'c2', name: 'Other' }] : path.endsWith('/ratings') ? [breadRating] : detail());
   mockPut.mockResolvedValue({ sharedCount: 1 });
   const screen = await render(<GroupDetailScreen />);
   const toggle = () => screen.getByLabelText('Share Sourdough with Household');
-  await fireEvent(await screen.findByLabelText('Share Sourdough with Household'), 'valueChange', true);
+  expect(await screen.findByText('9.0')).toBeTruthy();
+  expect(screen.queryByText('Share all Other')).toBeNull();
+  await fireEvent.press(await screen.findByLabelText('Share Sourdough with Household'));
   expect(mockPut).toHaveBeenCalledWith('/api/groups/g1/shares', { mode: 'SELECTED', ratingIds: ['r1'] });
   await waitFor(async () => expect((await ratingsCache.read())?.[0].sharedGroupIds).toEqual(['g1']));
   mockApiDelete.mockRejectedValueOnce(new NetworkError()).mockResolvedValueOnce(undefined);
-  await fireEvent(toggle(), 'valueChange', false);
+  await fireEvent.press(toggle());
   await screen.findByText(/offline/i);
-  expect(toggle().props.value).toBe(true);
-  await fireEvent(toggle(), 'valueChange', false);
+  expect(toggle().props.accessibilityState.checked).toBe(true);
+  await fireEvent.press(toggle());
   expect(mockApiDelete).toHaveBeenCalledWith('/api/groups/g1/shares/r1');
-  await waitFor(() => expect(toggle().props.value).toBe(false));
+  await waitFor(() => expect(toggle().props.accessibilityState.checked).toBe(false));
   for (const [label, body] of [['Share all Bread', { mode: 'CATEGORIES', categories: ['c1'] }], ['Share all', { mode: 'ALL' }]] as const) {
     await fireEvent.press(screen.getByText(label));
     await act(async () => lastConfirm?.onConfirm());
     expect(mockPut).toHaveBeenLastCalledWith('/api/groups/g1/shares', body);
   }
+});
+
+it('keeps the group name and Rename above the sections and explains empty category choices', async () => {
+  mockApiGet.mockImplementation(async (path: string) => path.endsWith('/activity')
+    ? { items: [], nextCursor: null } : path.endsWith('/categories') || path.endsWith('/ratings') ? [] : detail());
+  const screen = await render(<GroupDetailScreen />);
+  const assertHeader = () => {
+    expect(screen.getByTestId('group-detail-name')).toHaveTextContent('Household');
+    expect(screen.getByTestId('group-detail-rename-start')).toBeTruthy();
+  };
+  await screen.findByTestId('group-tab-activity');
+  assertHeader();
+  expect(screen.queryByTestId('group-detail-role')).toBeNull();
+  await fireEvent.press(screen.getByTestId('group-tab-members'));
+  assertHeader();
+  expect(screen.getByTestId('group-detail-role')).toHaveTextContent("You're an admin · 2 members");
+  await fireEvent.press(screen.getByTestId('group-tab-sharing'));
+  assertHeader();
+  expect(screen.queryByTestId('group-detail-role')).toBeNull();
+  await fireEvent.press(screen.getByText('Chosen categories'));
+  expect(screen.getByText("You don't have categories yet. You pick one when you rate something.")).toBeTruthy();
+  expect(mockApiPatch).not.toHaveBeenCalled();
+});
+
+it('shows the queued sharing choice on an unsynced rating', async () => {
+  mockUseLocalSearchParams.mockReturnValue({ id: 'g1', section: 'sharing' });
+  await ratingsCache.write([{ ...breadRating, id: `local:${bread.id}` }]);
+  await enqueueRating({ productId: bread.id, taste: 9, comment: null, shareGroupIds: ['g1'] });
+  mockApiGet.mockImplementation(async (path: string) => path === '/api/groups/g1' ? detail() : []);
+  const screen = await render(<GroupDetailScreen />);
+  const toggle = await screen.findByLabelText('Share Sourdough with Household');
+  await waitFor(() => expect(screen.getByLabelText('Share Sourdough with Household').props.accessibilityState)
+    .toMatchObject({ checked: true, disabled: true }));
+  await fireEvent.press(toggle);
+  expect(api.put).not.toHaveBeenCalled();
 });

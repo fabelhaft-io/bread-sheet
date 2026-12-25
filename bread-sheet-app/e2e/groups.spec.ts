@@ -124,6 +124,9 @@ test('create a group, view its detail, copy/regenerate the invite code, and leav
     }
   });
 
+  await page.route('**/api/users/me/categories', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/groups/e2e-group-1/activity', (route) => route.fulfill({ json: { items: [], nextCursor: null } }));
+
   await page.route('**/api/groups/e2e-group-1/code/regenerate', async (route) => {
     code = 'ZZZZ9999';
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code }) });
@@ -143,6 +146,7 @@ test('create a group, view its detail, copy/regenerate the invite code, and leav
   await page.getByTestId('groups-create-submit').click();
 
   // ── Detail ───────────────────────────────────────────────────────────
+  await page.getByTestId('group-tab-members').click();
   await expect(page.getByTestId('group-detail-screen')).toBeVisible({ timeout: 10_000 });
   await expect(page.getByTestId('group-detail-name')).toHaveText('Household');
   await expect(page.getByTestId('group-detail-code')).toHaveText('ABCD2345');

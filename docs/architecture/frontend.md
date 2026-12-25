@@ -767,8 +767,9 @@ Individual and bulk shares are online-only and update the cached ratings after s
 
 Registered users with groups can review sharing on a product; registered users see cached group
 and Everyone aggregates when available. Counts and highest ratings are displayed only as returned
-by the API. A new rating may override the defaults (`shareGroupIds`, including an empty list);
-the outbox preserves that override across queued edits. Existing shares change only via group
+by the API, below the rating form. Once groups have loaded from cache or network, a new rating
+sends the displayed selection (`shareGroupIds`, including an empty list). The outbox preserves that
+choice across queued edits, and My sharing shows it on the queued rating. Existing shares change only via group
 share endpoints. Optional sharing fields keep older caches readable without a version bump.
 
 **Business logic lives in `features/groups/`**, mirroring `features/categories/`'s split:

@@ -10,15 +10,17 @@ export function ProductRatingsSummary({ summary }: { summary: RatingsSummary | n
   const router = useRouter();
   const theme = useColorScheme() ?? 'light';
   const colors = Colors[theme];
-  if (!summary || (!summary.global && !summary.groups.length)) return null;
+  const global = summary?.global;
+  if (!summary || (global?.average == null && !summary.groups.length)) return null;
   const stats = (average: number, count?: number) => (
     <ThemedText>
-      <ThemedText style={{ color: scoreTextColor(average, theme, 'small') }}>{average}/10</ThemedText>
+      <ThemedText style={{ color: scoreTextColor(average, theme, 'small') }}>{average.toFixed(1)}/10</ThemedText>
       {count !== undefined && ` · ${count} ${count === 1 ? 'rating' : 'ratings'}`}
     </ThemedText>
   );
   return (
     <View style={[styles.card, { borderColor: colors.icon + '44' }]} testID="product-ratings-summary">
+      <ThemedText type="defaultSemiBold">Ratings</ThemedText>
       {summary.groups.map((group) => <Pressable key={group.id} style={styles.row} accessibilityRole="button"
         onPress={() => router.push({ pathname: '/(app)/group/[id]', params: { id: group.id } })}>
         <View style={styles.stats}>
@@ -27,10 +29,10 @@ export function ProductRatingsSummary({ summary }: { summary: RatingsSummary | n
         </View>
         {group.top && <ThemedText>Highest: {group.top.taste} · {group.top.username ?? 'Unnamed member'}</ThemedText>}
       </Pressable>)}
-      {summary.global && <View style={styles.row}>
+      {global?.average != null && <View style={styles.row}>
         <View style={styles.stats}>
           <ThemedText type="defaultSemiBold">Everyone</ThemedText>
-          {stats(summary.global.average, summary.global.count)}
+          {stats(global.average, global.count)}
         </View>
       </View>}
     </View>
@@ -38,7 +40,7 @@ export function ProductRatingsSummary({ summary }: { summary: RatingsSummary | n
 }
 
 const styles = StyleSheet.create({
-  card: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12 },
+  card: { alignSelf: 'stretch', marginTop: 20, borderWidth: 1, borderRadius: 12, padding: 12 },
   stats: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 8 },
   row: { minHeight: 44, paddingVertical: 4, justifyContent: 'center' },
 });

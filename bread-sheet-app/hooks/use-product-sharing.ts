@@ -5,23 +5,21 @@ import { autoShareGroupIds, cacheRatingShares, withRatingShare } from '@/feature
 import type { RatingEntry } from '@/features/ratings/types';
 import { useMyGroups, invalidateMyGroups } from '@/hooks/use-my-groups';
 import { dropGroupFromCaches } from '@/lib/offline/caches';
-import { peekOutbox } from '@/lib/offline/outbox';
 import { getActiveCacheUser } from '@/lib/offline/store';
 
 export function useProductSharing({ userId, productId, categoryId, rating, applyLocalRating, refreshSummary }: {
   userId: string | null; productId: string; categoryId?: string; rating: RatingEntry | null;
   applyLocalRating: (rating: RatingEntry) => void; refreshSummary: () => Promise<void>;
 }) {
-  const { groups, refresh, reseed } = useMyGroups(userId);
+  const { groups, groupsKnown, refresh, reseed } = useMyGroups(userId);
   const [choice, setChoice] = useState<{ userId: string; productId: string; ids: string[] }>();
   const [pending, setPending] = useState<{ id: string; shared: boolean }>();
   const [error, setError] = useState<string>();
   const existing = !!rating && !rating.id.startsWith('local:');
-  const queuedChoice = rating && !existing ? peekOutbox().find((item) => item.productId === productId)?.shareGroupIds : undefined;
-  const explicitChoice = choice?.userId === userId && choice?.productId === productId ? choice.ids : queuedChoice;
-  const shareGroupIds = userId && !existing ? explicitChoice : undefined;
-  const selected = existing ? rating.sharedGroupIds ?? [] : shareGroupIds ?? autoShareGroupIds(groups, categoryId);
-  const selectedIds = pending ? [...selected.filter((id) => id !== pending.id), ...(pending.shared ? [pending.id] : [])] : selected;
+  const explicitChoice = choice?.userId === userId && choice?.productId === productId ? choice.ids : rating?.sharedGroupIds;
+  const selected = existing ? rating.sharedGroupIds ?? [] : explicitChoice ?? autoShareGroupIds(groups, categoryId);
+  const selectedIds = groups.filter(({ id }) => pending?.id === id ? pending.shared : selected.includes(id)).map(({ id }) => id);
+  const shareGroupIds = userId && !existing && groupsKnown ? selectedIds : undefined;
 
   const change = async (id: string, shared: boolean) => {
     if (!userId || pending) return;

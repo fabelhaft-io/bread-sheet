@@ -275,6 +275,7 @@ describe('ProductScreen — offline rating submission (P8-004)', () => {
       productId: PRODUCT.id,
       taste: 5,
       comment: null,
+      shareGroupIds: [],
     });
   });
 
@@ -359,7 +360,7 @@ describe('ProductScreen — sharing', () => {
     });
   });
 
-  it('previews policy for the current category without sending an override', async () => {
+  it('submits the sharing preview for the current category', async () => {
     mockApiPost.mockResolvedValue(rating);
     const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await screen.findByText('Will be shared with: Household, Office');
@@ -368,7 +369,7 @@ describe('ProductScreen — sharing', () => {
     await fireEvent.press(screen.getByTestId('taste-step-plus'));
     await fireEvent.press(screen.getByText('Submit Rating'));
     const [, body] = mockApiPost.mock.calls[0];
-    expect(body).not.toHaveProperty('shareGroupIds');
+    expect(body.shareGroupIds).toEqual(['g1']);
     await waitFor(() => expect(mockApiGet.mock.calls.filter(([path]) => path.endsWith('/ratings/summary'))).toHaveLength(2));
   });
 
@@ -376,8 +377,8 @@ describe('ProductScreen — sharing', () => {
     mockApiPost.mockRejectedValue(new NetworkError());
     const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await fireEvent.press(await screen.findByText('Will be shared with: Household, Office'));
-    await fireEvent(await screen.findByLabelText('Share with Household'), 'valueChange', false);
-    await fireEvent(screen.getByLabelText('Share with Office'), 'valueChange', false);
+    await fireEvent.press(await screen.findByLabelText('Share with Household'));
+    await fireEvent.press(screen.getByLabelText('Share with Office'));
     await fireEvent.press(screen.getByText('Done'));
     await screen.findByText('Not shared with a group');
     await fireEvent.press(screen.getByTestId('taste-step-plus'));
@@ -385,6 +386,37 @@ describe('ProductScreen — sharing', () => {
     await screen.findByTestId('rating-queued-offline');
     expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', expect.objectContaining({ shareGroupIds: [] }));
     expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ shareGroupIds: [] }));
+  });
+
+  it.each([['cached policies', [household], ['g1']], ['cached empty list', [], []], ['unknown groups', null, undefined]] as const)(
+    'queues the displayed sharing choice with %s', async (_name, cachedGroups, expected) => {
+      await productCache('p1').write(PRODUCT);
+      if (cachedGroups) await groupsCache.write([...cachedGroups]);
+      mockApiGet.mockRejectedValue(new NetworkError());
+      mockApiPost.mockRejectedValue(new NetworkError());
+      const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+      if (cachedGroups?.length) await screen.findByText('Will be shared with: Household');
+      await fireEvent.press(await screen.findByTestId('taste-step-plus'));
+      await fireEvent.press(screen.getByText('Submit Rating'));
+      await screen.findByTestId('rating-queued-offline');
+      for (const body of [mockApiPost.mock.calls[0][1], mockEnqueue.mock.calls[0][0]]) {
+        if (expected === undefined) expect(body).not.toHaveProperty('shareGroupIds');
+        else expect(body.shareGroupIds).toEqual(expected);
+      }
+    },
+  );
+
+  it.each([false, true])('hides unavailable global averages (has group rows: %s)', async (hasGroups) => {
+    await productCache('p1').write(PRODUCT);
+    await ratingsSummaryCache('p1').write({ ...summary, global: { average: null }, groups: hasGroups ? summary.groups : [] });
+    mockApiGet.mockRejectedValue(new NetworkError());
+    const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await screen.findByTestId('rating-submit-button');
+    expect(screen.queryByText('Everyone')).toBeNull();
+    if (hasGroups) {
+      expect(await screen.findByText('8.0/10')).toBeTruthy();
+      expect(screen.getByText('Ratings')).toBeTruthy();
+    } else expect(screen.queryByTestId('product-ratings-summary')).toBeNull();
   });
 
   it('updates shares on an existing rating immediately and refreshes the summary', async () => {
@@ -400,14 +432,14 @@ describe('ProductScreen — sharing', () => {
     const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await fireEvent.press(await screen.findByText('Not shared with a group'));
     const toggle = () => screen.getByLabelText('Share with Household');
-    await fireEvent(toggle(), 'valueChange', true);
+    await fireEvent.press(toggle());
     expect(put).toHaveBeenCalledWith('/api/groups/g1/shares', { mode: 'SELECTED', ratingIds: ['r1'] });
     await screen.findByText('Highest: 9 · Jano');
     expect((await ratingsCache.read())?.[0].sharedGroupIds).toEqual(['g1']);
-    await fireEvent(toggle(), 'valueChange', false);
+    await fireEvent.press(toggle());
     await screen.findByText(/appear to be offline/);
-    expect(toggle().props.value).toBe(true);
-    await fireEvent(toggle(), 'valueChange', false);
+    expect(toggle().props.accessibilityState.checked).toBe(true);
+    await fireEvent.press(toggle());
     expect(remove).toHaveBeenLastCalledWith('/api/groups/g1/shares/r1');
     await waitFor(() => expect(screen.queryByText('Highest: 9 · Jano')).toBeNull());
     expect(mockEnqueue).not.toHaveBeenCalled();

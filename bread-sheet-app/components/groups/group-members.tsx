@@ -12,7 +12,6 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 
-import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { Colors } from '@/constants/theme';
 import {
@@ -44,53 +43,11 @@ export function GroupMembers({ group, isOffline, refresh }: {
   const myUserId = session?.user.id ?? null;
   const { compact, scrollProps } = useFitToScreen();
   const isExpanded = useWindowClass().windowClass === 'expanded';
-  const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState('');
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const [renamePending, setRenamePending] = useState(false);
-
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
-
-  const startRename = () => {
-    if (!group) return;
-    setRenameValue(group.name);
-    setRenameError(null);
-    setRenaming(true);
-  };
-
-  const submitRename = async () => {
-    if (!id || renamePending) return;
-    const validation = validateGroupName(renameValue);
-    if (!validation.valid) {
-      setRenameError(validation.message);
-      return;
-    }
-    setRenameError(null);
-    setRenamePending(true);
-    try {
-      await renameGroup(id, validation.name);
-      invalidateMyGroups();
-      await refresh();
-      setRenaming(false);
-    } catch (err) {
-      const message = formatGroupError(err, 'Could not rename the group. Please try again.');
-      if (groupErrorCode(err) === 'group_admin_required') {
-        // No longer an admin: close the form and reload, or the screen would
-        // go on offering admin actions and showing the invite code.
-        setRenaming(false);
-        setActionError(message);
-        void refresh();
-      } else {
-        setRenameError(message);
-      }
-    } finally {
-      setRenamePending(false);
-    }
-  };
 
   const runAction = async (key: string, action: () => Promise<void>) => {
     setActionError(null);
@@ -344,7 +301,6 @@ export function GroupMembers({ group, isOffline, refresh }: {
   );
 
   return (
-    <KeyboardAvoidingScreen headerShown style={styles.flex}>
     <View style={[styles.flex, isExpanded && styles.detailRowWide]}>
       <FlatList
         testID="group-detail-screen"
@@ -362,61 +318,6 @@ export function GroupMembers({ group, isOffline, refresh }: {
                 </Text>
               </View>
             ) : null}
-
-            {renaming ? (
-              <View style={styles.renameBlock}>
-                <TextInput
-                  testID="group-detail-rename-input"
-                  value={renameValue}
-                  onChangeText={(v) => {
-                    setRenameValue(v);
-                    setRenameError(null);
-                  }}
-                  maxLength={41}
-                  autoFocus
-                  style={[styles.input, { color: colors.text, borderColor: colors.icon + '55' }]}
-                />
-                {renameError ? <Text style={styles.errorText}>{renameError}</Text> : null}
-                <View style={styles.inlineActions}>
-                  <TouchableOpacity
-                    testID="group-detail-rename-save"
-                    onPress={() => void submitRename()}
-                    disabled={renamePending}
-                    style={styles.tapTarget}
-                  >
-                    {renamePending ? (
-                      <ActivityIndicator size="small" color={colors.tint} />
-                    ) : (
-                      <Text style={[styles.linkText, { color: colors.tint }]}>Save</Text>
-                    )}
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    testID="group-detail-rename-cancel"
-                    onPress={() => setRenaming(false)}
-                    style={styles.tapTarget}
-                  >
-                    <Text style={[styles.linkText, { color: colors.icon }]}>Cancel</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ) : (
-              <View style={styles.titleRow}>
-                <ThemedText testID="group-detail-name" type="title" style={styles.groupName}>
-                  {group.name}
-                </ThemedText>
-                {isAdmin ? (
-                  <TouchableOpacity
-                    testID="group-detail-rename-start"
-                    onPress={startRename}
-                    style={styles.tapTarget}
-                    accessibilityRole="button"
-                    accessibilityLabel="Rename group"
-                  >
-                    <Text style={[styles.linkText, { color: colors.tint }]}>Rename</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-            )}
 
             <ThemedText testID="group-detail-role" style={[styles.subtleText, { color: colors.icon }]}>
               {isAdmin ? "You're an admin" : "You're a member"} · {group.memberCount} member
@@ -506,7 +407,114 @@ export function GroupMembers({ group, isOffline, refresh }: {
         </View>
       ) : null}
     </View>
-    </KeyboardAvoidingScreen>
+  );
+}
+
+export function GroupTitle({ group, refresh }: { group: GroupDetail; refresh: () => Promise<void> }) {
+  const { id } = group;
+  const isAdmin = group.myRole === 'ADMIN';
+  const colors = Colors[useColorScheme() ?? 'light'];
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [renamePending, setRenamePending] = useState(false);
+
+  const startRename = () => {
+    setRenameValue(group.name);
+    setRenameError(null);
+    setRoleError(null);
+    setRenaming(true);
+  };
+
+  const submitRename = async () => {
+    if (renamePending) return;
+    const validation = validateGroupName(renameValue);
+    if (!validation.valid) {
+      setRenameError(validation.message);
+      return;
+    }
+    setRenameError(null);
+    setRenamePending(true);
+    try {
+      await renameGroup(id, validation.name);
+      invalidateMyGroups();
+      await refresh();
+      setRenaming(false);
+    } catch (err) {
+      const message = formatGroupError(err, 'Could not rename the group. Please try again.');
+      if (groupErrorCode(err) === 'group_admin_required') {
+        // No longer an admin: close the form and reload, or the screen would
+        // go on offering admin actions and showing the invite code.
+        setRenaming(false);
+        setRoleError(message);
+        void refresh();
+      } else {
+        setRenameError(message);
+      }
+    } finally {
+      setRenamePending(false);
+    }
+  };
+
+  return (
+    <>
+      {renaming && isAdmin ? (
+        <View style={styles.renameBlock}>
+          <TextInput
+            testID="group-detail-rename-input"
+            value={renameValue}
+            onChangeText={(v) => {
+              setRenameValue(v);
+              setRenameError(null);
+            }}
+            maxLength={41}
+            autoFocus
+            style={[styles.input, { color: colors.text, borderColor: colors.icon + '55' }]}
+          />
+          {renameError ? <Text style={styles.errorText}>{renameError}</Text> : null}
+          <View style={styles.inlineActions}>
+            <TouchableOpacity
+              testID="group-detail-rename-save"
+              onPress={() => void submitRename()}
+              disabled={renamePending}
+              style={styles.tapTarget}
+            >
+              {renamePending ? (
+                <ActivityIndicator size="small" color={colors.tint} />
+              ) : (
+                <Text style={[styles.linkText, { color: colors.tint }]}>Save</Text>
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              testID="group-detail-rename-cancel"
+              onPress={() => setRenaming(false)}
+              style={styles.tapTarget}
+            >
+              <Text style={[styles.linkText, { color: colors.icon }]}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : (
+        <View style={styles.titleRow}>
+          <ThemedText testID="group-detail-name" type="title" style={styles.groupName}>
+            {group.name}
+          </ThemedText>
+          {isAdmin ? (
+            <TouchableOpacity
+              testID="group-detail-rename-start"
+              onPress={startRename}
+              style={styles.tapTarget}
+              accessibilityRole="button"
+              accessibilityLabel="Rename group"
+            >
+              <Text style={[styles.linkText, { color: colors.tint }]}>Rename</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      )}
+      {roleError && <ThemedText testID="group-detail-action-error" style={styles.errorText}>{roleError}</ThemedText>}
+    </>
   );
 }
 

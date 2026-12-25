@@ -465,7 +465,7 @@ export default function ProductScreen() {
             image: product.image,
           },
           category: optimisticCategory,
-          sharedGroupIds: existingRating?.sharedGroupIds,
+          sharedGroupIds: shareGroupIds ?? existingRating?.sharedGroupIds,
         };
         await enqueue({ productId: product.id, taste: score, comment: trimmed || null, ...categoryFields, ...shareFields });
         await upsertCachedRating(optimistic);
@@ -806,7 +806,6 @@ export default function ProductScreen() {
         ) : null}
       </View>
 
-      {registeredUser && <ProductRatingsSummary summary={ratingsSummary} />}
       <View style={[styles.divider, { backgroundColor: colors.icon + '33' }, sideBySide && styles.hidden]} />
       </View>
 
@@ -897,7 +896,8 @@ export default function ProductScreen() {
           ) : null}
         </View>
 
-        {registeredUser && isRatingResolved && <ProductSharing sharing={sharing} submitting={submitting} />}
+        {registeredUser && isRatingResolved && <ProductSharing sharing={sharing} submitting={submitting}
+          rowStyle={styles.categoryRow} labelStyle={styles.categoryLabel} textStyle={styles.categoryChipText} />}
 
         <TextInput
           testID="rating-comment-input"
@@ -949,6 +949,7 @@ export default function ProductScreen() {
             </Text>
           )}
         </TouchableOpacity>
+        {registeredUser && <ProductRatingsSummary summary={ratingsSummary} />}
       </View>
       </View>
       </View>

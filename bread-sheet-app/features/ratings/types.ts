@@ -45,7 +45,7 @@ export interface UserRating {
 
 export type RatingsSummary = {
   mine: { taste: number; comment: string | null; updatedAt: string } | null;
-  global: { average: number; count?: number } | null;
+  global: { average: number | null; count?: number } | null;
   groups: { id: string; name: string; average: number; count: number;
     top?: { taste: number; userId: string; username: string | null } }[];
 };
