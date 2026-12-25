@@ -1767,6 +1767,87 @@ same gap, and P6-007's `custom_product_name_unique` index will too. Follow-up 1 
       never reproduced live.
 - [x] Locally, `npm test` without the guard var still needs no database.
 
+### [TICKET-P9-015] Screen Improvements: No Accidental 5.0, Readable Score Colour, Smaller Photo, Search CTAs, Guest Wording, Home Chip Rows
+**Goal:** Fix six concrete screen problems found in review: a product nobody has rated shows as
+already rated at 5.0; the product photo pushes the submit button off screen on a typical phone; an
+empty "All products" search is a dead end; the guest account copy claims ratings are "local only"
+when they are stored server-side; Home's two chip-like rows (scope toggle, category filter) look
+like a matching pair when only one of them changes what's searched; and the score badge's colour
+is not checked for contrast against its background. Frontend only, no server change. Explore →
+Groups (brief item 7) is explicitly out of scope — that's TICKET-P6-002 Slice B.
+**Context:** `/home/claude/design-brief.md`, approved by the user 2026-12-25. Branches from
+TICKET-P9-013 (keyboard/reconnect/scan tab), worked concurrently in a separate worktree — this
+ticket avoids that agent's files (`app/(app)/product/gtin/[gtin].tsx`, `hooks/use-outbox.tsx`,
+`hooks/use-cached-resource.ts`, `app/(tabs)/scan.tsx`) and keeps its own diff in
+`app/(app)/product/[id].tsx` deliberately tight, extracting the taste slider and the score-colour
+function into their own files instead of growing that one screen file further.
+**Implementation:**
+- `product/[id].tsx`'s taste state becomes `number | null` (never defaulted to `5`); `null` means
+  "not chosen", and every check (`disabled`, the stepper's bounds, the badge) tests `=== null` /
+  `!== null`, never truthiness, so `0.0` is a valid, distinct, chosen score. The slider (extracted
+  to `components/taste-slider.tsx`) shows a grey `"–/10"` badge and a fully-hidden (not merely dim)
+  filled track while unset, plus a `rating-score-hint` ("Choose a score first") next to a disabled
+  Submit. Dragging, tapping the track, or the new `taste-step-minus`/`taste-step-plus` buttons set a
+  value; − / + from the unset state jump straight to `5.0`. An existing rating still pre-fills.
+  `accessibilityRole="adjustable"` with `accessibilityValue={{ min, max, now, text }}` (`text` is
+  `"Not chosen"` while unset) plus `accessibilityActions` for increment/decrement. The offline
+  submit path is unaffected — the Submit gate is independent of network state.
+- The hero photo shrinks (260px → 140px) and switches `contentFit="cover"` → `"contain"` (whole
+  pack visible, never cropped), in a tinted wrapper so the letterboxing doesn't show as bare
+  background; the placeholder icon shrinks to match. Element order is unchanged — no floating/sticky
+  submit bar, per the brief's explicit instruction; a product with extra lines (description, an
+  "already rated" subtitle) can still require a small scroll, which the brief accepts.
+- A zero-result "All products" search gains two actions — `home-search-add-custom` ("Add
+  "\<query\>""`, routing to `/(app)/add-custom-product` with the query pre-filled via a
+  consumed-once param) and `home-search-scan-barcode` (opens the existing manual-entry sheet) —
+  gated on `hasSettled` for the *current* query (mirroring TICKET-P6-007's `hasSettled` fix for the
+  "Create" button), never shown offline or on a failed search. The existing duplicate-name "Did you
+  mean…?" gate and the guest sign-up gate on `add-custom-product.tsx` are unchanged.
+- `app/(tabs)/profile.tsx`'s guest subtitle and `app/(tabs)/index.tsx`'s Home banner drop the "data
+  is local only" / "don't stay tied to this device" wording (false — ratings are stored
+  server-side under the anonymous user id) for copy describing the real limitation: no credential
+  to sign back in with from another device. The sign-out confirmation warning is unchanged.
+- Home's Mine/All scope toggle renders through a new, reusable `components/segmented-control.tsx`
+  instead of two free-floating pill buttons, keeping the exact same
+  `home-search-scope-mine`/`home-search-scope-all` testIDs. The category chip row
+  (`category-chip-row`) moves from above "My Ratings" to below the heading, so it visually reads as
+  filtering that list rather than as a second scope toggle.
+- New `lib/score-color.ts`: `scoreFillColor(score)` is the pre-existing amber→green gradient,
+  unchanged, kept for the slider's track fill/thumb only. `scoreTextColor(score, theme, size)` is
+  the one shared function colouring a score as **text** (the badge, Home's `ScoreBadge`) — derived
+  from the same gradient via an HSL lightness search until the WCAG contrast ratio against the real
+  screen background (`#fff` light / `#151718` dark) clears 4.5:1 (small text) / 3:1 (large score),
+  checked numerically for every 0.5-step score 0–10, both themes, both sizes.
+**Acceptance Criteria:**
+- [x] A product with no existing rating shows a `"–/10"` badge, an empty (not dimly-filled)
+      slider track, and Submit disabled with a visible "Choose a score first" hint; dragging,
+      tapping the track, or the step buttons set a value, and − / + from the unset state land on
+      `5.0`. `0.0` is reachable and distinguishable from the unset state (verified via a test that
+      does not rely on truthiness). An existing rating still pre-fills. The slider's
+      `accessibilityValue.text` reads `"Not chosen"` while unset. The offline submit path is
+      unaffected.
+- [x] At 412×915 (a stand-in for 1080×2400@420dpi at font scale 1.0, the environment's actual
+      rendering ceiling) a plain packaged product (no description) shows name, score and the
+      Submit button with no scroll required; the hero photo uses `contentFit="contain"` (whole
+      pack visible) at a reduced height; the placeholder icon is reduced to match; no floating or
+      sticky submit bar was added.
+- [x] A zero-result "All products" search — only once that exact query has settled, never while
+      offline or on a failed search — offers `home-search-add-custom` (routes to
+      `add-custom-product` with the query pre-filled) and `home-search-scan-barcode` (opens the
+      manual-entry sheet); the duplicate-name gate and guest sign-up gate on the create screen
+      still fire.
+- [x] The guest subtitle (profile tab) and the Home guest banner no longer claim ratings are
+      local-only/device-tied, and read consistently with each other; the sign-out confirmation
+      copy is unchanged.
+- [x] Home's Mine/All scope control is visually distinct from the category chip row (a segmented
+      control vs. chips) and the chip row renders under the "My Ratings" heading, not above it;
+      `home-search-scope-mine`/`home-search-scope-all` and `category-chip-row` testIDs are
+      unchanged and every existing Playwright/Maestro flow that asserts on them still passes.
+- [x] `scoreTextColor` clears 4.5:1 (small) / 3:1 (large) contrast against the real light and dark
+      screen backgrounds for every 0.5-step score from 0 to 10, verified by a test that computes
+      the ratio numerically (not by eye); the track fill colour is unchanged.
+- [x] `npm run lint`, `npx tsc --noEmit`, `npm test` all pass in `bread-sheet-app/`.
+
 ### [TICKET-P9-014] Fix Unreliable Product Lookups (`GET /api/products/gtin/:gtin`)
 **Goal:** A barcode scan or manual entry for a product not yet cached locally resolves reliably, instead
 of intermittently telling the user "Could not look up this product. Please try again." for a product

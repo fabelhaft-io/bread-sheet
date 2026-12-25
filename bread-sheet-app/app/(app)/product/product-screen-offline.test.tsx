@@ -251,8 +251,11 @@ describe('ProductScreen — offline rating submission (P8-004)', () => {
   it('queues the rating and confirms success rather than showing an error', async () => {
     mockApiPost.mockRejectedValue(new NetworkError());
 
-    const { findByText, findByTestId, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, findByTestId, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    // TICKET-P9-015: no accidental 5.0 — choose a score first (− / + jump to
+    // 5.0 from the unset state).
+    await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
 
     await findByTestId('rating-queued-offline');
@@ -266,8 +269,9 @@ describe('ProductScreen — offline rating submission (P8-004)', () => {
   it('writes the queued rating into the cache so the Home tab shows it immediately', async () => {
     mockApiPost.mockRejectedValue(new NetworkError());
 
-    const { findByText, findByTestId, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, findByTestId, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
     await findByTestId('rating-queued-offline');
 
@@ -286,8 +290,9 @@ describe('ProductScreen — offline rating submission (P8-004)', () => {
       product: { id: 'p1', kind: 'PACKAGED', name: PRODUCT.name, brand: null, image: null },
     });
 
-    const { findByText, getByText, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
 
     await findByText(/Rating Submitted!/i);
@@ -298,8 +303,9 @@ describe('ProductScreen — offline rating submission (P8-004)', () => {
   it('reports a server rejection as an error instead of queueing it', async () => {
     mockApiPost.mockRejectedValue(new ApiError(400, 'taste must be between 0 and 10', {}));
 
-    const { findByText, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
     await findByText('Sourdough Loaf');
+    await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
 
     await findByText(/taste must be between 0 and 10/);

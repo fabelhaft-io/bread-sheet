@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -9,7 +9,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
@@ -60,6 +60,26 @@ export default function AddCustomProductScreen() {
   const [mode, setMode] = useState<Mode>('search');
   const [query, setQuery] = useState('');
   const trimmedQuery = query.trim();
+
+  // TICKET-P9-015: Home's "All products: no results" state can land here
+  // with the query the user already typed, so they don't have to retype it.
+  // Consumed once per arrival (same pattern as the P9-003 scan-injection
+  // seam and the P6-008 `focusSearch` hand-off) — trimmed and clamped to the
+  // 80-char custom-product name cap, since that's what this query could end
+  // up being submitted as. The existing `hasSettled` gate and duplicate
+  // check below are unaffected — this only seeds the search box.
+  const { query: queryParam } = useLocalSearchParams<{ query?: string }>();
+  const consumedQueryParam = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof queryParam !== 'string' || queryParam.length === 0) {
+      consumedQueryParam.current = null;
+      return;
+    }
+    if (consumedQueryParam.current === queryParam) return;
+    consumedQueryParam.current = queryParam;
+    setQuery(queryParam.trim().slice(0, CUSTOM_PRODUCT_NAME_MAX_RAW_CHARS));
+    router.setParams({ query: undefined });
+  }, [queryParam, router]);
 
   const {
     results,

@@ -261,6 +261,79 @@ describe('HomeScreen — All products scope search (TICKET-P6-008 Slice B)', () 
     expect(queryByText(/Prisma/)).toBeNull();
   });
 
+  describe('no-results next steps (TICKET-P9-015)', () => {
+    it('offers "Add" and "Scan or enter a barcode" once the search has settled with no results', async () => {
+      mockSearch.mockResolvedValue({ results: [], nextCursor: null });
+      const { getByTestId, findByTestId } = await render(<HomeScreen />);
+      await fireEvent.press(getByTestId('home-search-scope-all'));
+      await fireEvent.changeText(getByTestId('home-search-input'), 'negroni');
+      await act(async () => {
+        jest.advanceTimersByTime(300);
+      });
+
+      await findByTestId('home-search-empty');
+      const addButton = await findByTestId('home-search-add-custom');
+      expect(addButton).toHaveTextContent(/negroni/);
+      await findByTestId('home-search-scan-barcode');
+
+      await fireEvent.press(addButton);
+      expect(mockRouter.push).toHaveBeenCalledWith({
+        pathname: '/(app)/add-custom-product',
+        params: { query: 'negroni' },
+      });
+    });
+
+    it('opens the manual barcode sheet from "Scan or enter a barcode"', async () => {
+      mockSearch.mockResolvedValue({ results: [], nextCursor: null });
+      const { getByTestId, findByTestId } = await render(<HomeScreen />);
+      await fireEvent.press(getByTestId('home-search-scope-all'));
+      await fireEvent.changeText(getByTestId('home-search-input'), 'negroni');
+      await act(async () => {
+        jest.advanceTimersByTime(300);
+      });
+
+      await fireEvent.press(await findByTestId('home-search-scan-barcode'));
+      // `manual-barcode-sheet` (the RN `Modal`) is present in the tree
+      // regardless of `visible` — `manual-barcode-input` only mounts once
+      // the sheet is actually open, so it's the real signal here.
+      await findByTestId('manual-barcode-input');
+    });
+
+    // F1-style gate (TICKET-P9-015): `isLoading` goes back to `false` for the
+    // whole debounce window before the request for a NEW query has even been
+    // sent — without the `hasSettled` gate, the CTA (and "no results" itself)
+    // would flash against the PREVIOUS query's stale empty results.
+    it('does not show the CTA (or "no results") for a not-yet-settled query', async () => {
+      mockSearch.mockResolvedValueOnce({ results: [], nextCursor: null });
+      const { getByTestId, findByTestId, queryByTestId } = await render(<HomeScreen />);
+      await fireEvent.press(getByTestId('home-search-scope-all'));
+      await fireEvent.changeText(getByTestId('home-search-input'), 'negroni');
+      await act(async () => {
+        jest.advanceTimersByTime(300);
+      });
+      await findByTestId('home-search-empty');
+
+      // New keystroke: still "no results" in the DOM a moment ago, but the
+      // query has changed and the new request hasn't even been dispatched.
+      await fireEvent.changeText(getByTestId('home-search-input'), 'negroni sbagliato');
+      expect(queryByTestId('home-search-empty')).toBeNull();
+      expect(queryByTestId('home-search-add-custom')).toBeNull();
+    });
+
+    it('never offers the CTA while offline, even with zero results', async () => {
+      mockSearch.mockRejectedValue(new NetworkError());
+      const { getByTestId, findByTestId, queryByTestId } = await render(<HomeScreen />);
+      await fireEvent.press(getByTestId('home-search-scope-all'));
+      await fireEvent.changeText(getByTestId('home-search-input'), 'negroni');
+      await act(async () => {
+        jest.advanceTimersByTime(300);
+      });
+
+      await findByTestId('home-search-offline');
+      expect(queryByTestId('home-search-add-custom')).toBeNull();
+    });
+  });
+
   describe('scan tab hand-off', () => {
     it('switches to the All-products scope when arriving with ?focusSearch=all, consuming the param exactly once', async () => {
       mockParams = { focusSearch: 'all' };

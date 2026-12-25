@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,17 +9,11 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { scheduleOnRN } from 'react-native-worklets';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-} from 'react-native-reanimated';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { TasteSlider } from '@/components/taste-slider';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { CategoryPickerSheet, type PickerActionResult } from '@/components/category-picker-sheet';
@@ -45,297 +38,6 @@ import type { PendingEdit, ProductDetail } from '@/features/products/types';
 import type { RatingEntry } from '@/features/ratings/types';
 
 type Product = ProductDetail;
-
-// ─── Taste Score Colour ───────────────────────────────────────────────────────
-// Interpolates amber → green as score rises 0 → 10
-function scoreColor(score: number): string {
-  const t = score / 10; // 0..1
-  if (t < 0.5) {
-    // amber (#f5a623) → yellow (#f0d060)
-    const r = Math.round(245 + (240 - 245) * (t / 0.5));
-    const g = Math.round(166 + (208 - 166) * (t / 0.5));
-    const b = Math.round(35 + (96 - 35) * (t / 0.5));
-    return `rgb(${r},${g},${b})`;
-  } else {
-    // yellow → green (#4caf50)
-    const u = (t - 0.5) / 0.5;
-    const r = Math.round(240 + (76 - 240) * u);
-    const g = Math.round(208 + (175 - 208) * u);
-    const b = Math.round(96 + (80 - 96) * u);
-    return `rgb(${r},${g},${b})`;
-  }
-}
-
-// ─── TasteSlider ──────────────────────────────────────────────────────────────
-//
-// UX design:
-//   • Large score badge front and centre
-//   • Horizontal draggable track (snaps to 0.5) — tap anywhere to jump
-//   • –0.5 / +0.5 stepper buttons for fine control
-//   • Filled track colour transitions amber → green
-//   • Tick marks at whole numbers
-//
-// Gesture implementation uses react-native-gesture-handler so the iOS back
-// swipe and the vertical ScrollView are disambiguated at the native level
-// (failOffsetY / activeOffsetX), eliminating the race that PanResponder lost.
-//
-function TasteSlider({ value, onChange }: { value: number; onChange: (v: number) => void }) {
-  const TRACK_WIDTH = 280;
-  const MIN = 0;
-  const MAX = 10;
-  const STEP = 0.5;
-
-  // Thumb pixel position drives both the fill width and thumb left offset.
-  const thumbX = useSharedValue((value / MAX) * TRACK_WIDTH);
-  // Captured at gesture start so onUpdate can add translationX to the
-  // original position rather than accumulating deltas frame-by-frame.
-  const startThumbX = useSharedValue(0);
-
-  // Keep thumb in sync when value changes from the stepper buttons.
-  // The 0.5 px guard skips redundant springs while the user is dragging
-  // (drag already positions thumbX; the onChange → re-render → effect cycle
-  // would otherwise fire a spring to the exact position it's already at).
-  useEffect(() => {
-    const target = (value / MAX) * TRACK_WIDTH;
-    if (Math.abs(thumbX.value - target) > 0.5) {
-      thumbX.value = withSpring(target, { damping: 15, stiffness: 180 });
-    }
-  }, [value, thumbX]);
-
-  const snap = (raw: number) => {
-    const clamped = Math.max(MIN, Math.min(MAX, raw));
-    return Math.round(clamped / STEP) * STEP;
-  };
-
-  const step = (dir: 1 | -1) => {
-    onChange(snap(value + dir * STEP));
-  };
-
-  // Pan: only activates after clearly horizontal movement; fails on vertical
-  // movement so the ScrollView and iOS back gesture win those races.
-  const panGesture = Gesture.Pan()
-    .activeOffsetX([-8, 8])
-    .failOffsetY([-8, 8])
-    .onBegin(() => {
-      startThumbX.value = thumbX.value;
-    })
-    .onUpdate((e) => {
-      const px = Math.max(0, Math.min(TRACK_WIDTH, startThumbX.value + e.translationX));
-      // Writing a Reanimated shared value inside a worklet is the intended API;
-      // react-hooks/immutability doesn't model shared values and false-positives here.
-      // eslint-disable-next-line react-hooks/immutability
-      thumbX.value = px;
-      const snapped = Math.round(Math.max(MIN, Math.min(MAX, (px / TRACK_WIDTH) * MAX)) / STEP) * STEP;
-      scheduleOnRN(onChange, snapped);
-    });
-
-  // Tap: jumps to the tapped position with a snappy spring.
-  const tapGesture = Gesture.Tap()
-    .onEnd((e) => {
-      const px = Math.max(0, Math.min(TRACK_WIDTH, e.x));
-      // eslint-disable-next-line react-hooks/immutability -- Reanimated shared-value write in a worklet
-      thumbX.value = withSpring(px, { damping: 25, stiffness: 300 });
-      const snapped = Math.round(Math.max(MIN, Math.min(MAX, (px / TRACK_WIDTH) * MAX)) / STEP) * STEP;
-      scheduleOnRN(onChange, snapped);
-    });
-
-  // Race: the first to activate wins — pan for drags, tap for short presses.
-  const gesture = Gesture.Race(panGesture, tapGesture);
-
-  const fillStyle = useAnimatedStyle(() => ({ width: thumbX.value }));
-  const thumbStyle = useAnimatedStyle(() => ({ left: thumbX.value }));
-
-  const color = scoreColor(value);
-
-  return (
-    <View style={sliderStyles.container}>
-      {/* Score badge */}
-      <View style={[sliderStyles.badge, { borderColor: color }]}>
-        <Text style={[sliderStyles.scoreText, { color }]}>
-          {value % 1 === 0 ? value.toFixed(1) : value.toString()}
-        </Text>
-        <Text style={sliderStyles.outOfText}>/10</Text>
-      </View>
-
-      {/* Stepper row */}
-      <View style={sliderStyles.stepperRow}>
-        <TouchableOpacity
-          style={[sliderStyles.stepBtn, value <= MIN && sliderStyles.stepBtnDisabled]}
-          onPress={() => step(-1)}
-          disabled={value <= MIN}
-          hitSlop={12}
-        >
-          <Text style={[sliderStyles.stepBtnText, value <= MIN && sliderStyles.stepBtnTextDisabled]}>−</Text>
-        </TouchableOpacity>
-
-        {/* Track — wrapped in a taller hit-area view so the thumb's visual
-            overflow is also touchable (track itself is only 8 px tall). */}
-        <GestureDetector gesture={gesture}>
-          <View style={sliderStyles.trackHitArea}>
-            <View style={sliderStyles.track}>
-              {/* Fill */}
-              <Animated.View
-                pointerEvents="none"
-                style={[sliderStyles.trackFill, fillStyle, { backgroundColor: color }]}
-              />
-              {/* Tick marks at whole numbers */}
-              {Array.from({ length: 11 }, (_, i) => i).map((n) => (
-                <View
-                  key={n}
-                  style={[
-                    sliderStyles.tick,
-                    { left: (n / MAX) * TRACK_WIDTH - 1 },
-                    n <= value && sliderStyles.tickFilled,
-                  ]}
-                />
-              ))}
-              {/* Thumb */}
-              <Animated.View
-                pointerEvents="none"
-                style={[sliderStyles.thumb, thumbStyle, { backgroundColor: color }]}
-              />
-            </View>
-          </View>
-        </GestureDetector>
-
-        <TouchableOpacity
-          style={[sliderStyles.stepBtn, value >= MAX && sliderStyles.stepBtnDisabled]}
-          onPress={() => step(1)}
-          disabled={value >= MAX}
-          hitSlop={12}
-        >
-          <Text style={[sliderStyles.stepBtnText, value >= MAX && sliderStyles.stepBtnTextDisabled]}>+</Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Scale labels */}
-      <View style={sliderStyles.labelsRow}>
-        <Text style={sliderStyles.labelText}>0</Text>
-        <Text style={sliderStyles.labelText}>5</Text>
-        <Text style={sliderStyles.labelText}>10</Text>
-      </View>
-    </View>
-  );
-}
-
-const THUMB_SIZE = 24;
-const TRACK_HEIGHT = 8;
-
-const sliderStyles = StyleSheet.create({
-  container: {
-    alignItems: 'center',
-    gap: 20,
-    paddingVertical: 8,
-  },
-  badge: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    borderWidth: 3,
-    borderRadius: 20,
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    gap: 4,
-  },
-  scoreText: {
-    fontSize: 52,
-    fontWeight: '800',
-    lineHeight: 56,
-    letterSpacing: -1,
-  },
-  outOfText: {
-    fontSize: 18,
-    fontWeight: '500',
-    color: '#999',
-    marginBottom: 8,
-  },
-  stepperRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  stepBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#f0ece4',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stepBtnDisabled: {
-    opacity: 0.35,
-  },
-  stepBtnText: {
-    fontSize: 24,
-    fontWeight: '600',
-    color: '#555',
-    lineHeight: 28,
-  },
-  stepBtnTextDisabled: {
-    color: '#aaa',
-  },
-  // Taller transparent wrapper so the thumb's visual overflow is touchable.
-  // The track itself is only 8 px tall, which is too narrow to tap reliably.
-  trackHitArea: {
-    width: 280,
-    height: THUMB_SIZE + 20,
-    justifyContent: 'center',
-    overflow: 'visible',
-  },
-  track: {
-    width: 280,
-    height: TRACK_HEIGHT,
-    borderRadius: TRACK_HEIGHT / 2,
-    backgroundColor: '#e0ddd8',
-    justifyContent: 'center',
-    overflow: 'visible',
-  },
-  trackFill: {
-    position: 'absolute',
-    height: TRACK_HEIGHT,
-    borderRadius: TRACK_HEIGHT / 2,
-    left: 0,
-  },
-  tick: {
-    position: 'absolute',
-    width: 2,
-    height: TRACK_HEIGHT + 4,
-    borderRadius: 1,
-    backgroundColor: '#c8c4bc',
-    top: -2,
-  },
-  tickFilled: {
-    backgroundColor: 'rgba(255,255,255,0.6)',
-  },
-  thumb: {
-    position: 'absolute',
-    width: THUMB_SIZE,
-    height: THUMB_SIZE,
-    borderRadius: THUMB_SIZE / 2,
-    marginLeft: -(THUMB_SIZE / 2),
-    top: -(THUMB_SIZE - TRACK_HEIGHT) / 2,
-    elevation: 4,
-    ...Platform.select({
-      web: { boxShadow: '0px 2px 4px rgba(0,0,0,0.18)' },
-      default: {
-        shadowColor: '#000',
-        shadowOpacity: 0.18,
-        shadowOffset: { width: 0, height: 2 },
-        shadowRadius: 4,
-      },
-    }),
-  },
-  labelsRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    width: 280,
-    marginTop: -8,
-  },
-  labelText: {
-    fontSize: 12,
-    color: '#aaa',
-    fontWeight: '500',
-  },
-});
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 
@@ -401,7 +103,10 @@ export default function ProductScreen() {
 
   const { rating: existingRating, applyLocalRating } = useMyRating(userId, id);
 
-  const [taste, setTaste] = useState(5);
+  // TICKET-P9-015: `null` means "not chosen yet" — a product nobody has
+  // rated must never look already rated at the midpoint. 0 is a valid,
+  // distinct, chosen score and is never tested for truthiness.
+  const [taste, setTaste] = useState<number | null>(null);
   const [comment, setComment] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -409,6 +114,10 @@ export default function ProductScreen() {
   // Captured at submit time: applying the new rating locally would otherwise
   // make a first-time submission report itself as an update.
   const [submittedAsUpdate, setSubmittedAsUpdate] = useState(false);
+  // The score shown on the success card — captured at submit time rather
+  // than read live off `taste` (TICKET-P9-015: `taste` is `number | null`,
+  // and this is always non-null once `submitted` is true).
+  const [submittedScore, setSubmittedScore] = useState(0);
   const [queuedOffline, setQueuedOffline] = useState(false);
   const [imageError, setImageError] = useState(false);
 
@@ -435,15 +144,36 @@ export default function ProductScreen() {
     router.setParams({ focusRating: undefined });
   }, [focusRating, router]);
 
-  // Pre-fill from the cached rating. Anonymous sessions are included (P8-003):
-  // their ratings are stored server-side under their anonymous user id, and now
+  // Anonymous sessions are included in the pre-fill below (P8-003): their
+  // ratings are stored server-side under their anonymous user id, and now
   // that the session survives a restart it is the same id tomorrow.
   const prefilledFor = useRef<string | null>(null);
+
+  // Reset when moving between products (TICKET-P9-015), BEFORE the prefill
+  // effect below — effects run in declaration order within the same commit,
+  // and this one has to run first so a same-commit prefill of the *new*
+  // product's existing rating isn't immediately wiped out again. Expo Router
+  // reuses this same screen instance across some navigations — most notably
+  // the soft-duplicate "did you mean…?" replace and the gtin resolver's
+  // cache-hit replace — rather than unmounting and remounting it, so without
+  // this a never-rated product could inherit the previous product's chosen
+  // score instead of starting unset.
+  const prevId = useRef(id);
+  useEffect(() => {
+    if (prevId.current === id) return;
+    prevId.current = id;
+    setTaste(null);
+    setComment('');
+    prefilledFor.current = null;
+  }, [id]);
+
+  // Pre-fill from the cached rating. It can arrive after the user has already
+  // started (cold cache), and must then never replace what they entered.
   useEffect(() => {
     if (!existingRating || prefilledFor.current === existingRating.id) return;
     prefilledFor.current = existingRating.id;
-    setTaste(existingRating.taste);
-    setComment(existingRating.comment ?? '');
+    setTaste((current) => current ?? existingRating.taste);
+    setComment((current) => current || (existingRating.comment ?? ''));
   }, [existingRating]);
 
   // ─── Category (TICKET-P6-003) ───────────────────────────────────────────
@@ -640,10 +370,15 @@ export default function ProductScreen() {
   }, [router]);
 
   const handleSubmit = useCallback(async () => {
-    if (!product || submitting) return;
+    // TICKET-P9-015: `taste === null` means no score has been chosen yet —
+    // the submit button is disabled in that state (defence in depth here,
+    // since no request may ever carry a score the user didn't choose).
+    if (!product || submitting || taste === null) return;
+    const score = taste;
     setSubmitError(null);
     setSubmitting(true);
     setSubmittedAsUpdate(existingRating !== null);
+    setSubmittedScore(score);
     const trimmed = comment.trim();
     // TICKET-P6-003: omitted entirely when the user never touched category
     // (leaves an existing rating's category unchanged, per the backend
@@ -652,7 +387,7 @@ export default function ProductScreen() {
     try {
       const saved = await api.post<RatingEntry>('/api/ratings', {
         productId: product.id,
-        taste,
+        taste: score,
         comment: trimmed || undefined,
         ...categoryFields,
       });
@@ -680,8 +415,8 @@ export default function ProductScreen() {
             : null;
         const optimistic: RatingEntry = {
           id: existingRating?.id ?? `local:${product.id}`,
-          score: taste,
-          taste,
+          score,
+          taste: score,
           comment: trimmed || null,
           createdAt: new Date().toISOString(),
           product: {
@@ -693,7 +428,7 @@ export default function ProductScreen() {
           },
           category: optimisticCategory,
         };
-        await enqueue({ productId: product.id, taste, comment: trimmed || null, ...categoryFields });
+        await enqueue({ productId: product.id, taste: score, comment: trimmed || null, ...categoryFields });
         await upsertCachedRating(optimistic);
         applyLocalRating(optimistic);
         setQueuedOffline(true);
@@ -801,7 +536,7 @@ export default function ProductScreen() {
               : 'Rating Submitted!'}
         </ThemedText>
         <ThemedText style={styles.successSubtitle}>
-          You gave it a {taste % 1 === 0 ? taste.toFixed(1) : taste}/10 for taste.
+          You gave it a {submittedScore % 1 === 0 ? submittedScore.toFixed(1) : submittedScore}/10 for taste.
         </ThemedText>
         {queuedOffline ? (
           <ThemedText testID="rating-queued-offline" style={styles.successSubtitle}>
@@ -838,15 +573,21 @@ export default function ProductScreen() {
         {...scrollProps}
       >
       {product?.image && !imageError ? (
-        // `memory-disk` is what makes the hero shot render on an offline
-        // launch — RN's own Image keeps nothing across restarts (P8-002).
-        <Image
-          source={{ uri: product.image }}
-          style={styles.heroImage}
-          contentFit="cover"
-          cachePolicy="memory-disk"
-          onError={() => setImageError(true)}
-        />
+        // TICKET-P9-015: `contain`, not `cover` — the whole pack should be
+        // visible, never cropped — on a `heroImageWrap` backdrop so
+        // letterboxing around a non-matching aspect ratio blends in: white in
+        // light mode, because most product photos have a white background. `memory-disk` is what makes the hero shot render
+        // on an offline launch — RN's own Image keeps nothing across
+        // restarts (P8-002).
+        <View style={[styles.heroImageWrap, { backgroundColor: colorScheme === 'dark' ? colors.icon + '11' : '#fff' }]}>
+          <Image
+            source={{ uri: product.image }}
+            style={styles.heroImage}
+            contentFit="contain"
+            cachePolicy="memory-disk"
+            onError={() => setImageError(true)}
+          />
+        </View>
       ) : (
         <View style={[styles.heroPlaceholder, { backgroundColor: colors.icon + '22' }]}>
           <Text style={styles.placeholderIcon}>🍞</Text>
@@ -1031,7 +772,7 @@ export default function ProductScreen() {
             : 'Drag the slider or use − / + to set your score.'}
         </ThemedText>
 
-        <TasteSlider value={taste} onChange={setTaste} />
+        <TasteSlider value={taste} onChange={setTaste} theme={colorScheme} />
 
         {/*
           Category row (TICKET-P6-003) — the user's own label for this
@@ -1134,20 +875,26 @@ export default function ProductScreen() {
         ) : null}
 
         <TouchableOpacity
+          testID="rating-submit-button"
           style={[
             styles.button,
             compact && compactStyles.button,
             { backgroundColor: colors.tint },
-            submitting && styles.buttonDisabled,
+            (submitting || taste === null) && styles.buttonDisabled,
           ]}
           onPress={handleSubmit}
-          disabled={submitting}
+          disabled={submitting || taste === null}
         >
           {submitting ? (
             <ActivityIndicator color={colors.background} size="small" />
           ) : (
-            <Text style={[styles.buttonText, { color: colors.background }]}>
-              {isUpdate ? 'Update Rating' : 'Submit Rating'}
+            // While disabled the button says why; a line above it would push
+            // it off the screen (TICKET-P9-015).
+            <Text
+              testID={taste === null ? 'rating-score-hint' : undefined}
+              style={[styles.buttonText, { color: colors.background }]}
+            >
+              {taste === null ? 'Choose a score first' : isUpdate ? 'Update Rating' : 'Submit Rating'}
             </Text>
           )}
         </TouchableOpacity>
@@ -1179,18 +926,28 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingBottom: 40,
   },
+  // TICKET-P9-015: shrunk from 260 so a normal product's name, score and
+  // submit button fit a 1080×2400@420dpi (≈412×915dp) screen at font scale
+  // 1.0 without scrolling, or as near as possible — the single biggest
+  // fixed-height element on the screen, and the one the brief calls out by
+  // name. `heroImageWrap` holds the backdrop colour that shows through the
+  // `contain` fit's letterboxing; `heroImage` itself just fills it.
+  heroImageWrap: {
+    width: '100%',
+    height: 140,
+  },
   heroImage: {
     width: '100%',
-    height: 260,
+    height: '100%',
   },
   heroPlaceholder: {
     width: '100%',
-    height: 260,
+    height: 140,
     alignItems: 'center',
     justifyContent: 'center',
   },
   placeholderIcon: {
-    fontSize: 80,
+    fontSize: 44,
   },
   infoSection: {
     padding: 20,
@@ -1291,7 +1048,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   buttonDisabled: {
-    opacity: 0.6,
+    // The label is an instruction, so it has to stay readable (3.3:1).
+    opacity: 0.8,
   },
   buttonText: {
     fontSize: 16,

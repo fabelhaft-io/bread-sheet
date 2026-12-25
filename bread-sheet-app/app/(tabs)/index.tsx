@@ -18,6 +18,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { AddChoiceSheet } from '@/components/add-choice-sheet';
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
+import { SegmentedControl, type SegmentedControlOption } from '@/components/segmented-control';
 import { SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
 import {
@@ -43,17 +44,20 @@ import { api } from '@/lib/api';
 import { categoryFilterCache, ratingsCache, reconcileRatingsWithOutbox } from '@/lib/offline/caches';
 import { peekOutbox } from '@/lib/offline/outbox';
 import { formatApiError, OFFLINE_MESSAGE } from '@/lib/format-error';
+import { scoreTextColor, type ScoreTheme } from '@/lib/score-color';
 
 /** TICKET-P6-008 — the search bar's scope toggle. Defaults to "Mine". */
 type SearchScope = 'mine' | 'all';
 
 // ─── Small helpers ────────────────────────────────────────────────────────────
 
-// Displays a compact taste score badge, e.g. "7.5"
-function ScoreBadge({ score }: { score: number }) {
+// Displays a compact taste score badge, e.g. "7.5". TICKET-P9-015: colour
+// comes from the shared `scoreTextColor` (the same function the product
+// screen's slider badge uses) so both places stay WCAG-safe against the
+// card background they actually sit on (`colors.background`).
+function ScoreBadge({ score, theme }: { score: number; theme: ScoreTheme }) {
   const label = score % 1 === 0 ? score.toFixed(1) : score.toString();
-  // amber below 5, green above 7, yellow in-between
-  const color = score >= 7 ? '#4caf50' : score >= 5 ? '#f0c040' : '#f5a623';
+  const color = scoreTextColor(score, theme, 'small');
   return (
     <View style={[badgeStyles.pill, { borderColor: color }]}>
       <Text style={[badgeStyles.text, { color }]}>{label}</Text>
@@ -154,6 +158,7 @@ function RatingCard({
   textColor,
   iconColor,
   pendingSync,
+  theme,
   onPress,
 }: {
   entry: RatingEntry;
@@ -162,6 +167,7 @@ function RatingCard({
   iconColor: string;
   /** The rating is still sitting in the offline outbox (P8-004). */
   pendingSync: boolean;
+  theme: ScoreTheme;
   onPress: () => void;
 }) {
   return (
@@ -177,7 +183,7 @@ function RatingCard({
           </Text>
         ) : null}
         <View style={cardStyles.scoreRow}>
-          <ScoreBadge score={entry.score} />
+          <ScoreBadge score={entry.score} theme={theme} />
           <Text style={[cardStyles.time, { color: iconColor }]}>{relativeTime(entry.createdAt)}</Text>
           {pendingSync ? (
             <Text testID={`rating-pending-sync-${entry.product.id}`} style={cardStyles.pendingSync}>
@@ -326,41 +332,28 @@ function SearchBar({
         accessibilityLabel="Search products"
         returnKeyType="search"
       />
-      <View style={searchStyles.scopeRow}>
-        <TouchableOpacity
-          testID="home-search-scope-mine"
-          accessibilityRole="button"
-          accessibilityState={{ selected: scope === 'mine' }}
-          style={[
-            searchStyles.scopePill,
-            scope === 'mine' && { backgroundColor: colors.tint + '22', borderColor: colors.tint },
-          ]}
-          onPress={() => onChangeScope('mine')}
-        >
-          <Text
-            style={[searchStyles.scopeText, { color: scope === 'mine' ? colors.tint : colors.icon }]}
-          >
-            Mine
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          testID="home-search-scope-all"
-          accessibilityRole="button"
-          accessibilityState={{ selected: scope === 'all' }}
-          style={[
-            searchStyles.scopePill,
-            scope === 'all' && { backgroundColor: colors.tint + '22', borderColor: colors.tint },
-          ]}
-          onPress={() => onChangeScope('all')}
-        >
-          <Text style={[searchStyles.scopeText, { color: scope === 'all' ? colors.tint : colors.icon }]}>
-            All products
-          </Text>
-        </TouchableOpacity>
-      </View>
+      {/*
+        TICKET-P9-015: a proper segmented control, not two free pills that
+        used to look almost identical to the category chip row beneath them
+        — ≥44px touch height, same testIDs the Playwright/Maestro flows
+        already rely on.
+      */}
+      <SegmentedControl
+        options={SCOPE_OPTIONS}
+        value={scope}
+        onChange={onChangeScope}
+        tint={colors.tint}
+        iconColor={colors.icon}
+        backgroundColor={colors.icon + '14'}
+      />
     </View>
   );
 }
+
+const SCOPE_OPTIONS: SegmentedControlOption<SearchScope>[] = [
+  { value: 'mine', label: 'Mine', testID: 'home-search-scope-mine' },
+  { value: 'all', label: 'All products', testID: 'home-search-scope-all' },
+];
 
 const searchStyles = StyleSheet.create({
   container: {
@@ -374,21 +367,6 @@ const searchStyles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     fontSize: 15,
-  },
-  scopeRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  scopePill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  scopeText: {
-    fontSize: 13,
-    fontWeight: '600',
   },
 });
 
@@ -464,7 +442,7 @@ function CategoryChipRow({
       testID="category-chip-row"
       horizontal
       showsHorizontalScrollIndicator={false}
-      style={[chipRowStyles.container, compact && compactStyles.searchContainer]}
+      style={[chipRowStyles.container, compact && compactStyles.chipRow]}
       contentContainerStyle={chipRowStyles.content}
     >
       <TouchableOpacity
@@ -514,8 +492,9 @@ function CategoryChipRow({
 }
 
 const chipRowStyles = StyleSheet.create({
+  // Sits between the "My ratings" heading (which brings its own bottom gap) and the first card.
   container: {
-    marginTop: 12,
+    marginBottom: 12,
   },
   content: {
     paddingHorizontal: 16,
@@ -694,6 +673,7 @@ export default function HomeScreen() {
     isOffline: searchOffline,
     error: searchError,
     loadMore: searchLoadMore,
+    hasSettled: searchHasSettled,
   } = useProductSearch(searchQuery, searchScope === 'all');
 
   const handleScroll = useCallback(
@@ -779,7 +759,10 @@ export default function HomeScreen() {
             onPress={() => router.push('/(account)/upgrade')}
           >
             <Text style={[styles.guestBannerText, { color: colors.tint }]}>
-              Create an account so these ratings don&apos;t stay tied to this device →
+              {/* TICKET-P9-015: consistent with the profile tab's guest copy —
+                  ratings are already on the server, just reachable only from
+                  this phone until there's an account to sign into elsewhere. */}
+              Create an account so your ratings can be reached from more than this phone →
             </Text>
           </TouchableOpacity>
         )}
@@ -818,6 +801,12 @@ export default function HomeScreen() {
 
       {searchScope === 'mine' ? (
         <>
+          {/* My Ratings — TICKET-P9-015: the category chip row moves under
+              this heading (it filters the list below it, not the search
+              scope above), so the two chip-shaped rows no longer look like
+              one blurred-together control. */}
+          <SectionHeader title="My Ratings" compact={compact} />
+
           {/* Category chips (TICKET-P6-003) — only once there is something to
               filter; an empty list has no categories to show a chip for. */}
           {ratings && ratings.length > 0 ? (
@@ -829,9 +818,6 @@ export default function HomeScreen() {
               compact={compact}
             />
           ) : null}
-
-          {/* My Ratings */}
-          <SectionHeader title="My Ratings" compact={compact} />
 
           {loadingRatings ? (
             <View style={[styles.loadingRow, compact && compactStyles.loadingRow]}>
@@ -883,6 +869,7 @@ export default function HomeScreen() {
                 textColor={colors.text}
                 iconColor={colors.icon}
                 pendingSync={isQueued(entry.product.id)}
+                theme={colorScheme}
                 onPress={() => router.push(`/(app)/product/${entry.product.id}`)}
               />
             ))
@@ -946,13 +933,58 @@ export default function HomeScreen() {
               message={formatApiError(searchError, 'Could not search products.')}
               color={colors.icon}
             />
+          ) : !searchHasSettled ? (
+            // The debounce window after a keystroke: `searchLoading` has
+            // gone back to `false` already but the request for *this* query
+            // hasn't been sent yet, so `searchResults` is still whatever the
+            // previous query left behind. Showing the spinner here (same as
+            // `searchLoading` above) rather than falling through to "no
+            // results" / the results list is what keeps the "Add" CTA below
+            // from ever appearing against a stale or not-yet-settled search
+            // (TICKET-P9-015 — mirrors the add-custom-product screen's own
+            // `hasSettled` gate, review finding F1).
+            <View style={[styles.loadingRow, compact && compactStyles.loadingRow]}>
+              <ActivityIndicator size="small" color={colors.tint} />
+            </View>
           ) : searchResults.length === 0 ? (
-            <EmptyState
-              testID="home-search-empty"
-              icon="🤷"
-              message={`No products found for “${trimmedQuery}”.`}
-              color={colors.icon}
-            />
+            <View testID="home-search-empty">
+              <EmptyState
+                icon="🤷"
+                message={`No products found for “${trimmedQuery}”.`}
+                color={colors.icon}
+              />
+              {/*
+                TICKET-P9-015 — offer a next step rather than a dead end.
+                Gated on `searchHasSettled` (guaranteed true in this branch)
+                and never shown offline/on error, since those have their own
+                branches above this one.
+              */}
+              <View style={[styles.noResultsActions, compact && compactStyles.noResultsActions]}>
+                <TouchableOpacity
+                  testID="home-search-add-custom"
+                  style={[styles.noResultsButton, { borderColor: colors.tint }]}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(app)/add-custom-product',
+                      params: { query: trimmedQuery },
+                    })
+                  }
+                >
+                  <Text style={[styles.noResultsButtonText, { color: colors.tint }]}>
+                    Add “{trimmedQuery}”
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  testID="home-search-scan-barcode"
+                  style={styles.noResultsSecondary}
+                  onPress={() => setManualVisible(true)}
+                >
+                  <Text style={[styles.noResultsSecondaryText, { color: colors.icon }]}>
+                    Scan or enter a barcode
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
           ) : (
             <>
               {searchResults.map((result) => (
@@ -1077,6 +1109,32 @@ const styles = StyleSheet.create({
   bottomPad: {
     height: 32,
   },
+  // TICKET-P9-015 — the "All products: no results" next-step actions.
+  noResultsActions: {
+    marginHorizontal: 16,
+    marginTop: 4,
+    gap: 8,
+    alignItems: 'center',
+  },
+  noResultsButton: {
+    alignSelf: 'stretch',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  noResultsButtonText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  noResultsSecondary: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  noResultsSecondaryText: {
+    fontSize: 14,
+    fontWeight: '500',
+  },
 });
 
 /**
@@ -1098,6 +1156,12 @@ const compactStyles = StyleSheet.create({
     height: SPACING_COMPACT.screenBottom,
   },
   searchContainer: {
+    marginTop: SPACING_COMPACT.tightGap,
+  },
+  chipRow: {
+    marginBottom: SPACING_COMPACT.tightGap,
+  },
+  noResultsActions: {
     marginTop: SPACING_COMPACT.tightGap,
   },
 });
