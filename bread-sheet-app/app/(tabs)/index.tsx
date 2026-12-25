@@ -19,6 +19,9 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { AddChoiceSheet } from '@/components/add-choice-sheet';
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { SegmentedControl, type SegmentedControlOption } from '@/components/segmented-control';
+import { CenteredColumn } from '@/components/responsive/centered-column';
+import { ResponsiveGrid } from '@/components/responsive/responsive-grid';
+import { GRID_CONTENT_MAX_WIDTH } from '@/hooks/use-window-class';
 import { SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
 import {
@@ -232,12 +235,12 @@ function RecentCard({
   );
 }
 
+const CARD_GAP = 8;
+
 const cardStyles = StyleSheet.create({
   card: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginHorizontal: 16,
-    marginBottom: 8,
     padding: 12,
     borderRadius: 12,
     gap: 12,
@@ -722,6 +725,7 @@ export default function HomeScreen() {
         />
       }
     >
+      <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}>
       {/* Header */}
       <View
         style={[
@@ -860,18 +864,20 @@ export default function HomeScreen() {
               }}
             />
           ) : (
-            (mineResults ?? ratings ?? []).map((entry) => (
-              <RatingCard
-                key={entry.id}
-                entry={entry}
-                bg={colors.background}
-                textColor={colors.text}
-                iconColor={colors.icon}
-                pendingSync={isQueued(entry.product.id)}
-                theme={colorScheme}
-                onPress={() => router.push(`/(app)/product/${entry.product.id}`)}
-              />
-            ))
+            <ResponsiveGrid gap={CARD_GAP} style={styles.cardGrid} testID="home-ratings-grid">
+              {(mineResults ?? ratings ?? []).map((entry) => (
+                <RatingCard
+                  key={entry.id}
+                  entry={entry}
+                  bg={colors.background}
+                  textColor={colors.text}
+                  iconColor={colors.icon}
+                  pendingSync={isQueued(entry.product.id)}
+                  theme={colorScheme}
+                  onPress={() => router.push(`/(app)/product/${entry.product.id}`)}
+                />
+              ))}
+            </ResponsiveGrid>
           )}
 
           {/* Recently Opened */}
@@ -884,16 +890,18 @@ export default function HomeScreen() {
               color={colors.icon}
             />
           ) : (
-            recentProducts.map((item) => (
-              <RecentCard
-                key={item.id}
-                item={item}
-                bg={colors.background}
-                textColor={colors.text}
-                iconColor={colors.icon}
-                onPress={() => router.push(`/(app)/product/${item.id}`)}
-              />
-            ))
+            <ResponsiveGrid gap={CARD_GAP} style={styles.cardGrid} testID="home-recent-grid">
+              {recentProducts.map((item) => (
+                <RecentCard
+                  key={item.id}
+                  item={item}
+                  bg={colors.background}
+                  textColor={colors.text}
+                  iconColor={colors.icon}
+                  onPress={() => router.push(`/(app)/product/${item.id}`)}
+                />
+              ))}
+            </ResponsiveGrid>
           )}
         </>
       ) : (
@@ -986,17 +994,19 @@ export default function HomeScreen() {
             </View>
           ) : (
             <>
-              {searchResults.map((result) => (
-                <SearchResultCard
-                  key={result.id}
-                  result={result}
-                  bg={colors.background}
-                  textColor={colors.text}
-                  iconColor={colors.icon}
-                  tint={colors.tint}
-                  onPress={() => router.push(`/(app)/product/${result.id}`)}
-                />
-              ))}
+              <ResponsiveGrid gap={CARD_GAP} style={styles.cardGrid} testID="home-search-results-grid">
+                {searchResults.map((result) => (
+                  <SearchResultCard
+                    key={result.id}
+                    result={result}
+                    bg={colors.background}
+                    textColor={colors.text}
+                    iconColor={colors.icon}
+                    tint={colors.tint}
+                    onPress={() => router.push(`/(app)/product/${result.id}`)}
+                  />
+                ))}
+              </ResponsiveGrid>
               {searchLoadingMore ? (
                 <View style={[styles.loadingRow, compact && compactStyles.loadingRow]}>
                   <ActivityIndicator size="small" color={colors.tint} />
@@ -1008,6 +1018,7 @@ export default function HomeScreen() {
       )}
 
       <View style={[styles.bottomPad, compact && compactStyles.bottomPad]} />
+      </CenteredColumn>
 
       <AddChoiceSheet
         visible={addChoiceVisible}
@@ -1027,6 +1038,7 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
+  cardGrid: { marginHorizontal: 16, marginBottom: CARD_GAP },
   container: {
     flex: 1,
   },

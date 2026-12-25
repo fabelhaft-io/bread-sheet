@@ -13,6 +13,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { TasteSlider } from '@/components/taste-slider';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -24,6 +25,7 @@ import { formatApiError } from '@/lib/format-error';
 import { upsertCachedRating, productCache } from '@/lib/offline/caches';
 import { useCachedResource } from '@/hooks/use-cached-resource';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
+import { FORM_MAX_WIDTH, GRID_CONTENT_MAX_WIDTH, useWindowClass } from '@/hooks/use-window-class';
 import { useMyCategories } from '@/hooks/use-my-categories';
 import { useMyRating } from '@/hooks/use-my-rating';
 import { useOutbox } from '@/hooks/use-outbox';
@@ -48,6 +50,12 @@ type Product = ProductDetail;
  * it has one — this screen only ever renders found / id-not-found / generic
  * error / the success card.
  */
+const RATING_PADDING = 20;
+// The stepper row needs 372 dp (280 track, two buttons, gaps).
+const RATING_COLUMN_MIN_WIDTH = 372 + 2 * RATING_PADDING;
+/** Leaves about 290 dp for photo and details: opened foldables and tablets. */
+const SIDE_BY_SIDE_MIN_WIDTH = 720;
+
 export default function ProductScreen() {
   const { id, focusRating } = useLocalSearchParams<{ id: string; focusRating?: string }>();
   const colorScheme = useColorScheme();
@@ -60,6 +68,9 @@ export default function ProductScreen() {
   const userId = session?.user.id ?? null;
 
   const { compact, scrollProps } = useFitToScreen();
+  const { width, windowClass } = useWindowClass();
+  const sideBySide = width >= SIDE_BY_SIDE_MIN_WIDTH;
+  const stackedStyle = windowClass === 'medium' && styles.stackedColumn;
 
   const fetchProduct = useCallback(() => api.get<Product>(`/api/products/${id}`), [id]);
 
@@ -573,6 +584,10 @@ export default function ProductScreen() {
         keyboardShouldPersistTaps="handled"
         {...scrollProps}
       >
+      <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}>
+      {/* Change styles, not the tree, so resizing preserves the form. */}
+      <View testID="product-columns" style={sideBySide && styles.twoColRowWide}>
+      <View style={sideBySide ? styles.photoColumn : stackedStyle}>
       {product?.image && !imageError ? (
         // TICKET-P9-015: `contain`, not `cover` — the whole pack should be
         // visible, never cropped — on a `heroImageWrap` backdrop so
@@ -761,8 +776,10 @@ export default function ProductScreen() {
         ) : null}
       </View>
 
-      <View style={[styles.divider, { backgroundColor: colors.icon + '33' }]} />
+      <View style={[styles.divider, { backgroundColor: colors.icon + '33' }, sideBySide && styles.hidden]} />
+      </View>
 
+      <View style={sideBySide ? styles.ratingColumn : stackedStyle}>
       <View style={[styles.ratingSection, compact && compactStyles.ratingSection]}>
         <ThemedText type="subtitle" style={styles.sectionTitle}>
           {isUpdate ? 'Your rating' : 'How does it taste?'}
@@ -900,6 +917,8 @@ export default function ProductScreen() {
           )}
         </TouchableOpacity>
       </View>
+      </View>
+      </View>
 
       <CategoryPickerSheet
         visible={categoryPickerVisible}
@@ -911,6 +930,7 @@ export default function ProductScreen() {
         onCreate={handleCreateCategory}
         onClear={handleClearCategory}
       />
+      </CenteredColumn>
       </ScrollView>
     </KeyboardAvoidingScreen>
   );
@@ -927,6 +947,15 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingBottom: 40,
   },
+  twoColRowWide: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 20,
+  },
+  photoColumn: { flex: 1 },
+  ratingColumn: { flex: 1, minWidth: RATING_COLUMN_MIN_WIDTH },
+  stackedColumn: { width: '100%', maxWidth: FORM_MAX_WIDTH, alignSelf: 'center' },
+  hidden: { display: 'none' },
   // TICKET-P9-015: shrunk from 260 so a normal product's name, score and
   // submit button fit a 1080×2400@420dpi (≈412×915dp) screen at font scale
   // 1.0 without scrolling, or as near as possible — the single biggest
@@ -978,7 +1007,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 20,
   },
   ratingSection: {
-    padding: 20,
+    padding: RATING_PADDING,
     gap: 4,
     alignItems: 'center',
   },

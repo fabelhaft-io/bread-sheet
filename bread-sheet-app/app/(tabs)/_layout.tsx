@@ -6,11 +6,15 @@ import { IconSymbol } from '@/components/ui/icon-symbol';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useSession } from '@/hooks/use-session';
+import { useWindowClass } from '@/hooks/use-window-class';
 import { View, StyleSheet } from 'react-native';
 
 export default function TabLayout() {
   const colorScheme = useColorScheme() ?? 'light';
   const { isAnonymous } = useSession();
+  // Material's below-icon labels give us a compact rail instead of a 360 dp drawer.
+  const { useSideRail } = useWindowClass();
+  const tabBarPosition = useSideRail ? 'left' : 'bottom';
 
   return (
     <Tabs
@@ -18,6 +22,8 @@ export default function TabLayout() {
         tabBarActiveTintColor: Colors[colorScheme].tint,
         headerShown: false,
         tabBarButton: HapticTab,
+        tabBarPosition,
+        ...(useSideRail ? { tabBarVariant: 'material', tabBarLabelPosition: 'below-icon' } : null),
       }}>
       <Tabs.Screen
         name="index"

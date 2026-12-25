@@ -12,9 +12,12 @@ import {
 import { useFocusEffect, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
+import { ResponsiveGrid } from '@/components/responsive/responsive-grid';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { SPACING_COMPACT } from '@/constants/spacing';
+import { GRID_CONTENT_MAX_WIDTH } from '@/hooks/use-window-class';
+import { SPACING, SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
 import { createGroup, getMyProfile, joinGroup, updateMyUsername } from '@/features/groups/api';
 import { formatGroupError, isUsernameRequired } from '@/features/groups/errors';
@@ -273,6 +276,7 @@ export default function GroupsScreen() {
           keyboardShouldPersistTaps="handled"
           {...scrollProps}
         >
+          <CenteredColumn style={[styles.sectionSpacing, compact && compactStyles.sectionSpacing]}>
           <ThemedText type="subtitle">Pick a display name</ThemedText>
           <ThemedText style={styles.body}>
             Group members will see this name — not your email. 2–30 characters.
@@ -320,6 +324,7 @@ export default function GroupsScreen() {
           >
             <Text style={[styles.secondaryButtonText, { color: colors.tint }]}>Cancel</Text>
           </TouchableOpacity>
+          </CenteredColumn>
         </ScrollView>
       </KeyboardAvoidingScreen>
     );
@@ -335,6 +340,7 @@ export default function GroupsScreen() {
           keyboardShouldPersistTaps="handled"
           {...scrollProps}
         >
+          <CenteredColumn style={[styles.sectionSpacing, compact && compactStyles.sectionSpacing]}>
           <ThemedText type="subtitle">Create a group</ThemedText>
           <ThemedText style={styles.body}>
             You&apos;ll be its first admin and get an invite code to share.
@@ -379,6 +385,7 @@ export default function GroupsScreen() {
           >
             <Text style={[styles.secondaryButtonText, { color: colors.tint }]}>Cancel</Text>
           </TouchableOpacity>
+          </CenteredColumn>
         </ScrollView>
       </KeyboardAvoidingScreen>
     );
@@ -394,6 +401,7 @@ export default function GroupsScreen() {
           keyboardShouldPersistTaps="handled"
           {...scrollProps}
         >
+          <CenteredColumn style={[styles.sectionSpacing, compact && compactStyles.sectionSpacing]}>
           <ThemedText type="subtitle">Join with a code</ThemedText>
           <ThemedText style={styles.body}>Ask one of the group&apos;s admins for the 8-character invite code.</ThemedText>
           <TextInput
@@ -438,6 +446,7 @@ export default function GroupsScreen() {
           >
             <Text style={[styles.secondaryButtonText, { color: colors.tint }]}>Cancel</Text>
           </TouchableOpacity>
+          </CenteredColumn>
         </ScrollView>
       </KeyboardAvoidingScreen>
     );
@@ -451,6 +460,7 @@ export default function GroupsScreen() {
       contentContainerStyle={[styles.section, compact && compactStyles.section]}
       {...scrollProps}
     >
+      <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH} style={[styles.sectionSpacing, compact && compactStyles.sectionSpacing]}>
       <ThemedText type="title" style={styles.title}>
         Groups
       </ThemedText>
@@ -498,35 +508,38 @@ export default function GroupsScreen() {
               </Text>
             </View>
           ) : null}
-          {groups.map((group) => (
-            <TouchableOpacity
-              key={group.id}
-              testID={`group-row-${group.id}`}
-              style={[styles.row, compact && compactStyles.row, { borderColor: colors.icon + '22' }]}
-              onPress={() => goToGroup(group.id)}
-            >
-              <View style={styles.rowInfo}>
-                <ThemedText style={styles.rowName}>{group.name}</ThemedText>
-                <ThemedText style={[styles.rowMeta, { color: colors.icon }]}>
-                  {group.memberCount} member{group.memberCount === 1 ? '' : 's'}
-                </ThemedText>
-              </View>
-              <View
-                style={[
-                  styles.roleBadge,
-                  { backgroundColor: group.myRole === 'ADMIN' ? colors.tint + '22' : colors.icon + '22' },
-                ]}
+          <ResponsiveGrid testID="groups-list-grid" gap={compact ? SPACING_COMPACT.tightGap : SPACING.sectionGap}>
+            {groups.map((group) => (
+              <TouchableOpacity
+                key={group.id}
+                testID={`group-row-${group.id}`}
+                style={[styles.row, compact && compactStyles.row, { borderColor: colors.icon + '22' }]}
+                onPress={() => goToGroup(group.id)}
               >
-                <Text style={[styles.roleBadgeText, { color: group.myRole === 'ADMIN' ? colors.tint : colors.icon }]}>
-                  {group.myRole === 'ADMIN' ? 'Admin' : 'Member'}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          ))}
+                <View style={styles.rowInfo}>
+                  <ThemedText style={styles.rowName}>{group.name}</ThemedText>
+                  <ThemedText style={[styles.rowMeta, { color: colors.icon }]}>
+                    {group.memberCount} member{group.memberCount === 1 ? '' : 's'}
+                  </ThemedText>
+                </View>
+                <View
+                  style={[
+                    styles.roleBadge,
+                    { backgroundColor: group.myRole === 'ADMIN' ? colors.tint + '22' : colors.icon + '22' },
+                  ]}
+                >
+                  <Text style={[styles.roleBadgeText, { color: group.myRole === 'ADMIN' ? colors.tint : colors.icon }]}>
+                    {group.myRole === 'ADMIN' ? 'Admin' : 'Member'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ))}
+          </ResponsiveGrid>
         </View>
       )}
 
       <View style={[styles.bottomPad, compact && compactStyles.bottomPad]} />
+      </CenteredColumn>
     </ScrollView>
   );
 }
@@ -544,8 +557,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 60,
     paddingBottom: 40,
-    gap: 12,
   },
+  sectionSpacing: { gap: SPACING.sectionGap },
   icon: { fontSize: 48 },
   title: { textAlign: 'center' },
   body: { fontSize: 14, opacity: 0.75, lineHeight: 20 },
@@ -608,7 +621,8 @@ const styles = StyleSheet.create({
 });
 
 const compactStyles = StyleSheet.create({
-  section: { paddingTop: SPACING_COMPACT.sectionPaddingV, gap: SPACING_COMPACT.tightGap },
+  section: { paddingTop: SPACING_COMPACT.sectionPaddingV },
+  sectionSpacing: { gap: SPACING_COMPACT.tightGap },
   row: { padding: SPACING_COMPACT.cardPaddingV },
   bottomPad: { height: SPACING_COMPACT.screenBottom },
 });

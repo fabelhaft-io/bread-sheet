@@ -1,4 +1,5 @@
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
@@ -40,6 +41,7 @@ export default function ChangeEmailScreen() {
   return (
     <KeyboardAvoidingScreen style={styles.keyboardView} headerShown>
       <ThemedView style={styles.container}>
+        <CenteredColumn style={styles.formGap}>
         <ThemedText style={styles.description}>
           Enter your new email address. You&lsquo;ll need to verify it before the change takes effect.
         </ThemedText>
@@ -65,6 +67,7 @@ export default function ChangeEmailScreen() {
             {loading ? 'Sending…' : 'Send Verification'}
           </ThemedText>
         </TouchableOpacity>
+        </CenteredColumn>
       </ThemedView>
     </KeyboardAvoidingScreen>
   );
@@ -76,6 +79,8 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 24,
     paddingTop: 24,
+  },
+  formGap: {
     gap: 14,
   },
   description: {

@@ -1,6 +1,6 @@
 import React from 'react';
-import { Platform } from 'react-native';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { Dimensions, Platform } from 'react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 
 import { ApiError, NetworkError } from '@/lib/api';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
@@ -205,6 +205,17 @@ describe('GroupDetailScreen — members', () => {
     expect(queryByTestId('group-detail-kick-u1')).toBeNull();
     expect(queryByTestId('group-detail-make-admin-u1')).toBeNull();
   });
+
+  // Found on a real Android emulator: tapping "Save" while renaming only
+  // dismissed the keyboard on the first tap — the FlatList (every other
+  // form on this screen uses a ScrollView, which already had the prop) was
+  // swallowing the first tap-outside-the-input as a keyboard dismissal
+  // rather than passing it through to the button underneath.
+  it('lets a tap on a button reach it while the keyboard is still up (keyboardShouldPersistTaps)', async () => {
+    primeGet(detail());
+    const { findByTestId } = await render(<GroupDetailScreen />);
+    expect((await findByTestId('group-detail-screen')).props.keyboardShouldPersistTaps).toBe('handled');
+  });
 });
 
 describe('GroupDetailScreen — rename', () => {
@@ -404,5 +415,41 @@ describe('GroupDetailScreen — share/copy code', () => {
     fireEvent.press(await findByTestId('group-detail-share-code'));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('ABCD2345'));
     await findByTestId('group-detail-copy-feedback');
+  });
+});
+
+describe('GroupDetailScreen — side-by-side admin panel (TICKET-P9-017)', () => {
+  function setWindow(width: number, height: number) {
+    Dimensions.set({
+      window: { width, height, scale: 1, fontScale: 1 },
+      screen: { width, height, scale: 1, fontScale: 1 },
+    });
+  }
+
+  const originalWindow = Dimensions.get('window');
+  const originalScreen = Dimensions.get('screen');
+
+  afterEach(async () => {
+    await act(async () => {
+      Dimensions.set({ window: originalWindow, screen: originalScreen });
+    });
+  });
+
+  it('moves the actions at expanded width without losing a rename draft', async () => {
+    setWindow(673, 841);
+    primeGet(detail());
+    const { findByTestId, getByTestId, queryByTestId } = await render(<GroupDetailScreen />);
+    await findByTestId('group-detail-code');
+    await findByTestId('group-detail-leave');
+    expect(queryByTestId('group-detail-admin-panel')).toBeNull();
+    await fireEvent.press(getByTestId('group-detail-rename-start'));
+    await fireEvent.changeText(getByTestId('group-detail-rename-input'), 'Draft group name');
+
+    await act(async () => setWindow(841, 673));
+
+    const panel = within(await findByTestId('group-detail-admin-panel'));
+    expect(panel.getByTestId('group-detail-code')).toBeTruthy();
+    expect(panel.getByTestId('group-detail-leave')).toBeTruthy();
+    expect(getByTestId('group-detail-rename-input').props.value).toBe('Draft group name');
   });
 });

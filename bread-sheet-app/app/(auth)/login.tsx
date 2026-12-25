@@ -1,4 +1,5 @@
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
@@ -50,6 +51,7 @@ export default function LoginScreen() {
   return (
     <KeyboardAvoidingScreen style={styles.keyboardView} headerShown={false}>
       <ThemedView style={styles.container}>
+        <CenteredColumn style={styles.formGap}>
         <ThemedText type="title" style={styles.title}>Welcome back</ThemedText>
         <ThemedText style={styles.subtitle}>Sign in to your account</ThemedText>
 
@@ -97,6 +99,7 @@ export default function LoginScreen() {
         <Link href="/(auth)/signup" style={[styles.link, { color: tint }]}>
           Don&lsquo;t have an account? Sign up
         </Link>
+        </CenteredColumn>
       </ThemedView>
     </KeyboardAvoidingScreen>
   );
@@ -110,6 +113,8 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     paddingHorizontal: 24,
+  },
+  formGap: {
     gap: 12,
   },
   title: {

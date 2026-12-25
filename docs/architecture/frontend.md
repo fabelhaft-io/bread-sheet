@@ -912,6 +912,46 @@ nothing is queued, and the user is told to retry once reconnected.
 
 ---
 
+## Responsive Layouts — Foldables and Tablets (TICKET-P9-017)
+
+`hooks/use-window-class.ts` classifies the live window width in dp: compact below
+600, medium from 600 to 839, and expanded from 840. Split-screen and fold/unfold
+use the same classification; no device detection is needed.
+
+- **Navigation:** Compact keeps the bottom bar. Medium and expanded use a left
+  rail. Pair Material with below-icon labels to avoid the default 360 dp drawer.
+- **Content:** `CenteredColumn` caps forms at 560 dp. Home, Groups, custom-product
+  search, product detail, group detail and Profile use `GRID_CONTENT_MAX_WIDTH`
+  (900 dp) for their main content.
+- **Grids:** `ResponsiveGrid` measures the space left after the rail and page
+  gutters. It fits up to three columns with at least 280 dp per card when there
+  is more than one column, plus equal horizontal and vertical gaps. Cards retain
+  their keys across reorders and resizing.
+- **Sheets:** The add-choice, category and manual barcode sheets keep their tree
+  and apply `useSheetDialogStyle` for centred dialogs at medium and expanded.
+  The dialog is capped at 480 dp with space around it for the backdrop.
+
+**Product detail.** Photo/details and the rating form sit side by side from 720 dp, the width at
+which the 372 dp stepper row and about 290 dp of details both fit. Below that they are stacked.
+
+**Group detail.** At 840 dp the invite code and leave/delete actions move from
+list slots into a sibling panel. Those blocks have no local state; the rename
+input stays in the list header and native confirmations are independent of the
+layout. Crossing the boundary does not discard a draft or an open confirmation.
+
+**Scan.** Compact keeps the 260 dp frame. Wider layouts use 60% of the shorter
+window side, clamped to 200–340 dp. In landscape the controls use the dim strip
+beside the frame rather than the space below it.
+
+**Android.** Folding changes the window size, which doesn't restart the activity. A change of
+`density` does, and must: with `density` in `configChanges` React Native kept the old scale and cut
+off the right edge (seen on an emulator). Removed styles can also stick after a resize on Android,
+so switched styles set the same properties in both states.
+Orientation policy is unchanged. `e2e/responsive-resize.spec.ts` checks that a
+web resize preserves the Home search and an open manual barcode sheet.
+
+---
+
 ## Marginal Scroll Compaction (TICKET-P5-006 FE Fixes)
 
 A screen that overflows the viewport by only a handful of pixels reads as broken: the scroll indicator flashes, the content rubber-bands, and there is nothing meaningful below the fold. Every screen-level `ScrollView` host therefore measures itself and tightens its vertical spacing when — and only when — that closes the gap.

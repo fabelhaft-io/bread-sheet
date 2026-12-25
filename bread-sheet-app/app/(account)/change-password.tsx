@@ -1,4 +1,5 @@
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
@@ -45,6 +46,7 @@ export default function ChangePasswordScreen() {
   return (
     <KeyboardAvoidingScreen style={styles.keyboardView} headerShown>
       <ThemedView style={styles.container}>
+        <CenteredColumn style={styles.formGap}>
         <ThemedText style={styles.description}>
           Choose a new password. It must be at least 6 characters.
         </ThemedText>
@@ -78,6 +80,7 @@ export default function ChangePasswordScreen() {
             {loading ? 'Updating…' : 'Update Password'}
           </ThemedText>
         </TouchableOpacity>
+        </CenteredColumn>
       </ThemedView>
     </KeyboardAvoidingScreen>
   );
@@ -89,6 +92,8 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 24,
     paddingTop: 24,
+  },
+  formGap: {
     gap: 14,
   },
   description: {
