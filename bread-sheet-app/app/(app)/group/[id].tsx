@@ -169,7 +169,7 @@ export default function GroupDetailScreen() {
     confirmAction(
       {
         title: 'Remove member',
-        message: `${member.username ?? 'This member'} will be removed from the group. Their ratings are kept — only their membership here is removed.`,
+        message: `${member.username ?? 'This member'} will be removed from the group. Their ratings are kept — only their membership here is removed. They can come back while the current invite code works.`,
         confirmLabel: 'Remove',
       },
       () => void runAction(`kick:${member.userId}`, async () => {
@@ -192,6 +192,13 @@ export default function GroupDetailScreen() {
     );
   };
 
+  // The list must not show the group again until its next refresh, and a deep
+  // link may have opened this screen with nothing to go back to.
+  const closeGoneGroup = async (groupId: string) => {
+    await dropGroupFromCaches(groupId);
+    router.navigate('/(tabs)/groups');
+  };
+
   const handleDelete = () => {
     if (!id) return;
     confirmAction(
@@ -204,7 +211,7 @@ export default function GroupDetailScreen() {
         setDeleting(true);
         setActionError(null);
         deleteGroup(id)
-          .then(() => router.back())
+          .then(() => closeGoneGroup(id))
           .catch((err) => {
             setActionError(formatGroupError(err, 'Could not delete the group. Please try again.'));
             void refresh();
@@ -243,7 +250,7 @@ export default function GroupDetailScreen() {
         setLeaving(true);
         setActionError(null);
         leaveGroup(id)
-          .then(() => router.back())
+          .then(() => closeGoneGroup(id))
           .catch((err) => {
             setActionError(formatGroupError(err, 'Could not leave the group. Please try again.'));
             void refresh();
@@ -317,7 +324,7 @@ export default function GroupDetailScreen() {
         <TouchableOpacity
           testID="group-detail-back-to-groups"
           style={[styles.button, { backgroundColor: colors.tint }]}
-          onPress={() => router.back()}
+          onPress={() => router.navigate('/(tabs)/groups')}
         >
           <Text style={[styles.buttonText, { color: colors.background }]}>Back to Groups</Text>
         </TouchableOpacity>

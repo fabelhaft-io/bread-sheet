@@ -762,8 +762,7 @@ unused elsewhere first) becomes the **Groups** tab, `app/(tabs)/groups.tsx`, ico
 
 **Sharing does not exist yet.** `RatingShare`, `autoShare`, an Activity feed, "My sharing" — all
 Slice C/D. Nothing in this screen or the detail screen claims a group member can see another
-member's ratings; the empty-state copy says so explicitly ("sharing ratings into a group is
-coming soon") specifically so it doesn't read as a promise already kept.
+member's ratings, and none of the copy announces it: it only says what a group is.
 
 **Business logic lives in `features/groups/`**, mirroring `features/categories/`'s split:
 - `types.ts` — wire types (`GroupSummary`, `GroupMemberView`, `GroupDetail`, …) mirroring

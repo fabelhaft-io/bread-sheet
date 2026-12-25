@@ -235,8 +235,8 @@ export default function GroupsScreen() {
           Sign up to use Groups
         </ThemedText>
         <ThemedText style={styles.body}>
-          Groups are for comparing food ratings with people you trust, like your household.
-          Creating or joining a group needs an account.
+          A group brings together people you trust, like your household or flatmates.
+          Creating or joining one needs an account.
         </ThemedText>
         <TouchableOpacity
           testID="groups-signup"
@@ -381,7 +381,7 @@ export default function GroupsScreen() {
           {...scrollProps}
         >
           <ThemedText type="subtitle">Join with a code</ThemedText>
-          <ThemedText style={styles.body}>Ask a member for their group&apos;s 8-character invite code.</ThemedText>
+          <ThemedText style={styles.body}>Ask one of the group&apos;s admins for the 8-character invite code.</ThemedText>
           <TextInput
             testID="groups-join-code-input"
             value={code}
@@ -462,7 +462,7 @@ export default function GroupsScreen() {
         <View style={styles.loadingRow}>
           <ActivityIndicator size="small" color={colors.tint} />
         </View>
-      ) : error ? (
+      ) : error && groups.length === 0 ? (
         <ThemedText testID="groups-error" style={styles.errorText}>
           {formatApiError(error, 'Could not load your groups.')}
         </ThemedText>
@@ -472,9 +472,8 @@ export default function GroupsScreen() {
         </ThemedText>
       ) : groups.length === 0 ? (
         <ThemedText testID="groups-empty" style={styles.body}>
-          Groups are for comparing food ratings with people you trust, like your household.
-          Create one or join with an invite code to get started — sharing ratings into a
-          group is coming soon.
+          A group brings together people you trust, like your household or flatmates.
+          Create one, or join with an invite code.
         </ThemedText>
       ) : (
         <View testID="groups-list">
