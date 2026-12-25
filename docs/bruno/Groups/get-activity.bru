@@ -1,0 +1,43 @@
+meta {
+  name: Get activity
+  type: http
+  seq: 14
+}
+
+get {
+  url: {{baseUrl}}/api/groups/{{groupId}}/activity?cursor={{activityCursor}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+params:query {
+  cursor: {{activityCursor}}
+}
+
+script:post-response {
+  if (res.getStatus() === 200) {
+    bru.setEnvVar("activityCursor", res.getBody().nextCursor || "");
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice C — ratings shared into this group, newest share first. Member-guarded.
+
+  Keyset-paginated (never `OFFSET` — stable under concurrent writes), 20 per page. `cursor` is
+  opaque and bound to THIS group — a cursor issued for a different group is rejected, not silently
+  reinterpreted. Omit `cursor` (or leave it blank) for the first page.
+
+  Each item carries the sharer's `username` (never an email or raw `userId`) and the product's
+  `{ id, kind, name, brand, image }` — a product that has since become REJECTED is filtered out, same
+  visibility rule as every other product-reading endpoint.
+
+  Response:
+  - 200 `{ items: [{ ratingId, sharedAt, taste, comment, username, product }], nextCursor: string | null }`.
+  - 400 `{ code: 'invalid_cursor', message }` — the cursor is malformed, or was issued for a
+    different group.
+  - 403 `{ code: 'not_a_group_member', message }` — not a member of this group (or it doesn't exist).
+}

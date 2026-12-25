@@ -13,6 +13,7 @@ import {
   CategoryNotFoundError,
   resolveRatingCategory,
 } from '../services/categoryService.js';
+import { evaluateAutoShareOnCreate } from '../services/shareService.js';
 import logger from '../logger.js';
 
 // `{ id, name } | null` — TICKET-P6-003. A category is private to the rating's
@@ -112,43 +113,52 @@ export const createRating = async (req: AuthRequest, res: Response, next: NextFu
 
     const commentValue = comment ?? null;
 
-    const existing = await prisma.rating.findUnique({
-      where: { userId_productId: { userId, productId: product.id } },
-      select: { id: true },
-    });
-
     // `categoryId` is only ever included in `create`/`update` when the
     // caller's request actually said something about it — see the semantics
     // comment above. Leaving the key out of `update` is what preserves an
     // existing category on an omitted-field replay.
     const categoryData =
       categoryResolution.kind === 'set' ? { categoryId: categoryResolution.categoryId } : {};
+    const finalCategoryId = categoryResolution.kind === 'set' ? categoryResolution.categoryId : null;
 
-    const rating = await prisma.rating.upsert({
-      where: { userId_productId: { userId, productId: product.id } },
-      create: {
-        userId,
-        productId: product.id,
-        taste: tasteNum,
-        score: tasteNum,  // score mirrors taste (single dimension)
-        comment: commentValue,
-        ...categoryData,
-      },
-      update: {
-        taste: tasteNum,
-        score: tasteNum,
-        comment: commentValue,
-        ...categoryData,
-      },
-      include: {
-        product: { select: RATING_PRODUCT_SELECT },
-        category: RATING_CATEGORY_SELECT,
-      },
+    const { rating, created } = await prisma.$transaction(async (tx) => {
+      const existing = await tx.rating.findUnique({
+        where: { userId_productId: { userId, productId: product.id } },
+        select: { id: true },
+      });
+
+      const upserted = await tx.rating.upsert({
+        where: { userId_productId: { userId, productId: product.id } },
+        create: {
+          userId,
+          productId: product.id,
+          taste: tasteNum,
+          score: tasteNum, // score mirrors taste (single dimension)
+          comment: commentValue,
+          ...categoryData,
+        },
+        update: {
+          taste: tasteNum,
+          score: tasteNum,
+          comment: commentValue,
+          ...categoryData,
+        },
+        include: {
+          product: { select: RATING_PRODUCT_SELECT },
+          category: RATING_CATEGORY_SELECT,
+        },
+      });
+
+      if (!existing && !req.user!.isAnonymous) {
+        await evaluateAutoShareOnCreate(tx, userId, upserted.id, finalCategoryId);
+      }
+
+      return { rating: upserted, created: !existing };
     });
 
-    const action = existing ? 'updated' : 'created';
+    const action = created ? 'created' : 'updated';
     logger.info(`Rating ${action} by ${userId} for product ${productId}: taste=${tasteNum}`);
-    res.status(existing ? 200 : 201).json(withResolvedProductImage(rating));
+    res.status(created ? 201 : 200).json(withResolvedProductImage(rating));
   } catch (error) {
     logger.error(error);
     next(error);

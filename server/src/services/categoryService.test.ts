@@ -5,9 +5,9 @@ const mockFindMany = vi.hoisted(() => vi.fn());
 const mockCount = vi.hoisted(() => vi.fn());
 const mockCreate = vi.hoisted(() => vi.fn());
 const mockUpdate = vi.hoisted(() => vi.fn());
-const mockDelete = vi.hoisted(() => vi.fn());
 const mockGroupBy = vi.hoisted(() => vi.fn());
 const mockRatingCount = vi.hoisted(() => vi.fn());
+const mockTxExecuteRaw = vi.hoisted(() => vi.fn());
 
 const mockTxRatingUpdateMany = vi.hoisted(() => vi.fn());
 const mockTxRatingCount = vi.hoisted(() => vi.fn());
@@ -15,6 +15,7 @@ const mockTxUserCategoryDelete = vi.hoisted(() => vi.fn());
 const mockTransaction = vi.hoisted(() =>
   vi.fn(async <T>(fn: (tx: Record<string, unknown>) => Promise<T>): Promise<T> => {
     const tx = {
+      $executeRaw: mockTxExecuteRaw,
       rating: { updateMany: mockTxRatingUpdateMany, count: mockTxRatingCount },
       userCategory: { delete: mockTxUserCategoryDelete },
     };
@@ -31,7 +32,6 @@ vi.mock('../db.js', () => ({
       count: mockCount,
       create: mockCreate,
       update: mockUpdate,
-      delete: mockDelete,
     },
     rating: {
       groupBy: mockGroupBy,
@@ -79,13 +79,13 @@ function resetAllMocks() {
   mockCount.mockReset();
   mockCreate.mockReset();
   mockUpdate.mockReset();
-  mockDelete.mockReset();
   mockGroupBy.mockReset();
   mockRatingCount.mockReset();
   mockTxRatingUpdateMany.mockReset();
   mockTxRatingCount.mockReset();
   mockTxUserCategoryDelete.mockReset();
   mockTransaction.mockClear();
+  mockTxExecuteRaw.mockReset().mockResolvedValue(0);
 }
 
 beforeEach(resetAllMocks);
@@ -307,11 +307,12 @@ describe('deleteCategory', () => {
       isSeed: true,
       createdAt: new Date('2026-01-01'),
     });
-    mockDelete.mockResolvedValue({});
+    mockTxUserCategoryDelete.mockResolvedValue({});
 
     await deleteCategory(USER_ID, CATEGORY_ID);
 
-    expect(mockDelete).toHaveBeenCalledWith({ where: { id: CATEGORY_ID } });
+    expect(mockTxUserCategoryDelete).toHaveBeenCalledWith({ where: { id: CATEGORY_ID } });
+    expect(mockTxExecuteRaw).toHaveBeenCalledOnce();
   });
 
   it('throws CategoryForbiddenError for another user\'s category and does not delete', async () => {
@@ -326,7 +327,7 @@ describe('deleteCategory', () => {
     await expect(deleteCategory(USER_ID, CATEGORY_ID)).rejects.toBeInstanceOf(
       CategoryForbiddenError,
     );
-    expect(mockDelete).not.toHaveBeenCalled();
+    expect(mockTxUserCategoryDelete).not.toHaveBeenCalled();
   });
 });
 
@@ -363,6 +364,7 @@ describe('mergeCategory', () => {
       data: { categoryId: 'cat-target' },
     });
     expect(mockTxUserCategoryDelete).toHaveBeenCalledWith({ where: { id: 'cat-source' } });
+    expect(mockTxExecuteRaw).toHaveBeenCalledOnce();
     expect(result).toMatchObject({ id: 'cat-target', ratingCount: 2 });
   });
 

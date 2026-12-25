@@ -27,6 +27,12 @@ body:json {
   }
 }
 
+script:post-response {
+  if (res.getStatus() === 200 || res.getStatus() === 201) {
+    bru.setEnvVar("ratingId", res.getBody().id);
+  }
+}
+
 docs {
   Upsert the caller's rating for a product. Body takes `productId` (TICKET-P6-009, was `barcode`) —
   must be a UUID (400 otherwise). taste is a Float in [0, 10] on 0.5 increments.
@@ -49,4 +55,11 @@ docs {
   - 403 — categoryId belongs to another user
   - 400 — validation error (missing fields, non-UUID productId, taste out of range, taste not on a 0.5
     boundary, bad category fields)
+
+  TICKET-P6-002 Slice C — a brand-new rating (the 201 branch only, never a re-rate) is evaluated
+  against every group the caller belongs to with `autoShare != NONE`, using the category above
+  AFTER `categoryId`/`seedSlug` resolution in the SAME request: `ALL` shares into that group,
+  `CATEGORIES` shares only if the final category is in that group's `autoShareCategories`. This
+  never runs again on a later re-rate of the same product — see Groups > Update share settings for
+  why. Sets the `ratingId` env var for Unshare rating.
 }

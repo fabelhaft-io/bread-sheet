@@ -13,6 +13,7 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { SPACING_COMPACT } from '@/constants/spacing';
@@ -272,6 +273,7 @@ export default function EditProductScreen() {
         testID="edit-product-screen"
         {...scrollProps}
       >
+      <CenteredColumn>
         <View style={[styles.section, compact && compactStyles.section]}>
           <ThemedText type="subtitle" style={styles.sectionTitle}>
             {isCorrection ? 'Correct this submission' : 'Edit product'}
@@ -483,6 +485,7 @@ export default function EditProductScreen() {
             </ThemedText>
           ) : null}
         </View>
+      </CenteredColumn>
       </ScrollView>
     </KeyboardAvoidingScreen>
   );

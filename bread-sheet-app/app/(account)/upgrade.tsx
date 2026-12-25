@@ -1,4 +1,5 @@
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
@@ -53,48 +54,50 @@ export default function UpgradeScreen() {
   return (
     <KeyboardAvoidingScreen style={styles.keyboardView} headerShown>
       <ThemedView style={styles.container}>
-        <ThemedText type="title" style={styles.title}>Save your account</ThemedText>
-        <ThemedText style={styles.subtitle}>
-          Add an email and password to keep your ratings and groups across devices.
-          Your guest data won&lsquo;t be lost.
-        </ThemedText>
-
-        <TextInput
-          style={[styles.input, { borderColor: Colors[colorScheme].icon, color: Colors[colorScheme].text }]}
-          placeholder="Email"
-          placeholderTextColor={Colors[colorScheme].icon}
-          value={email}
-          onChangeText={(v) => { setEmail(v); setEmailError(''); }}
-          autoCapitalize="none"
-          keyboardType="email-address"
-          autoComplete="email"
-        />
-        {emailError ? <ThemedText style={styles.fieldError}>{emailError}</ThemedText> : null}
-        <TextInput
-          style={[styles.input, { borderColor: Colors[colorScheme].icon, color: Colors[colorScheme].text }]}
-          placeholder="Password"
-          placeholderTextColor={Colors[colorScheme].icon}
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-          autoComplete="new-password"
-        />
-
-        <TouchableOpacity
-          style={[styles.primaryButton, { backgroundColor: tint }, loading && styles.disabled]}
-          onPress={upgrade}
-          disabled={loading}
-        >
-          <ThemedText style={[styles.primaryButtonText, { color: bg }]}>
-            {loading ? 'Saving…' : 'Save Account'}
+        <CenteredColumn style={styles.formGap}>
+          <ThemedText type="title" style={styles.title}>Save your account</ThemedText>
+          <ThemedText style={styles.subtitle}>
+            Add an email and password to keep your ratings and groups across devices.
+            Your guest data won&lsquo;t be lost.
           </ThemedText>
-        </TouchableOpacity>
 
-        <TouchableOpacity onPress={() => router.back()} style={styles.cancelButton}>
-          <ThemedText style={[styles.cancelText, { color: Colors[colorScheme].icon }]}>
-            Maybe later
-          </ThemedText>
-        </TouchableOpacity>
+          <TextInput
+            style={[styles.input, { borderColor: Colors[colorScheme].icon, color: Colors[colorScheme].text }]}
+            placeholder="Email"
+            placeholderTextColor={Colors[colorScheme].icon}
+            value={email}
+            onChangeText={(v) => { setEmail(v); setEmailError(''); }}
+            autoCapitalize="none"
+            keyboardType="email-address"
+            autoComplete="email"
+          />
+          {emailError ? <ThemedText style={styles.fieldError}>{emailError}</ThemedText> : null}
+          <TextInput
+            style={[styles.input, { borderColor: Colors[colorScheme].icon, color: Colors[colorScheme].text }]}
+            placeholder="Password"
+            placeholderTextColor={Colors[colorScheme].icon}
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry
+            autoComplete="new-password"
+          />
+
+          <TouchableOpacity
+            style={[styles.primaryButton, { backgroundColor: tint }, loading && styles.disabled]}
+            onPress={upgrade}
+            disabled={loading}
+          >
+            <ThemedText style={[styles.primaryButtonText, { color: bg }]}>
+              {loading ? 'Saving…' : 'Save Account'}
+            </ThemedText>
+          </TouchableOpacity>
+
+          <TouchableOpacity onPress={() => router.back()} style={styles.cancelButton}>
+            <ThemedText style={[styles.cancelText, { color: Colors[colorScheme].icon }]}>
+              Maybe later
+            </ThemedText>
+          </TouchableOpacity>
+        </CenteredColumn>
       </ThemedView>
     </KeyboardAvoidingScreen>
   );
@@ -108,6 +111,8 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     paddingHorizontal: 24,
+  },
+  formGap: {
     gap: 12,
   },
   title: {

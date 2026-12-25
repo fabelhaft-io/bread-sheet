@@ -708,18 +708,18 @@ groupId)` row exists. Everything else is a way of creating or removing those row
       last member leaving deletes the group.
 - [x] Anonymous tokens receive `403` from every group endpoint.
 - [x] A non-member receives `403` (not `404`) from every endpoint of a group they do not belong to.
-- [ ] `autoShare = ALL` shares each new rating with that group; `NONE` shares none; `CATEGORIES` shares
+- [x] `autoShare = ALL` shares each new rating with that group; `NONE` shares none; `CATEGORIES` shares
       only ratings of products in the selected categories.
-- [ ] Changing `autoShare` leaves existing shares untouched — nothing is retroactively added or removed.
-- [ ] A member can retroactively share and unshare individual ratings, and bulk-share all ratings or all
+- [x] Changing `autoShare` leaves existing shares untouched — nothing is retroactively added or removed.
+- [x] A member can retroactively share and unshare individual ratings, and bulk-share all ratings or all
       ratings in chosen categories.
-- [ ] Updating a shared rating keeps it shared and the group aggregate reflects the new score.
-- [ ] Leaving a group removes that group's shares for the leaving member; rejoining starts with nothing
+- [x] Updating a shared rating keeps it shared and the group aggregate reflects the new score.
+- [x] Leaving a group removes that group's shares for the leaving member; rejoining starts with nothing
       shared.
-- [ ] A group aggregate counts only ratings shared into that group — an unshared rating is invisible to it.
-- [ ] `top` is present only when the group has ≥ 2 ratings and the top score differs from the average.
-- [ ] `global` returns an average with no names or per-user rows, and suppresses `count` below 3 ratings.
-- [ ] `GET /api/ratings/product/:productId` no longer exists; no endpoint returns another user's identity
+- [x] A group aggregate counts only ratings shared into that group — an unshared rating is invisible to it.
+- [x] `top` is present only when the group has ≥ 2 ratings and the top score differs from the average.
+- [x] `global` returns an average with no names or per-user rows, and suppresses `count` below 3 ratings.
+- [x] `GET /api/ratings/product/:productId` no longer exists; no endpoint returns another user's identity
       alongside their rating outside a shared group context.
 - [x] `requireGroupMember` and `requireGroupAdmin` are composable router-level middleware, not inline
       controller checks, and are covered by integration tests.
@@ -1428,9 +1428,9 @@ fails if it regresses.
 - Add a `CUSTOM` case to `app/(app)/edit-product/edit-product.test.tsx` that asserts no packaged-only field
   `testID` renders, with a `PACKAGED` control in the same file.
 **Acceptance Criteria:**
-- [ ] Removing the `UserAbuseFlag` write for `kind=item` fails a server test.
-- [ ] Deliberately failing one `add-custom-product` test leaves the others green.
-- [ ] Rendering a packaged-only field for a `CUSTOM` product fails `edit-product.test.tsx`.
+- [x] Removing the `UserAbuseFlag` write for `kind=item` fails a server test.
+- [x] Deliberately failing one `add-custom-product` test leaves the others green.
+- [x] Rendering a packaged-only field for a `CUSTOM` product fails `edit-product.test.tsx`.
 
 ### [TICKET-P6-015] Backfill `Product.suggestedCategory` for Already-Cached OFF Products
 **Goal:** `PACKAGED` products cached from Open Food Facts before TICKET-P6-003 shipped have
@@ -1600,9 +1600,9 @@ ticket is blocked on it and should not be started first.
 - `flushOutbox`'s shared `inFlight` promise isn't per user: a flush requested by B while A's is running returns A's.
 - `fallbackRatingBase` only looks at the in-memory products cache, so it doesn't help on a cold start. Read from disk, or correct `frontend.md`, which says "cached anywhere".
 **Acceptance Criteria:**
-- [ ] A user switch at any await during a flush leaves both users' caches, queues and badges correct, covered by tests.
-- [ ] Removing any single active-user check fails a test.
-- [ ] A queued rating whose product is only cached on disk still shows after a cold start.
+- [x] A user switch at any await during a flush leaves both users' caches, queues and badges correct, covered by tests.
+- [x] Removing any single active-user check fails a test.
+- [x] A queued rating whose product is only cached on disk still shows after a cold start.
 
 ## Phase 9: Agentic Dev Team Infrastructure
 
@@ -1992,6 +1992,40 @@ found on the same pass and are tracked together.
 - [x] `npm run lint`, `npx tsc --noEmit` and `npm test` all pass in `bread-sheet-app/`.
 - [ ] The visual result of all four fixes is still confirmed on a real device/emulator — unit tests prove
       the logic, not the pixels.
+
+### [TICKET-P9-017] Layouts for Foldables and Tablets
+**Goal:** The app uses the extra width it's given — a folding phone unfolded, a tablet, a browser window —
+instead of stretching the same single-column phone layout edge to edge, while staying pixel-identical on a
+normal phone and never losing in-progress state (typed text, a chosen score, an open sheet, a scroll
+position, a search query) when the window crosses a size boundary mid-session (the fold/unfold case).
+**Context:** The brief specified window-width breakpoints (never device type or split-screen count, which
+can't be queried reliably): compact <600dp, medium 600–839dp, expanded ≥840dp. `app.json` keeps
+`"orientation": "portrait"` — this ticket is about layout at a given size, not rotation. Table-top/hinge
+postures are explicitly out of scope.
+**Implementation:** see `docs/architecture/frontend.md` § Responsive Layouts.
+**Acceptance Criteria:**
+- [x] At <600dp window width every touched screen is pixel-identical to its pre-ticket layout (no new
+      margins/padding from a no-op `CenteredColumn`/unselected grid column count).
+- [x] Home, search results, the groups list and custom-product search lay out as up to three columns when each
+      card gets at least 280dp, inside a width-capped centred column.
+- [x] From 720dp the product screen shows photo+details and the rating form side by side.
+- [x] At ≥840dp the group detail screen shows the members list and the admin panel (invite code,
+      leave/delete) side by side.
+- [x] Every form screen (auth, account, add/edit product, add-custom-product's create mode,
+      manage-categories, groups' create/join/display-name modes) renders as one centred column capped at
+      560dp from medium up.
+- [x] Every modal sheet (manual-barcode, add-choice, category-picker) renders as a centred dialog capped at
+      480dp from medium up, instead of a full-width bottom sheet.
+- [x] Navigation moves from bottom tabs to a side rail at ≥600dp, and the rail does not consume an
+      unreasonable share of the window (not the 360dp Material permanent-drawer default).
+- [x] The scan frame sizes off the window's shorter side, and in a landscape, non-compact window the
+      torch/manual-entry controls sit beside the frame rather than below it.
+- [x] Resizing the window across the 600dp boundary mid-session (the fold/unfold case) never remounts a
+      screen: a typed Home search query and a half-typed, unsubmitted value in an open sheet both survive
+      a compact → medium → compact round trip, proven end-to-end by a Playwright spec
+      (`e2e/responsive-resize.spec.ts`) that resizes the browser window mid-test.
+- [x] On a real Android build, folding keeps the open screen and half-entered data, and nothing is cut off.
+- [x] `npm run lint`, `npx tsc --noEmit`, `npm test` and `npm run test:e2e` all pass in `bread-sheet-app/`.
 
 # Future Plans and Ideas
 

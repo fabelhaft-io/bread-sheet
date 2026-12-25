@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { AppState, Linking, StyleSheet } from 'react-native';
+import { AppState, Dimensions, Linking, StyleSheet } from 'react-native';
 
 import ScanScreen from './scan';
 
@@ -67,6 +67,10 @@ jest.mock('expo-router', () => {
     },
   };
 });
+
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 24, left: 0, right: 0 }),
+}));
 
 jest.mock('expo-camera', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -501,5 +505,37 @@ describe('ScanScreen', () => {
 
     expect(mockRouter.setParams).not.toHaveBeenCalled();
     expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  describe('viewfinder/controls layout (TICKET-P9-017)', () => {
+    function setWindow(width: number, height: number) {
+      Dimensions.set({
+        window: { width, height, scale: 1, fontScale: 1 },
+        screen: { width, height, scale: 1, fontScale: 1 },
+      });
+    }
+
+    const originalWindow = Dimensions.get('window');
+    const originalScreen = Dimensions.get('screen');
+
+    afterEach(async () => {
+      await act(async () => {
+        Dimensions.set({ window: originalWindow, screen: originalScreen });
+      });
+    });
+
+    it.each([
+      { width: 568, height: 320, frame: 260, beside: false },
+      { width: 841, height: 500, frame: 300, beside: true },
+      { width: 673, height: 841, frame: 340, beside: false },
+    ])('lays out the frame and controls at $width × $height', async ({ width, height, frame, beside }) => {
+      setWindow(width, height);
+      await render(<ScanScreen />);
+      expect(screen.getByTestId('scan-viewfinder')).toHaveStyle({ width: frame, height: frame });
+      const controls = StyleSheet.flatten(screen.getByTestId('scan-bottom-controls').props.style);
+      expect(controls.justifyContent).toBe(beside ? 'center' : 'flex-end');
+      expect(controls.alignItems).toBe(beside ? 'flex-end' : 'center');
+      expect(controls.bottom).toBe(width < 600 ? 14 : 38);
+    });
   });
 });

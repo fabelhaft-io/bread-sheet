@@ -64,7 +64,7 @@ describe('OutboxProvider — connectivity self-healing does not poll without a s
   it('never flushes or probes while signed out, even with a screen reporting offline', async () => {
     jest.useFakeTimers();
     mockReadOutbox.mockResolvedValue([]);
-    mockFlushOutbox.mockResolvedValue({ synced: [], dropped: [], remaining: [] });
+    mockFlushOutbox.mockResolvedValue({ aborted: false, synced: [], dropped: [], remaining: [] });
     mockProbeConnectivity.mockResolvedValue({ ok: true, backoff: false });
     mockUseSession.mockReturnValue({ session: null, isAnonymous: false, isLoading: false });
 

@@ -231,23 +231,18 @@ export async function renameCategory(
   }
 }
 
-/**
- * DELETE /api/users/me/categories/:id — the category disappears; its
- * ratings do not. `Rating.categoryId`'s `onDelete: SetNull` does the actual
- * work at the database layer, so there is nothing else to do here.
- */
 export async function deleteCategory(userId: string, categoryId: string): Promise<void> {
   await getOwnedCategoryOrThrow(userId, categoryId);
-  await prisma.userCategory.delete({ where: { id: categoryId } });
+  await prisma.$transaction(async (tx) => {
+    await tx.userCategory.delete({ where: { id: categoryId } });
+    // Policy ids live in an array and are not covered by the category FK.
+    await tx.$executeRaw`
+      UPDATE "GroupMember" SET "autoShareCategories" = array_remove("autoShareCategories", ${categoryId})
+      WHERE "userId" = ${userId} AND ${categoryId} = ANY("autoShareCategories")
+    `;
+  });
 }
 
-/**
- * POST /api/users/me/categories/:id/merge `{ intoId }` — the escape hatch
- * for a fragmented list ("Wine" and "wines" as two rows some users will
- * still manage to create before renaming catches up). Reassigns every
- * rating filed under the source to the target, then deletes the source, in
- * one transaction so a crash mid-merge can't orphan ratings.
- */
 export async function mergeCategory(
   userId: string,
   sourceId: string,
@@ -264,6 +259,14 @@ export async function mergeCategory(
       data: { categoryId: target.id },
     });
     await tx.userCategory.delete({ where: { id: source.id } });
+    await tx.$executeRaw`
+      UPDATE "GroupMember" SET "autoShareCategories" = ARRAY(
+        SELECT category FROM unnest(array_replace("autoShareCategories", ${source.id}, ${target.id}))
+          WITH ORDINALITY AS policy(category, position)
+        GROUP BY category ORDER BY min(position)
+      )
+      WHERE "userId" = ${userId} AND ${source.id} = ANY("autoShareCategories")
+    `;
     const ratingCount = await tx.rating.count({ where: { categoryId: target.id } });
     return toCategoryWithCount(target, ratingCount);
   });

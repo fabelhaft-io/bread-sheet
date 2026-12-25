@@ -1,5 +1,6 @@
 import React from 'react';
-import { render, waitFor, fireEvent } from '@testing-library/react-native';
+import { act, render, waitFor, fireEvent } from '@testing-library/react-native';
+import { Dimensions } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import ProductScreen from './[id]';
@@ -349,6 +350,22 @@ describe('ProductScreen — rating submission errors', () => {
       description: null,
       packaged: { gtin: '0000000000001' },
     });
+  });
+
+  it('shows photo and rating side by side from 720 dp and keeps the draft when the width changes', async () => {
+    const { findByTestId, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const columns = await findByTestId('product-columns');
+    const input = getByTestId('rating-comment-input');
+    await fireEvent.changeText(input, 'Still tasting');
+
+    for (const [width, isRow] of [[719, false], [720, true], [412, false]] as const) {
+      const window = { width, height: 900, scale: 2, fontScale: 1 };
+      await act(() => Dimensions.set({ window, screen: window }));
+      if (isRow) expect(columns).toHaveStyle({ flexDirection: 'row' });
+      else expect(columns).not.toHaveStyle({ flexDirection: 'row' });
+      expect(getByTestId('rating-comment-input')).toBe(input);
+      expect(input.props.value).toBe('Still tasting');
+    }
   });
 
   it('shows the friendly "Could not submit your rating" copy on a 500 — never the raw Prisma message', async () => {

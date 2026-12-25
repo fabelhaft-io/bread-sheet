@@ -4,14 +4,17 @@ import {
 } from '../constants/groupConfig.js';
 import { containsControlCharacters } from './controlCharacters.js';
 import { normalizeInviteCode } from '../services/inviteCode.js';
+import { validateOptionalShareSettings, type ShareSettingsInput } from './shareValidator.js';
 
 /**
- * TICKET-P6-002 Slice A validators for `/api/groups`. Every body is a strict
- * allowlist, not a subset check: an unknown key — including every Slice C
- * field (`autoShare`, `autoShareCategories`) — is rejected with `400`, not
- * silently dropped. This mirrors `customProductValidator.ts`'s
+ * TICKET-P6-002 Slice A/C validators for `/api/groups`. Every body is a
+ * strict allowlist, not a subset check: an unknown key is rejected with
+ * `400`, not silently dropped. This mirrors `customProductValidator.ts`'s
  * `PackagedFieldNotAllowedError` pattern exactly (same reasoning: a field
  * that looks accepted but is quietly ignored is worse than a loud 400).
+ * `autoShare`/`autoShareCategories` (Slice C, `POST /api/groups` only) are
+ * delegated to `shareValidator.ts#validateOptionalShareSettings` so there is
+ * one definition of what a valid share-settings pair looks like.
  */
 
 export class GroupValidationError extends Error {
@@ -64,20 +67,22 @@ export function validateGroupName(value: unknown): string {
   return trimmed;
 }
 
-export interface GroupCreateInput {
+export interface GroupCreateInput extends ShareSettingsInput {
   name: string;
 }
 
-const CREATE_KEYS = new Set(['name']);
+const CREATE_KEYS = new Set(['name', 'autoShare', 'autoShareCategories']);
 
-// `{ name }` only — Slice A. The ticket's wire example also lists
-// `autoShare`/`autoShareCategories`, which belong to Slice C (sharing) and
-// are deliberately not implemented here; sending either now is a 400, not a
-// silent no-op.
+// `{ name, autoShare?, autoShareCategories? }` — the founder's own share
+// settings for the group they are about to create (Slice C). Omitting both
+// share fields defaults to `NONE`/`[]`, same as anyone who joins without
+// choosing.
 export function validateGroupCreate(body: unknown): GroupCreateInput {
   const b = asBodyObject(body);
   assertNoUnknownKeys(b, CREATE_KEYS);
-  return { name: validateGroupName(b.name) };
+  const name = validateGroupName(b.name);
+  const shareSettings = validateOptionalShareSettings(b);
+  return { name, ...shareSettings };
 }
 
 export interface GroupRenameInput {

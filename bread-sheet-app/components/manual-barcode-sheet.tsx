@@ -11,6 +11,7 @@ import {
 import { useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { useSheetDialogStyle } from '@/components/responsive/sheet-dialog';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
@@ -95,6 +96,7 @@ function SheetBody({
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme];
   const router = useRouter();
+  const dialogStyle = useSheetDialogStyle();
 
   const [value, setValue] = useState(() => sanitizeBarcodeInput(initialValue));
   // Errors appear on submit, not on the first keystroke — a half-typed code is
@@ -115,7 +117,7 @@ function SheetBody({
   };
 
   return (
-    <KeyboardAvoidingScreen style={styles.backdrop} headerShown={false}>
+    <KeyboardAvoidingScreen style={[styles.backdrop, dialogStyle.backdrop]} headerShown={false}>
       {/* Tapping the dimmed area dismisses, matching every other sheet. */}
       <Pressable
         testID="manual-barcode-backdrop"
@@ -123,7 +125,7 @@ function SheetBody({
         onPress={onClose}
       />
 
-      <View style={[styles.sheet, { backgroundColor: colors.background }]}>
+      <View style={[styles.sheet, dialogStyle.sheet, { backgroundColor: colors.background }]}>
         <View style={styles.grabber} />
 
         <Text style={[styles.title, { color: colors.text }]}>Enter barcode</Text>

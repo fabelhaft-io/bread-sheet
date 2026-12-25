@@ -15,6 +15,12 @@ import {
   regenerateCodeHandler,
   renameGroupHandler,
 } from '../controllers/groupController.js';
+import {
+  bulkShareHandler,
+  getGroupActivityHandler,
+  unshareRatingHandler,
+  updateShareSettingsHandler,
+} from '../controllers/shareController.js';
 
 const router = Router();
 
@@ -67,6 +73,16 @@ router.param('userId', (req: Request, res: Response, next: NextFunction, value: 
   next();
 });
 
+// `Rating.id` is server-generated and lower-case by construction
+// (`@default(uuid())`), same reasoning as `:id`/`:userId` above.
+router.param('ratingId', (req: Request, res: Response, next: NextFunction, value: string) => {
+  if (!isValidUuid(value)) {
+    return res.status(400).json({ code: 'invalid_rating_id' });
+  }
+  req.params.ratingId = value.toLowerCase();
+  next();
+});
+
 router.post('/', requireAuth, requireRegistered, createGroupHandler);
 router.get('/', requireAuth, requireRegistered, userLimiter, listMyGroupsHandler);
 
@@ -112,6 +128,30 @@ router.post(
   requireRegistered,
   requireGroupAdmin,
   regenerateCodeHandler,
+);
+
+router.patch(
+  '/:id/share-settings',
+  requireAuth,
+  requireRegistered,
+  requireGroupMember,
+  updateShareSettingsHandler,
+);
+router.put('/:id/shares', requireAuth, requireRegistered, requireGroupMember, bulkShareHandler);
+router.delete(
+  '/:id/shares/:ratingId',
+  requireAuth,
+  requireRegistered,
+  requireGroupMember,
+  unshareRatingHandler,
+);
+router.get(
+  '/:id/activity',
+  requireAuth,
+  requireRegistered,
+  requireGroupMember,
+  userLimiter,
+  getGroupActivityHandler,
 );
 
 export default router;

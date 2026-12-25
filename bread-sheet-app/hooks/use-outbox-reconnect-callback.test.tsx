@@ -48,7 +48,7 @@ describe('OutboxProvider — per-screen reconnect callback (P9-013 follow-up)', 
   it('calls a registered onReconnect only once a probe confirms connectivity, never on a failed or backed-off one, and never again once unregistered', async () => {
     jest.useFakeTimers();
     mockReadOutbox.mockResolvedValue([]);
-    mockFlushOutbox.mockResolvedValue({ synced: [], dropped: [], remaining: [] });
+    mockFlushOutbox.mockResolvedValue({ aborted: false, synced: [], dropped: [], remaining: [] });
     mockProbeConnectivity.mockResolvedValue({ ok: false, backoff: false });
     mockUseSession.mockReturnValue(session('A'));
 

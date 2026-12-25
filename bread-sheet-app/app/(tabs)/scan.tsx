@@ -2,9 +2,11 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { isValidBarcode, sanitizeBarcodeInput } from '@/features/products/barcode';
+import { useWindowClass } from '@/hooks/use-window-class';
 
 /**
  * Symbologies the scanner accepts. The four retail codes were always here;
@@ -36,6 +38,15 @@ export default function ScanScreen() {
   // otherwise stay invisible to this screen until a full app restart.
   const [permission, requestPermission, recheckPermission] = useCameraPermissions();
   const router = useRouter();
+
+  const { width, height, windowClass, isLandscape, useSideRail } = useWindowClass();
+  const insets = useSafeAreaInsets();
+  const isCompact = windowClass === 'compact';
+  const shorterSide = Math.min(width, height);
+  const viewfinderSize = isCompact
+    ? VIEWFINDER_DEFAULT
+    : Math.max(VIEWFINDER_MIN, Math.min(VIEWFINDER_MAX, Math.round(shorterSide * 0.6)));
+  const controlsBesideFrame = !isCompact && isLandscape;
   const scanLock = useRef(false);
   // The code we last acted on and when we last saw it. Refreshed by the camera
   // (which re-reports a visible code every frame) and by re-entering the screen.
@@ -291,9 +302,9 @@ export default function ScanScreen() {
       {/* Dimmed overlay with viewfinder cutout */}
       <View style={[styles.overlay, { pointerEvents: 'none' }]}>
         <View style={styles.overlayTop} />
-        <View style={styles.overlayMiddle}>
+        <View style={[styles.overlayMiddle, { height: viewfinderSize }]}>
           <View style={styles.overlaySide} />
-          <View style={styles.viewfinder}>
+          <View testID="scan-viewfinder" style={{ width: viewfinderSize, height: viewfinderSize }}>
             <View style={[styles.corner, styles.cornerTL]} />
             <View style={[styles.corner, styles.cornerTR]} />
             <View style={[styles.corner, styles.cornerBL]} />
@@ -317,7 +328,15 @@ export default function ScanScreen() {
         height and they structurally cannot overlap, at any font scale or
         screen size.
       */}
-      <View style={styles.bottomControls}>
+      <View
+        testID="scan-bottom-controls"
+        style={[
+          styles.bottomControls,
+          // Without the bottom tab bar the controls sit right above the system bar.
+          { bottom: 14 + (useSideRail ? insets.bottom : 0) },
+          controlsBesideFrame && styles.controlsBesideFrame,
+        ]}
+      >
         <TouchableOpacity
           testID="scan-torch"
           style={styles.torchButton}
@@ -332,7 +351,9 @@ export default function ScanScreen() {
   );
 }
 
-const VIEWFINDER = 260;
+const VIEWFINDER_DEFAULT = 260;
+const VIEWFINDER_MIN = 200;
+const VIEWFINDER_MAX = 340;
 const OVERLAY_COLOR = 'rgba(0,0,0,0.55)';
 const CORNER_SIZE = 24;
 const CORNER_THICKNESS = 3;
@@ -374,16 +395,12 @@ const styles = StyleSheet.create({
     backgroundColor: OVERLAY_COLOR,
   },
   overlayMiddle: {
-    height: VIEWFINDER,
+    // height is overridden inline with the computed `viewfinderSize`.
     flexDirection: 'row',
   },
   overlaySide: {
     flex: 1,
     backgroundColor: OVERLAY_COLOR,
-  },
-  viewfinder: {
-    width: VIEWFINDER,
-    height: VIEWFINDER,
   },
   overlayBottom: {
     flex: 1,
@@ -440,12 +457,15 @@ const styles = StyleSheet.create({
   // longer separately positioned; it is laid out in the normal flow of that
   // column, same as the manual-entry buttons it sits above.
   bottomControls: {
-    position: 'absolute',
-    bottom: 14,
-    alignSelf: 'center',
+    ...StyleSheet.absoluteFill,
+    right: 0,
+    justifyContent: 'flex-end',
     alignItems: 'center',
     gap: 8,
+    pointerEvents: 'box-none',
   },
+  // Only changes values set above: Android kept removed properties after turning back to portrait.
+  controlsBesideFrame: { justifyContent: 'center', alignItems: 'flex-end', right: 14 },
   torchButton: {
     backgroundColor: 'rgba(255,255,255,0.15)',
     paddingHorizontal: 20,
