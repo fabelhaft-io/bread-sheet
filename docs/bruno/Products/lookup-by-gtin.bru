@@ -45,5 +45,7 @@ docs {
   On success the post-response script stores `productId` for every chained request below (Get product
   by id, Approve/Reject, Correct, Propose edit, Get pending edit, Create/update rating, Get ratings).
 
-  Errors: 400 (invalid GTIN format), 404 (not found / REJECTED).
+  Errors: 400 (invalid GTIN format), 404 (not found / REJECTED), 503 { code: 'upstream_unavailable' }
+  (TICKET-P9-014 — Open Food Facts stayed unreachable after one short bounded retry; safe to retry the
+  request as-is).
 }

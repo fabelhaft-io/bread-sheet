@@ -115,9 +115,10 @@ commands. `hardenedSandbox()` adds a persistent, agent-only cache directory
 `XDG_CACHE_HOME` pointing into it, plus `LANG=C.UTF-8`. Without a bound `HOME`, each command
 got an empty, throwaway home on bwrap's ephemeral root and every `npm install` started cold.
 It is deliberately not the user's real `~/.npm`/`~/.cache`, so nothing sandboxed can touch host
-tool state. **No command timeout is enforced:** `@mastra/core` 1.64's `LocalSandbox` declares a
-`timeout` option (documented as a 30 s default) but never reads it, so a command only times out
-when the model passes `timeout` to `execute_command` itself.
+tool state. **Commands time out after 30 s by default:** `@mastra/core`'s `LocalSandbox` now
+applies its `timeout` option (default 30 s; measured on 1.82 and 1.91, whereas 1.64 declared it but
+never read it). `hardenedSandbox()` doesn't set one, so any longer command is killed with exit code
+124 unless the model passes a larger `timeout` to `execute_command` itself.
 
 Passing `bwrapArgs` to `LocalSandbox` **replaces** Mastra's default argument construction
 rather than extending it, so `hardenedSandbox()` duplicates that default rather than layering

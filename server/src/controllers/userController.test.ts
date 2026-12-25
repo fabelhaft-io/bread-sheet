@@ -2,12 +2,19 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 
 const mockUserUpsert = vi.hoisted(() => vi.fn());
+const mockUserFindUnique = vi.hoisted(() => vi.fn());
 const mockRatingFindMany = vi.hoisted(() => vi.fn());
-const authUser = vi.hoisted(() => ({ current: { id: 'user-1', email: 'test@test.com' } as { id: string; email?: string } }));
+const authUser = vi.hoisted(() => ({
+  current: { id: 'user-1', email: 'test@test.com', isAnonymous: false } as {
+    id: string;
+    email?: string;
+    isAnonymous: boolean;
+  },
+}));
 
 vi.mock('../db.js', () => ({
   default: {
-    user: { upsert: mockUserUpsert },
+    user: { upsert: mockUserUpsert, findUnique: mockUserFindUnique },
     rating: { findMany: mockRatingFindMany },
   },
 }));
@@ -24,6 +31,7 @@ vi.mock('../middlewares/rateLimit.js', () => ({
   apiLimiter: (_req: any, _res: any, next: any) => next(),
   userLimiter: (_req: any, _res: any, next: any) => next(),
   syncLimiter: (_req: any, _res: any, next: any) => next(),
+  joinLimiter: (_req: any, _res: any, next: any) => next(),
 }));
 
 import app from '../app.js';
@@ -31,7 +39,7 @@ import app from '../app.js';
 describe('POST /api/users/sync', () => {
   beforeEach(() => {
     mockUserUpsert.mockReset();
-    authUser.current = { id: 'user-1', email: 'test@test.com' };
+    authUser.current = { id: 'user-1', email: 'test@test.com', isAnonymous: false };
   });
 
   it('upserts the user and returns 200 with the user record', async () => {
@@ -55,7 +63,7 @@ describe('POST /api/users/sync', () => {
   it('normalises the empty-string email of anonymous users to null', async () => {
     // Supabase anonymous sessions carry email: '' — writing that as-is would
     // collide on the unique email constraint for a second anonymous user.
-    authUser.current = { id: 'anon-1', email: '' };
+    authUser.current = { id: 'anon-1', email: '', isAnonymous: true };
     const user = { id: 'anon-1', email: null, username: null, avatar: null };
     mockUserUpsert.mockResolvedValue(user);
 
@@ -73,10 +81,61 @@ describe('POST /api/users/sync', () => {
   });
 });
 
+// TICKET-P6-002 fix-cycle-1 — lets a client know whether a display name is
+// set without guessing from a create/join 409.
+describe('GET /api/users/me', () => {
+  beforeEach(() => {
+    mockUserFindUnique.mockReset();
+    authUser.current = { id: 'user-1', email: 'test@test.com', isAnonymous: false };
+  });
+
+  it('returns the caller\'s own id/username/isAnonymous, never the email', async () => {
+    mockUserFindUnique.mockResolvedValue({ username: 'Jano' });
+
+    const res = await request(app).get('/api/users/me').set('Authorization', 'Bearer token');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: 'user-1', username: 'Jano', isAnonymous: false });
+    expect(res.body.email).toBeUndefined();
+    expect(mockUserFindUnique).toHaveBeenCalledWith({
+      where: { id: 'user-1' },
+      select: { username: true },
+    });
+  });
+
+  it('returns username: null when no display name has been set yet', async () => {
+    mockUserFindUnique.mockResolvedValue({ username: null });
+
+    const res = await request(app).get('/api/users/me').set('Authorization', 'Bearer token');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: 'user-1', username: null, isAnonymous: false });
+  });
+
+  it('degrades to username: null rather than erroring if the User row does not exist yet', async () => {
+    mockUserFindUnique.mockResolvedValue(null);
+
+    const res = await request(app).get('/api/users/me').set('Authorization', 'Bearer token');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: 'user-1', username: null, isAnonymous: false });
+  });
+
+  it('reflects isAnonymous: true for a guest session', async () => {
+    authUser.current = { id: 'anon-1', email: '', isAnonymous: true };
+    mockUserFindUnique.mockResolvedValue({ username: null });
+
+    const res = await request(app).get('/api/users/me').set('Authorization', 'Bearer anon-token');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ id: 'anon-1', username: null, isAnonymous: true });
+  });
+});
+
 describe('GET /api/users/me/ratings', () => {
   beforeEach(() => {
     mockRatingFindMany.mockReset();
-    authUser.current = { id: 'user-1', email: 'test@test.com' };
+    authUser.current = { id: 'user-1', email: 'test@test.com', isAnonymous: false };
   });
 
   it('returns the authenticated user\'s ratings ordered by newest first', async () => {

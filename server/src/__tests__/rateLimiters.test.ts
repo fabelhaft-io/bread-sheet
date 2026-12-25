@@ -13,8 +13,8 @@
  * `requireAuth` — not a textual copy of the route files.
  *
  * Per-test isolation without `vi.resetModules()` (too slow to do 20+ times):
- * apiLimiter and syncLimiter key on `req.ip`, userLimiter keys on
- * `req.user.id`. Each behavioural block either holds one of those constant
+ * apiLimiter and syncLimiter key on `req.ip`, userLimiter and joinLimiter key
+ * on `req.user.id`. Each behavioural block either holds one of those constant
  * and varies the other per request, so a shared module-level limiter
  * instance never leaks state between the blocks below.
  *
@@ -30,6 +30,7 @@
  *   192.0.2.1          — syncLimiter: production-cap (21-request) probe
  *   192.0.2.50         — syncLimiter: dev-cap-masked-by-apiLimiter probe
  *   203.0.113.201      — apiLimiter: write-route (POST /api/products) fix-proof probe
+ *   203.0.113.211-221  — joinLimiter: plain 11-request probe (one IP per request)
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import request from 'supertest';
@@ -68,7 +69,7 @@ vi.mock('../middlewares/authMiddleware.js', async (importOriginal) => {
 
 import app from '../app.js';
 import { requireAuth } from '../middlewares/authMiddleware.js';
-import { apiLimiter, userLimiter, syncLimiter } from '../middlewares/rateLimit.js';
+import { apiLimiter, userLimiter, syncLimiter, joinLimiter } from '../middlewares/rateLimit.js';
 
 /**
  * `X-Forwarded-For` with `trust proxy = 2` (app.ts): Express treats the two
@@ -300,6 +301,28 @@ describe('syncLimiter — server/src/middlewares/rateLimit.ts', () => {
   }, 20000);
 });
 
+describe('joinLimiter — 10 req / 15 min, per authenticated user id (server/src/middlewares/rateLimit.ts)', () => {
+  // A distinct fake IP per request keeps apiLimiter's bucket for each IP at a
+  // single hit, so only the per-user joinLimiter accumulates across the loop.
+  it('answers 429 with its own copy on the 11th join attempt from one user, not before', async () => {
+    const user = 'joinlimiter-probe-user';
+    let last: any;
+    for (let i = 1; i <= 11; i++) {
+      last = await request(app)
+        .post('/api/groups/join')
+        .set(fakeIp(`203.0.113.${210 + (i % 40)}`))
+        .set('x-test-user', user)
+        .send({ code: 'AAAAAAAA' });
+      if (i === 10) {
+        expect(last.status, 'request #10 must still be let through').not.toBe(429);
+      }
+    }
+    expect(last.status).toBe(429);
+    expect(last.headers['ratelimit-limit']).toBe('10'); // confirms joinLimiter, not apiLimiter (100), fired
+    expect(last.body).toEqual({ status: 429, message: 'Too many join attempts, please try again later.' });
+  }, 20000);
+});
+
 // ---------------------------------------------------------------------------
 // Robust introspection: the entire live Express router tree is walked
 // GENERICALLY — no hard-coded list of route-file imports — by following any
@@ -322,6 +345,7 @@ interface LimiterCounts {
   apiLimiter: number;
   userLimiter: number;
   syncLimiter: number;
+  joinLimiter: number;
 }
 
 type LimiterName = keyof LimiterCounts;
@@ -330,6 +354,7 @@ function limiterName(handle: unknown): LimiterName | null {
   if (handle === apiLimiter) return 'apiLimiter';
   if (handle === userLimiter) return 'userLimiter';
   if (handle === syncLimiter) return 'syncLimiter';
+  if (handle === joinLimiter) return 'joinLimiter';
   return null;
 }
 
@@ -366,6 +391,7 @@ interface DiscoveredRoute {
   /** `null` when the limiter is absent from this route (order is vacuously fine); otherwise whether the order requirement holds. */
   userLimiterAfterRequireAuth: boolean | null;
   syncLimiterBeforeRequireAuth: boolean | null;
+  joinLimiterAfterRequireAuth: boolean | null;
 }
 
 /**
@@ -385,16 +411,18 @@ function walkTree(
   for (const layer of stack) {
     if (layer.route) {
       const route = layer.route;
-      const localCounts: LimiterCounts = { apiLimiter: 0, userLimiter: 0, syncLimiter: 0 };
+      const localCounts: LimiterCounts = { apiLimiter: 0, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 };
       let requireAuthIndex = -1;
       let userLimiterIndex = -1;
       let syncLimiterIndex = -1;
+      let joinLimiterIndex = -1;
       (route.stack as any[]).forEach((routeLayer, idx) => {
         const name = limiterName(routeLayer.handle);
         if (name) {
           localCounts[name]++;
           if (name === 'userLimiter') userLimiterIndex = idx;
           if (name === 'syncLimiter') syncLimiterIndex = idx;
+          if (name === 'joinLimiter') joinLimiterIndex = idx;
         }
         if (routeLayer.handle === requireAuth) requireAuthIndex = idx;
       });
@@ -408,6 +436,8 @@ function walkTree(
             userLimiterIndex === -1 ? null : requireAuthIndex !== -1 && requireAuthIndex < userLimiterIndex,
           syncLimiterBeforeRequireAuth:
             syncLimiterIndex === -1 ? null : requireAuthIndex !== -1 && syncLimiterIndex < requireAuthIndex,
+          joinLimiterAfterRequireAuth:
+            joinLimiterIndex === -1 ? null : requireAuthIndex !== -1 && requireAuthIndex < joinLimiterIndex,
         });
       }
     } else if (typeof layer.handle === 'function' && Array.isArray(layer.handle.stack)) {
@@ -423,6 +453,7 @@ interface ActualRoute {
   counts: LimiterCounts;
   userLimiterAfterRequireAuth: boolean | null;
   syncLimiterBeforeRequireAuth: boolean | null;
+  joinLimiterAfterRequireAuth: boolean | null;
 }
 
 function buildActualRouteTable(): Map<string, ActualRoute> {
@@ -433,7 +464,7 @@ function buildActualRouteTable(): Map<string, ActualRoute> {
 
   const result = new Map<string, ActualRoute>();
   for (const leaf of leafRoutes) {
-    const inherited: LimiterCounts = { apiLimiter: 0, userLimiter: 0, syncLimiter: 0 };
+    const inherited: LimiterCounts = { apiLimiter: 0, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 };
     for (const hit of blanketHits) {
       if (pathCoveredByPrefix(leaf.path, hit.scopePath)) inherited[hit.name]++;
     }
@@ -446,9 +477,11 @@ function buildActualRouteTable(): Map<string, ActualRoute> {
         apiLimiter: inherited.apiLimiter + leaf.localCounts.apiLimiter,
         userLimiter: inherited.userLimiter + leaf.localCounts.userLimiter,
         syncLimiter: inherited.syncLimiter + leaf.localCounts.syncLimiter,
+        joinLimiter: inherited.joinLimiter + leaf.localCounts.joinLimiter,
       },
       userLimiterAfterRequireAuth: leaf.userLimiterAfterRequireAuth,
       syncLimiterBeforeRequireAuth: leaf.syncLimiterBeforeRequireAuth,
+      joinLimiterAfterRequireAuth: leaf.joinLimiterAfterRequireAuth,
     });
   }
   return result;
@@ -466,32 +499,46 @@ const NON_API_EXCEPTIONS = new Set(['GET /', 'GET /auth/callback']);
 // twice (TICKET-P9-012 removed the `apiLimiter` double-mount this table used
 // to carry as `apiLimiter: 2`; see git history for the defect this fixed).
 const EXPECTED_ROUTE_TABLE: Record<string, LimiterCounts> = {
-  'POST /api/users/sync': { apiLimiter: 1, userLimiter: 0, syncLimiter: 1 },
-  'GET /api/users/me/ratings': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
-  'GET /api/users/me/categories': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
-  'POST /api/users/me/categories': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
-  'PATCH /api/users/me/categories/:id': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
-  'DELETE /api/users/me/categories/:id': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
-  'POST /api/users/me/categories/:id/merge': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
+  'POST /api/users/sync': { apiLimiter: 1, userLimiter: 0, syncLimiter: 1, joinLimiter: 0 },
+  'GET /api/users/me': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'PATCH /api/users/me': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'GET /api/users/me/ratings': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'GET /api/users/me/categories': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/users/me/categories': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'PATCH /api/users/me/categories/:id': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'DELETE /api/users/me/categories/:id': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/users/me/categories/:id/merge': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
 
-  'GET /api/products/search': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
-  'GET /api/products/gtin/:gtin': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
-  'GET /api/products/:productId': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
-  'POST /api/products/upload-image': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
-  'POST /api/products/extract-label': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
-  'POST /api/products': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
-  'POST /api/products/:productId/verify': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
-  'DELETE /api/products/:productId/verify': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
-  'PATCH /api/products/:productId': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
-  'POST /api/products/:productId/edits': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
-  'GET /api/products/:productId/edits/pending': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
-  'POST /api/products/edits/:editId/votes': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
-  'DELETE /api/products/edits/:editId/votes': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
-  'POST /api/products/edits/:editId/dismissals': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
+  'GET /api/products/search': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'GET /api/products/gtin/:gtin': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'GET /api/products/:productId': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/products/upload-image': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/products/extract-label': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/products': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/products/:productId/verify': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'DELETE /api/products/:productId/verify': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'PATCH /api/products/:productId': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/products/:productId/edits': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'GET /api/products/:productId/edits/pending': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/products/edits/:editId/votes': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'DELETE /api/products/edits/:editId/votes': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/products/edits/:editId/dismissals': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
 
-  'POST /api/custom-products': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0 },
+  'POST /api/custom-products': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
 
-  'POST /api/ratings': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0 },
+  'POST /api/ratings': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+
+  // TICKET-P6-002 Slice A
+  'POST /api/groups': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'GET /api/groups': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/groups/join': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 1 },
+  'GET /api/groups/:id': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'PATCH /api/groups/:id': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'DELETE /api/groups/:id': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'DELETE /api/groups/:id/members/me': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'DELETE /api/groups/:id/members/:userId': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'PATCH /api/groups/:id/members/:userId': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'POST /api/groups/:id/code/regenerate': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
 };
 
 describe('route ↔ limiter table (generic introspection of the live router tree, not a copy of the route files)', () => {
@@ -500,7 +547,12 @@ describe('route ↔ limiter table (generic introspection of the live router tree
 
     for (const exception of NON_API_EXCEPTIONS) {
       expect(actual.has(exception), `expected ${exception} to exist`).toBe(true);
-      expect(actual.get(exception)!.counts, exception).toEqual({ apiLimiter: 0, userLimiter: 0, syncLimiter: 0 });
+      expect(actual.get(exception)!.counts, exception).toEqual({
+        apiLimiter: 0,
+        userLimiter: 0,
+        syncLimiter: 0,
+        joinLimiter: 0,
+      });
     }
 
     const actualApiKeys = [...actual.keys()].filter((k) => !NON_API_EXCEPTIONS.has(k)).sort();
@@ -518,14 +570,18 @@ describe('route ↔ limiter table (generic introspection of the live router tree
       expect(info.counts.apiLimiter, `${key} apiLimiter`).toBeLessThanOrEqual(1);
       expect(info.counts.userLimiter, `${key} userLimiter`).toBeLessThanOrEqual(1);
       expect(info.counts.syncLimiter, `${key} syncLimiter`).toBeLessThanOrEqual(1);
+      expect(info.counts.joinLimiter, `${key} joinLimiter`).toBeLessThanOrEqual(1);
     }
   });
 
-  it('userLimiter always runs after requireAuth, and syncLimiter always runs before it, on every discovered route (listed or not)', () => {
+  it('userLimiter and joinLimiter always run after requireAuth, and syncLimiter always runs before it, on every discovered route (listed or not)', () => {
     const actual = buildActualRouteTable();
     for (const [key, info] of actual) {
       if (info.userLimiterAfterRequireAuth !== null) {
         expect(info.userLimiterAfterRequireAuth, `${key}: userLimiter must come after requireAuth`).toBe(true);
+      }
+      if (info.joinLimiterAfterRequireAuth !== null) {
+        expect(info.joinLimiterAfterRequireAuth, `${key}: joinLimiter must come after requireAuth`).toBe(true);
       }
       if (info.syncLimiterBeforeRequireAuth !== null) {
         expect(info.syncLimiterBeforeRequireAuth, `${key}: syncLimiter must come before requireAuth`).toBe(true);
