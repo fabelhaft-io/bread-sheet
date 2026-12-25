@@ -697,17 +697,17 @@ groupId)` row exists. Everything else is a way of creating or removing those row
   legitimately contain a "Mum".
 
 **Acceptance Criteria:**
-- [ ] A registered user can create a group and gets an 8-character invite code from the unambiguous
+- [x] A registered user can create a group and gets an 8-character invite code from the unambiguous
       alphabet; the creator is `ADMIN`.
-- [ ] Another user can join with the code. An unknown code returns `404`, a second join `409`, and a full
+- [x] Another user can join with the code. An unknown code returns `404`, a second join `409`, and a full
       group `409` naming the limit.
 - [ ] Creating or joining without a display name prompts for one first and stores it on `User.username`.
-- [ ] Regenerating the code invalidates the previous one immediately.
-- [ ] Only admins see the invite code, rename, kick, change roles, regenerate, or delete.
-- [ ] The last admin of a group with other members cannot leave until they promote someone (`409`); the
+- [x] Regenerating the code invalidates the previous one immediately.
+- [x] Only admins see the invite code, rename, kick, change roles, regenerate, or delete.
+- [x] The last admin of a group with other members cannot leave until they promote someone (`409`); the
       last member leaving deletes the group.
-- [ ] Anonymous tokens receive `403` from every group endpoint.
-- [ ] A non-member receives `403` (not `404`) from every endpoint of a group they do not belong to.
+- [x] Anonymous tokens receive `403` from every group endpoint.
+- [x] A non-member receives `403` (not `404`) from every endpoint of a group they do not belong to.
 - [ ] `autoShare = ALL` shares each new rating with that group; `NONE` shares none; `CATEGORIES` shares
       only ratings of products in the selected categories.
 - [ ] Changing `autoShare` leaves existing shares untouched — nothing is retroactively added or removed.
@@ -721,7 +721,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
 - [ ] `global` returns an average with no names or per-user rows, and suppresses `count` below 3 ratings.
 - [ ] `GET /api/ratings/product/:productId` no longer exists; no endpoint returns another user's identity
       alongside their rating outside a shared group context.
-- [ ] `requireGroupMember` and `requireGroupAdmin` are composable router-level middleware, not inline
+- [x] `requireGroupMember` and `requireGroupAdmin` are composable router-level middleware, not inline
       controller checks, and are covered by integration tests.
 - [ ] Group reads render from cache offline with the offline indicator; group writes report being offline
       and are not queued.
@@ -1489,9 +1489,9 @@ ticket is blocked on it and should not be started first.
 - Add integration tests covering: own resource access succeeds, cross-user access returns `403`, non-member group access returns `403`, member-only group admin action returns `403`.
 **Acceptance Criteria:**
 - [ ] A user cannot read or modify another user's profile, ratings, or history.
-- [ ] A non-member cannot read any data from a group they do not belong to.
-- [ ] A group `MEMBER` cannot perform admin-only actions (delete group, manage members, regenerate code).
-- [ ] A group `ADMIN` can perform all admin-only actions within their group.
+- [x] A non-member cannot read any data from a group they do not belong to.
+- [x] A group `MEMBER` cannot perform admin-only actions (delete group, manage members, regenerate code).
+- [x] A group `ADMIN` can perform all admin-only actions within their group.
 - [ ] A Moderator or ADMIN can allow products directly
 - [ ] Ownership guards are implemented as composable middleware, not adD-hoc per-controller checks.
 - [ ] All new authorization rules are covered by integration tests.

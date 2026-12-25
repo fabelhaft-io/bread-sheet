@@ -878,3 +878,290 @@ Also amend the middleware-stack item 6b (requireGroupMember/requireGroupAdmin) t
 doc proposed, appending one sentence: *"That guard decision is re-checked a second time, inside the
 service's own advisory-locked transaction, before any admin-only write actually commits — see
 `backend.md`'s Groups section."*
+
+---
+
+# Re-review after fix cycle 1 — 2026-12-25
+
+**Verdict: `PASS`.** Commit `9e0b9e3` (parent `3fa3151`, the original review). Both blockers are
+genuinely fixed, and I verified that by re-running my own attack scripts against the new code and by
+mutating the new code to confirm the new tests actually fail without it — not by reading the fix
+cycle's write-up, whose claims I treated as unproven throughout.
+
+Of eleven findings, nine are fixed, one (F12) was correctly left alone, and F10's fix works but is
+not what its write-up describes (see R-4 below). Two new low-severity findings, neither blocking.
+`FEATURES.md` boxes ticked: eight in P6-002, three in P7-002 — only those I executed (list at the
+end). `CLAUDE.md` updated, per the coordinator's explicit authorisation, with the wording proposed
+above corrected to the shipped code.
+
+## Declared test matrix — green, three runs each
+
+| Command | Exit (×3) | Observed |
+|---|---|---|
+| `server/ npm run typecheck` | 0, 0, 0 | clean |
+| `server/ npm run lint` | 0, 0, 0 | clean |
+| `server/ npm test` | 0, 0, 0 | 54 files passed, 8 skipped · **725 passed, 35 skipped**, identical every run |
+| `server/ npm run test:db` | 0, 0, 0 | 9 files passed · **55 passed**, identical every run |
+| `bread-sheet-app/` suites | `not_run` | Unchanged environment gap — `ls bread-sheet-app/node_modules` → 0 entries. The diff still touches **0** frontend files. |
+
+Run against `TEST_DATABASE_URL=postgresql://ci:ci@localhost:5433/rv2_ci` — a database I created
+inside the `bs-p9011` container for this review, so another agent sharing `ci` is untouched. Ports
+3000/8081/5434 were never used. The worktree stayed clean apart from `docs/`, `CLAUDE.md` and
+`FEATURES.md`: all code mutation was done in a throwaway copy at `/home/claude/qa-p6002/server`
+(`node_modules` symlinked), restored and `diff`-verified against the worktree after every mutation.
+
+## The two blockers, re-attacked
+
+### F1 — fixed. Verified by re-running the original exploit, not by reading the fix
+
+My own `qaToctou`/`qaInvariant` scripts, unchanged apart from their log paths, re-run against
+`9e0b9e3`. Before (commit `7cc761c`) all four admin writes succeeded for a demoted actor; now:
+
+```
+[TOCTOU DELETE /:id]                       actorRoleAtWrite=MEMBER response=403 groupExists=true  members=3 admins=1
+[TOCTOU DELETE /:id/members/:userId]       actorRoleAtWrite=MEMBER response=403 victim removed? false
+[TOCTOU PATCH /:id/members/:userId ADMIN]  actorRoleAtWrite=MEMBER response=403 admins still 1   <- no escalation
+[TOCTOU POST /:id/code/regenerate]         actorRoleAtWrite=MEMBER response=403
+[INVARIANT kick-by-demoted-admin]          kick=403 members=3 admins=1
+[INVARIANT recovery]                       the surviving ADMIN can still self-promote (200) and delete (204)
+```
+
+The group is no longer strandable by this route. The `403` body is **byte-identical** to the router
+guard's, so a client cannot tell "never authorized" from "authorization changed mid-request"
+(`[C10] mid-request=403 {"code":"group_admin_required",...} | plain-member=403 {same}`).
+
+**Every mutation now takes the same domain-2 lock — measured, not assumed.** Holding
+`pg_advisory_xact_lock(2, hashtext(groupId))` from an independent `pg` connection, with a *fresh
+fixture per probe* so no earlier probe's side effect lets the router guard short-circuit first:
+
+```
+PATCH /:id (rename):                     BLOCKED on the lock, then completed with 200
+DELETE /:id/members/:userId (kick):      BLOCKED on the lock, then completed with 204
+PATCH /:id/members/:userId (role):       BLOCKED on the lock, then completed with 200
+POST /:id/code/regenerate:               BLOCKED on the lock, then completed with 200
+DELETE /:id/members/me (leave):          BLOCKED on the lock, then completed with 204
+DELETE /:id (delete group):              BLOCKED on the lock, then completed with 204
+POST /join:                              BLOCKED on the lock, then completed with 200
+```
+
+`renameGroup`, which previously took no lock at all, now does. `POST /api/groups` blocks on the
+**domain-1** lock instead, and a held domain-1 lock does *not* block a domain-2 write on a group —
+confirming the two domains are independent and that only `joinGroup` ever holds both (always 1
+before 2). **No deadlock is reachable from that ordering**, and a 240-request concurrent storm
+across 4 groups and 12 users (create / join / rename / role-change / regenerate, all interleaved)
+produced **zero `500`s** — no `40P01` deadlock, no transaction timeout — in 539 ms, with **0 advisory
+locks still held** afterwards (`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'`).
+
+**All 25 pairings of concurrent {kick other, demote other, demote self, leave, delete group}, three
+reps each — 75 runs — produced 0 violations** of "a non-empty group always has an admin". Every
+outcome either kept ≥ 1 admin or deleted the group outright. That is the shared domain-2 lock doing
+the work: because *every* mutation now takes it, no two can interleave, and each one re-derives its
+invariant from a fresh read inside it.
+
+**Mutation-tested the new test file myself** (the fix cycle claimed this; I did not take it on
+trust). In the scratch copy:
+
+| Mutation to `groupService.ts` | `groupAuthzRace.integration.test.ts` |
+|---|---|
+| `assertActingAdmin` neutralised (early `return`) | **5 of 6 red** — the `createGroup` sanity case stays green, so the harness is not simply failing everything |
+| actor re-check moved *before* `lockGroupMembership` in `deleteGroup` | **red** — even the subtle ordering regression is caught |
+| unmodified | 6 passed |
+
+The test file is not vacuous: it uses the real database and the real lock, demotes the actor through
+a path that genuinely bypasses the lock, and asserts the resulting *state* (name unchanged, group
+still present, target still a member, confederate still `MEMBER`, old invite code still resolving
+through a real `joinGroup` call) rather than only the rejection. The two-admin fixture makes
+"at least one admin remains" a real assertion.
+
+### F2 — fixed. Forced-collision mechanics verified in detail
+
+My own forced-collision script, which produced `500`s against `7cc761c`:
+
+```
+[CODE COLLISION create]     first-generated-code-collides -> 201 {... "code":"WWQKDFH4"}
+[CODE COLLISION regenerate]                              -> 200 {"code":"XJAH7Q93"}
+```
+
+Each of the coordinator's four questions about the retry, executed:
+
+| Question | Result |
+|---|---|
+| Retries per fresh transaction? | **Yes.** 9 forced collisions → 10 `generateInviteCode` calls, success on the tenth; group rows went `9 → 10` and memberships `= 1`, so the nine aborted attempts left **nothing** behind |
+| Clean error after 10? | **Yes.** 10 forced collisions → exactly 10 calls, then `Error: Could not allocate a unique invite code after several attempts`; group count unchanged, 0 memberships. It is deliberately unmapped by the controller, so it surfaces as the generic `500` — correct, since exhausting a 6.56 × 10¹¹ keyspace ten times running is a server-side anomaly, not client error |
+| 20-group limit re-checked each attempt? | **Yes**, and better than asked: the cap check sits *inside* the per-attempt transaction, so at the cap it fires on attempt 1 before a code is even needed (1 generator call, `GroupLimitError`, memberships still exactly 20 — no 21st group smuggled through) |
+| Lock re-taken each attempt? | **Yes** for `regenerateInviteCode` (5 collisions → 5 calls, and a non-admin actor on a *retrying* call still gets `NotGroupAdminError`), and the domain-1 lock likewise for `createGroup`. Freeing a membership slot between attempts is picked up by the next attempt's re-read, so the state is genuinely fresh per attempt, not cached |
+| Only the code's unique violation? | **No — see R-1 below.** The predicate is "any `P2002`" |
+
+Mutation-tested: reverting the helper to the old single-transaction shape turns both of the
+implementer's new collision tests red.
+
+## New findings
+
+### R-1 — Low. The retry predicate is "any `P2002`", not "`P2002` on the code"
+
+`runWithFreshCodePerAttempt` continues the loop on any `PrismaClientKnownRequestError` with code
+`P2002`, without inspecting `meta.target`. Unreachable today: the only other unique write inside
+either transaction is `GroupMember(userId, groupId)` on a group created in that same transaction,
+which cannot already exist. But the failure mode if Slice C adds a unique constraint inside these
+transactions is silent and unpleasant — ten pointless retries, then
+`Could not allocate a unique invite code after several attempts`, i.e. a `500` blaming the invite
+code for something else entirely. A one-line narrowing (`err.meta?.target` includes `code`, or a
+dedicated `isCodeCollision`) would make the loop say what it means. Evidence:
+`[R2f] a P2002 whose meta.target is ["userId","groupId"] is treated as a code collision: true`.
+
+### R-2 — Low. `docs/architecture/data.md:214` is now stale
+
+The GDPR right-of-access row still reads *"No profile-read endpoint exists yet (`PATCH
+/api/users/me` only sets the display name); full export endpoint needed"*. Fix cycle 1 added
+`GET /api/users/me`. Suggested replacement:
+
+> `| Right of access (Art. 15) | Partial | GET /api/users/me returns the caller's own id, display name and anonymity flag (TICKET-P6-002 fix cycle 1); a full export endpoint is still needed |`
+
+`data.md` is the implementer's file, so this is reported rather than edited.
+
+## Each earlier finding, re-checked
+
+| # | Claim | Verified how | Verdict |
+|---|---|---|---|
+| F1 | Actor re-read inside the lock on all five admin writes | Original exploit re-run (4× `403`, state unchanged); lock coverage probed per route; 75 pairing runs; 2 mutations | **Fixed** |
+| F2 | Whole-transaction retry | Forced collisions through both endpoints; 9-, 10- and at-cap cases; 1 mutation | **Fixed** |
+| F3 | `requireRegistered` on every group route, mutation-proof | 6 mutations (below) | **Fixed** |
+| F4 | Control characters rejected | NUL now `400` on all three fields; 23 legitimate names still accepted | **Fixed** |
+| F5 | Ids lower-cased | Upper-case and mixed-case UUIDs now resolve (`200`); non-UUID still `400` | **Fixed** |
+| F6 | `403`, never `404`, for a deleted group | Deleted the row, then read: `403 not_a_group_member` | **Fixed** |
+| F7 | Code normalising to `''` rejected at validation | `{"code":"  --  "}` → `400 invalid_field` (was `404`) | **Fixed** |
+| F8 | `userLimiter` rationale reworded | Comment now names `apiLimiter` as the real bound; behaviour unchanged, route↔limiter table still exact | **Fixed** |
+| F9 | Vacuous guard test replaced | Now pins the literal body; the real property still proved against real rows | **Fixed** |
+| F10 | Migration wrapped in `BEGIN`/`COMMIT` | Six scenarios, wrapped vs unwrapped (below) | **Fixed; write-up inaccurate** |
+| F11 | Bruno seqs, env vars, `targetUserId` | No duplicate `seq` in either folder; `groupId`/`groupCode`/`targetUserId` declared; `get-group.bru` sets `targetUserId` post-response | **Fixed** |
+| F12 | Username impersonation | No change, as instructed | **Correctly left alone** |
+
+### F3 — mutation matrix for the new stack-walking test
+
+| Mutation to `groupRoutes.ts` | `groupRouteGuards.test.ts` |
+|---|---|
+| *(baseline)* | 15 passed |
+| drop `requireRegistered` from `POST /join` — **the exact original miss** | **red** |
+| drop `requireRegistered` from `GET /:id` — **the other original miss** | **red** |
+| add a NEW route without `requireRegistered` | **red** (both assertions) |
+| add a NEW route with `requireRegistered` but no group guard | **red** (the route-count assertion) |
+| add a NEW route with no auth at all | **red** (both assertions) |
+
+So a *new* unguarded route is caught, which was the coordinator's question. The hard-coded
+`toHaveLength(10)` doubles as the tripwire: an eleventh route cannot be added without someone
+updating that number and therefore looking at the guard list. Scope is `groupRoutes.ts` only, but a
+route added to a *different* router is still caught one level up — I added an unlisted
+`GET /api/users/me/sneaky` to `userRoutes.ts` and `rateLimiters.test.ts`'s generic live-tree walk
+went red.
+
+### F10 — the wrap works; the write-up's description of it does not
+
+Six scenarios against Prisma 7.10.1 `migrate deploy`, in a dedicated `rv2mig_ci` database:
+
+| Scenario | Result |
+|---|---|
+| From scratch, empty DB, full 17-migration history | exit 0; `role` is `GroupRole`, both FKs `ON DELETE CASCADE`, new columns present |
+| **Immediately again** | exit 0, `No pending migrations to apply.` — a clean no-op |
+| On top of main's schema (all migrations *except* this one) **with rows present** | exit 0; **2 members / 1 group / 1 rating preserved**, roles intact (`m1 ADMIN`, `m2 MEMBER`), `joinedAt` backfilled, `Group.createdAt` backfilled |
+| **Again immediately** | exit 0, no-op, data still intact |
+| Forced cast failure (`role='admin'`) **wrapped** | exit 1 — and **fully atomic**: `role` still `text`, **both original FKs still present (`:r`, RESTRICT)**, no new columns, no `GroupRole` type, rows intact |
+| Same forced failure **unwrapped** (I stripped `BEGIN`/`COMMIT` to compare) | exit 1 — and **half-applied**: `FKs=(NONE)`, new columns added, `GroupRole` created — exactly the original finding |
+
+So the primary requirement is met: it fails loudly (exit 1, deploy halts, `finished=false steps=0`,
+so `scripts/start.sh` never starts the server) and **no longer half-applies**, and no data loss is
+possible with rows present.
+
+**But the fix-cycle write-up says the wrapped run produced an "identical failure message". It does
+not.** Measured:
+
+- unwrapped: `Error: P3018` … `ERROR: invalid input value for enum "GroupRole": "admin"` — names the
+  cause.
+- wrapped: `Error: ERROR: current transaction is aborted, commands ignored until end of transaction
+  block` — the actionable cause is **lost**, because the inner `BEGIN` means the engine's next
+  statement reports the abort rather than the original `22P02`.
+
+That is a real trade-off (atomicity bought with diagnosability), not a blocker: the data is safe,
+the deploy halts, the path is unreachable on this repo's data, and an operator can recover the cause
+from the Postgres log. It is recorded because the write-up asserts otherwise, and a future reader
+debugging a wrapped migration failure will be misled. `P3009` on a re-run after a failure is
+**identical with and without the wrap**, so it is inherent Prisma behaviour (a failed migration
+needs `prisma migrate resolve`), not something this change introduced.
+
+### F4 — the control-character check does not over-reject
+
+All 23 legitimate inputs accepted and stored byte-exact — umlauts (`Jänös Haushalt`), accents and
+cedilla, an emoji ZWJ sequence (`👨‍👩‍👧‍👦 Family`), a single emoji, Arabic RTL text, an RTL *override*
+character (`U+202E`), zero-width space, a bare zero-width joiner, CJK, combining diacritics, NBSP,
+`U+2028`, soft hyphen, and doubled plain spaces — across both `name` and `username`. All seven
+control characters still rejected: NUL, tab, newline, CR, BEL, DEL, ESC. Rejecting tab and newline
+in a single-line display name is a deliberate widening beyond the NUL the finding named; I consider
+it right, and it is documented in the validator tests.
+
+### Contract changes requested by the coordinator
+
+Executed: `cannot_kick_self` is now `400 { code: 'cannot_kick_self', … }`; `GET /api/groups/:id`
+returns member keys `["createdAt","id","memberCount","members","myRole","name"]` with **no `code`
+key at all**, and admin keys the same plus `code` as a string.
+
+`GET /api/users/me` — all five cases executed: a registered user with a display name
+(`{ id, username, isAnonymous }`, exactly those three keys, **no email anywhere in the body**); a
+registered user with `username` unset (`null`, not an error); **a caller with no `User` row at all**
+(`200 { id, username: null, isAnonymous: false }` — it does not 404 like `PATCH` does, which is the
+right call for a client deciding whether to prompt); an anonymous session (`200`, `isAnonymous:
+true`); and no token (`401`). Route order is safe — `/me/ratings` and `/me/categories` both still
+`200` — and the route carries `userLimiter`, which `rateLimiters.test.ts`'s route↔limiter table now
+asserts.
+
+### Regression sweep
+
+My full original QA suites re-run against `9e0b9e3`: the guest matrix still `403`s on all ten
+endpoints; outsider, ex-member and other-group-admin still `403` on every group-scoped route; ghost
+and real-foreign group ids still byte-identical; the 20-group cap still `20 × 201` then `409` naming
+the limit, with a join at the cap also `409`; 100 parallel joins still clean at **630 ms**
+(`{"200": 99, "409": 1}`, the `409` being `group_full` at member 100) despite `renameGroup` now
+adding lock contention; `joinLimiter` still `10 × 404` then `429`, per user; invite-code randomness
+still 20 000/20 000 distinct over all 30 symbols with 2.6 % maximum deviation; the username gate
+unchanged.
+
+## Documentation
+
+`docs/architecture/backend.md` matches the shipped code on every claim I checked — the amended
+middleware row 11, the new `GET /users/me` row, the rewritten Groups section (write-time re-check,
+`renameGroup`'s new lock, the whole-transaction retry, control characters, `400 cannot_kick_self`,
+the omitted `code` key, lower-cased ids, the wrapped migration). The Bruno collection is accurate
+and now self-wiring. The only documentation defects are R-2 (stale `data.md` GDPR row) and the F10
+write-up's "identical failure message" claim.
+
+`CLAUDE.md` has been updated in this commit under the coordinator's explicit authorisation, with the
+wording proposed earlier corrected against the shipped code — the `Group`/`GroupMember` data-model
+entry (including the `BEGIN`/`COMMIT` wrap), a new middleware-stack item `6b`, a `requireRegistered`
+sentence on item 6, and a Groups paragraph that now also records the `400 cannot_kick_self`, the
+omitted `code` key, the control-character rule, the clean-error-after-10 behaviour, and
+`GET /api/users/me`.
+
+## API ergonomics
+
+The earlier note is resolved: `GET /api/users/me` removes the guess-from-a-409 flow, and
+`cannot_kick_self` is now a `400`. Nothing in this API forces an awkward client flow that I can see.
+One small thing for Slice B: a `409 last_admin` on leave does not tell the client *who* could be
+promoted — the member list from `GET /:id` is enough to build that prompt, so no change is needed,
+but the screen should show it rather than just surfacing the message.
+
+## Boxes ticked
+
+**TICKET-P6-002** (8): invite code and `ADMIN` creator · join with `404`/`409`/`409`-naming-the-limit
+· regeneration invalidates immediately · only admins see the code, rename, kick, change roles,
+regenerate, delete · last-admin leave rules · anonymous tokens `403` everywhere · non-member `403`
+not `404` · `requireGroupMember`/`requireGroupAdmin` composable and integration-tested.
+
+**TICKET-P7-002** (3): a non-member cannot read any data from a group they do not belong to · a group
+`MEMBER` cannot perform admin-only actions · a group `ADMIN` can perform all admin-only actions.
+
+**Deliberately left unticked.** *"Creating or joining without a display name prompts for one first"* —
+the server half is done (`409 username_required`, `GET`/`PATCH /users/me`), but the prompt is Slice B.
+*"`GET /api/ratings/product/:productId` no longer exists; no endpoint returns another user's identity
+alongside their rating…"* — true today, but completed by commit `cb648de` before this ticket, and its
+second clause is really about the Slice C sharing model. All sharing, activity, summary and offline
+criteria are Slices C/D. P7-002's user- and rating-ownership criteria, and its
+`Ownership guards are implemented as composable middleware` / `All new authorization rules are covered`
+criteria, stay unticked: `requireSelf` does not exist, so those cover scope this slice does not deliver.
