@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { ThemedText } from '@/components/themed-text';
 import { Colors } from '@/constants/theme';
 import { SPACING_COMPACT } from '@/constants/spacing';
@@ -141,6 +142,11 @@ export default function ManageCategoriesScreen() {
         keyboardShouldPersistTaps="handled"
         {...scrollProps}
       >
+      {/* TICKET-P9-017: kept single-column (CenteredColumn, not ResponsiveGrid) —
+          rows here are interactive mini-forms (rename/merge sub-modes with
+          variable height), not browsable cards, so a multi-column grid would
+          reflow awkwardly mid-interaction. See docs/P9-017-findings.md. */}
+      <CenteredColumn>
       <View style={[styles.header, compact && compactStyles.header]}>
         <ThemedText style={styles.headerText}>
           Rename, merge or delete your own categories. Ratings are never deleted — only the label.
@@ -285,6 +291,7 @@ export default function ManageCategoriesScreen() {
       )}
 
       <View style={[styles.bottomPad, compact && compactStyles.bottomPad]} />
+      </CenteredColumn>
       </ScrollView>
     </KeyboardAvoidingScreen>
   );
