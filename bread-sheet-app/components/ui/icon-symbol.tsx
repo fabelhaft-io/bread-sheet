@@ -24,6 +24,7 @@ const MAPPING = {
   'person.badge.plus': 'person-add',
   'barcode.viewfinder': 'qr-code-scanner',
   'tag.fill': 'label',
+  'person.3.fill': 'groups',
 } as const satisfies Record<string, ComponentProps<typeof MaterialIcons>['name']>;
 
 /**

@@ -11,6 +11,7 @@ export default function AppLayout() {
       <Stack.Screen name="edit-product/[id]" options={{ title: 'Edit product' }} />
       <Stack.Screen name="review-edit/[editId]" options={{ title: 'Review change' }} />
       <Stack.Screen name="manage-categories" options={{ title: 'Manage Categories' }} />
+      <Stack.Screen name="group/[id]" options={{ title: 'Group' }} />
     </Stack>
   );
 }

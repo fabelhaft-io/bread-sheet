@@ -2,6 +2,7 @@ import type { RatingEntry } from '@/features/ratings/types';
 import type { ProductDetail } from '@/features/products/types';
 import type { RatingCategory, UserCategory } from '@/features/categories/types';
 import type { CategoryFilterSelection } from '@/features/categories/filter';
+import type { GroupDetail, GroupSummary } from '@/features/groups/types';
 
 import { peekCache, readCache, writeCache } from './store';
 
@@ -28,6 +29,13 @@ export const RATINGS_DOC = 'ratings';
 export const RECENTS_DOC = 'recents';
 export const CATEGORIES_DOC = 'categories';
 export const CATEGORY_FILTER_DOC = 'category-filter';
+export const GROUPS_DOC = 'groups';
+export const GROUP_DETAIL_DOC = 'group-detail';
+
+/** Matches the server's `MAX_GROUPS_PER_USER` (`constants/groupConfig.ts`) — a
+ * generous LRU cap for the detail document, since a user can never belong to
+ * more groups than that anyway. */
+export const GROUP_DETAIL_CACHE_LIMIT = 20;
 
 /** Maximum number of products retained on disk; least-recently-seen evicted. */
 export const PRODUCT_CACHE_LIMIT = 200;
@@ -305,3 +313,88 @@ export const categoryFilterCache: ResourceCache<CategoryFilterSelection> = {
   read: () => readCache<CategoryFilterSelection>(CATEGORY_FILTER_DOC),
   write: (value) => writeCache(CATEGORY_FILTER_DOC, value),
 };
+
+// ─── Groups (TICKET-P6-002 Slice B) ───────────────────────────────────────────
+
+/**
+ * `GET /api/groups` — my groups, with member count and role. Reads render
+ * this from cache with the standard offline indicator; every write (create,
+ * join, rename, leave, kick, role change, regenerate, delete) is online-only
+ * and reports being offline rather than queueing (ticket: "group writes are
+ * online-only").
+ */
+export const groupsCache: ResourceCache<GroupSummary[]> = {
+  peek: () => peekCache<GroupSummary[]>(GROUPS_DOC),
+  read: () => readCache<GroupSummary[]>(GROUPS_DOC),
+  write: (value) => writeCache(GROUPS_DOC, value),
+};
+
+interface GroupDetailCacheEntry {
+  data: GroupDetail;
+  touchedAt: number;
+}
+
+interface GroupDetailDoc {
+  byId: Record<string, GroupDetailCacheEntry>;
+}
+
+const EMPTY_GROUP_DETAIL_DOC: GroupDetailDoc = { byId: {} };
+
+function evictGroupDetail(doc: GroupDetailDoc): GroupDetailDoc {
+  const entries = Object.entries(doc.byId);
+  if (entries.length <= GROUP_DETAIL_CACHE_LIMIT) return doc;
+  entries.sort((a, b) => b[1].touchedAt - a[1].touchedAt);
+  return { byId: Object.fromEntries(entries.slice(0, GROUP_DETAIL_CACHE_LIMIT)) };
+}
+
+/**
+ * Cache descriptor for one group's detail, backed by a shared `group-detail`
+ * document — same LRU-over-one-document shape as `productCache`.
+ *
+ * `write` stores exactly what the server returned this time, replacing the
+ * whole entry rather than merging onto the previous one — this is what makes
+ * a demoted admin's cached invite `code` disappear on the very next
+ * successful read: the server omits the `code` key entirely for a non-admin
+ * (`groupController.ts#serializeDetail`), so the new object simply has no
+ * `code` field to carry forward.
+ */
+export function groupDetailCache(id: string): ResourceCache<GroupDetail> {
+  return {
+    peek() {
+      const doc = peekCache<GroupDetailDoc>(GROUP_DETAIL_DOC);
+      return doc?.byId[id]?.data ?? null;
+    },
+    async read() {
+      const doc = await readCache<GroupDetailDoc>(GROUP_DETAIL_DOC);
+      return doc?.byId[id]?.data ?? null;
+    },
+    async write(detail) {
+      const doc = (await readCache<GroupDetailDoc>(GROUP_DETAIL_DOC)) ?? EMPTY_GROUP_DETAIL_DOC;
+      const next = evictGroupDetail({
+        byId: { ...doc.byId, [id]: { data: detail, touchedAt: Date.now() } },
+      });
+      await writeCache(GROUP_DETAIL_DOC, next);
+    },
+  };
+}
+
+/**
+ * Drops a group from both caches — called when a read answers
+ * `403 not_a_group_member` for a group this device previously cached (the
+ * caller was kicked, left on another device, or the group was deleted): the
+ * detail screen shows a friendly "you're no longer a member" state instead
+ * of a stale member list, and the list screen stops offering a group the
+ * caller can no longer open.
+ */
+export async function dropGroupFromCaches(id: string): Promise<void> {
+  const detailDoc = (await readCache<GroupDetailDoc>(GROUP_DETAIL_DOC)) ?? EMPTY_GROUP_DETAIL_DOC;
+  if (id in detailDoc.byId) {
+    const rest = { ...detailDoc.byId };
+    delete rest[id];
+    await writeCache(GROUP_DETAIL_DOC, { byId: rest });
+  }
+  const list = (await readCache<GroupSummary[]>(GROUPS_DOC)) ?? [];
+  if (list.some((g) => g.id === id)) {
+    await writeCache(GROUPS_DOC, list.filter((g) => g.id !== id));
+  }
+}
