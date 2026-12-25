@@ -105,6 +105,9 @@ function sandboxEnv(cacheDir: string): NodeJS.ProcessEnv {
   };
 }
 
+/** Long enough for a full test suite, short enough that a hung command can't stall a run. */
+const COMMAND_TIMEOUT_MS = 15 * 60_000;
+
 let loggedFallback = false;
 
 /**
@@ -116,9 +119,8 @@ let loggedFallback = false;
  * which now owns every git *write* (add/commit/push) so agents never need write access there.
  * They are bound last, so they stay read-only even when they sit inside `workspacePath`.
  *
- * No per-command timeout is set: @mastra/core 1.64's LocalSandbox declares a `timeout` option
- * (documented as defaulting to 30 s) but never reads it, so a command only times out when the
- * model passes `timeout` to execute_command itself.
+ * Every command gets COMMAND_TIMEOUT_MS: LocalSandbox otherwise kills it after 30 s (exit code
+ * 124), which is shorter than either test suite. A model can still pass its own `timeout`.
  */
 export function hardenedSandbox(opts: {
   workspacePath: string;
@@ -137,11 +139,12 @@ export function hardenedSandbox(opts: {
           `this hardening was added. See agent-team/src/lib/sandbox.ts.`,
       );
     }
-    return new LocalSandbox({ workingDirectory: opts.workspacePath, env });
+    return new LocalSandbox({ workingDirectory: opts.workspacePath, env, timeout: COMMAND_TIMEOUT_MS });
   }
   return new LocalSandbox({
     workingDirectory: opts.workspacePath,
     env,
+    timeout: COMMAND_TIMEOUT_MS,
     isolation: 'bwrap',
     nativeSandbox: {
       bwrapArgs: buildBwrapArgsWithDev({
