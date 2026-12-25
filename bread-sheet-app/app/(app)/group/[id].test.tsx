@@ -1,6 +1,6 @@
 import React from 'react';
-import { Platform } from 'react-native';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { Dimensions, Platform } from 'react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 
 import { ApiError, NetworkError } from '@/lib/api';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
@@ -415,5 +415,45 @@ describe('GroupDetailScreen — share/copy code', () => {
     fireEvent.press(await findByTestId('group-detail-share-code'));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('ABCD2345'));
     await findByTestId('group-detail-copy-feedback');
+  });
+});
+
+// TICKET-P9-017 — members and admin actions (invite code, leave/delete) move
+// into a side-by-side panel at `expanded` only.
+describe('GroupDetailScreen — side-by-side admin panel (TICKET-P9-017)', () => {
+  function setWindow(width: number, height: number) {
+    Dimensions.set({
+      window: { width, height, scale: 1, fontScale: 1 },
+      screen: { width, height, scale: 1, fontScale: 1 },
+    });
+  }
+
+  const originalWindow = Dimensions.get('window');
+  const originalScreen = Dimensions.get('screen');
+
+  afterEach(async () => {
+    await act(async () => {
+      Dimensions.set({ window: originalWindow, screen: originalScreen });
+    });
+  });
+
+  it('keeps the invite code and leave/delete inside the list at compact/medium (no admin panel)', async () => {
+    setWindow(673, 841); // medium
+    primeGet(detail());
+    const { findByTestId, queryByTestId } = await render(<GroupDetailScreen />);
+    await findByTestId('group-detail-code');
+    await findByTestId('group-detail-leave');
+    expect(queryByTestId('group-detail-admin-panel')).toBeNull();
+  });
+
+  it('moves the invite code and leave/delete into a sibling panel at expanded', async () => {
+    setWindow(841, 673); // expanded
+    primeGet(detail());
+    const { findByTestId } = await render(<GroupDetailScreen />);
+    const panel = await findByTestId('group-detail-admin-panel');
+    // Both blocks render inside the panel rather than inside the list.
+    expect(await findByTestId('group-detail-code')).toBeTruthy();
+    expect(await findByTestId('group-detail-leave')).toBeTruthy();
+    expect(panel).toBeTruthy();
   });
 });

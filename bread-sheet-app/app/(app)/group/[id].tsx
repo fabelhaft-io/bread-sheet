@@ -30,6 +30,7 @@ import { validateGroupName } from '@/features/groups/validation';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
 import { useGroupDetail } from '@/hooks/use-group-detail';
+import { useWindowClass } from '@/hooks/use-window-class';
 import { invalidateMyGroups } from '@/hooks/use-my-groups';
 import { useOutbox } from '@/hooks/use-outbox';
 import { useSession } from '@/hooks/use-session';
@@ -57,6 +58,18 @@ export default function GroupDetailScreen() {
   const { session } = useSession();
   const myUserId = session?.user.id ?? null;
   const { compact, scrollProps } = useFitToScreen();
+  // TICKET-P9-017 — members and admin actions (invite code, leave/delete) sit
+  // side by side at `expanded` only (not `medium` — a 600-839dp column still
+  // reads better as one list). Known, accepted limitation: the invite-code
+  // box and the leave/delete buttons move between the FlatList's header/
+  // footer and this sibling panel depending on `isExpanded`, which — unlike
+  // every other screen this ticket touches — is a genuine remount of those
+  // two blocks specifically if a fold/unfold crosses 840dp mid-interaction
+  // (e.g. while "Code copied" is still showing). The member list itself,
+  // the scroll position, and every other piece of this screen's state are
+  // unaffected; see docs/P9-017-findings.md.
+  const { windowClass } = useWindowClass();
+  const isExpanded = windowClass === 'expanded';
   const { reportOffline } = useOutbox();
 
   const { group, isLoading, isOffline, error, refresh } = useGroupDetail(id);
@@ -391,10 +404,76 @@ export default function GroupDetailScreen() {
 
   const isAdmin = group.myRole === 'ADMIN';
 
+  const inviteCodeBox =
+    isAdmin && group.code ? (
+      <View style={[styles.codeBox, { borderColor: colors.icon + '33' }]}>
+        <View style={styles.codeRow}>
+          <ThemedText style={styles.codeLabel}>Invite code</ThemedText>
+          <ThemedText testID="group-detail-code" style={[styles.codeValue, { color: colors.tint }]}>
+            {group.code}
+          </ThemedText>
+        </View>
+        <View style={styles.inlineActions}>
+          <TouchableOpacity
+            testID="group-detail-share-code"
+            style={styles.tapTarget}
+            onPress={() => void handleShareCode(group.code as string, group.name)}
+          >
+            <Text style={[styles.linkText, { color: colors.tint }]}>Share / copy code</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            testID="group-detail-regenerate"
+            style={styles.tapTarget}
+            onPress={handleRegenerate}
+            disabled={pendingAction === 'regenerate'}
+          >
+            {pendingAction === 'regenerate' ? (
+              <ActivityIndicator size="small" color={colors.tint} />
+            ) : (
+              <Text style={[styles.linkText, { color: colors.tint }]}>New code</Text>
+            )}
+          </TouchableOpacity>
+        </View>
+        {copyFeedback ? (
+          <ThemedText testID="group-detail-copy-feedback" style={styles.subtleText}>
+            {copyFeedback}
+          </ThemedText>
+        ) : null}
+      </View>
+    ) : null;
+
+  const dangerZone = (
+    <View style={[styles.footer, compact && compactStyles.footer, isExpanded && styles.footerInPanel]}>
+      <TouchableOpacity
+        testID="group-detail-leave"
+        style={[styles.button, styles.secondaryDestructiveButton, { borderColor: '#c0392b' }]}
+        onPress={handleLeave}
+        disabled={leaving}
+      >
+        {leaving ? (
+          <ActivityIndicator size="small" color="#c0392b" />
+        ) : (
+          <Text style={[styles.buttonText, { color: '#c0392b' }]}>Leave group</Text>
+        )}
+      </TouchableOpacity>
+      {isAdmin ? (
+        <TouchableOpacity testID="group-detail-delete" style={styles.button} onPress={handleDelete} disabled={deleting}>
+          {deleting ? (
+            <ActivityIndicator size="small" color="#c0392b" />
+          ) : (
+            <Text style={styles.deleteText}>Delete group for everyone</Text>
+          )}
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+
   return (
     <KeyboardAvoidingScreen style={[styles.flex, { backgroundColor: colors.background }]} headerShown>
+      <View style={[styles.detailRow, isExpanded && styles.detailRowWide]}>
       <FlatList
         testID="group-detail-screen"
+        style={isExpanded ? styles.membersColWide : undefined}
         data={group.members}
         keyExtractor={(m) => m.userId}
         keyboardShouldPersistTaps="handled"
@@ -469,42 +548,7 @@ export default function GroupDetailScreen() {
               {group.memberCount === 1 ? '' : 's'}
             </ThemedText>
 
-            {isAdmin && group.code ? (
-              <View style={[styles.codeBox, { borderColor: colors.icon + '33' }]}>
-                <View style={styles.codeRow}>
-                  <ThemedText style={styles.codeLabel}>Invite code</ThemedText>
-                  <ThemedText testID="group-detail-code" style={[styles.codeValue, { color: colors.tint }]}>
-                    {group.code}
-                  </ThemedText>
-                </View>
-                <View style={styles.inlineActions}>
-                  <TouchableOpacity
-                    testID="group-detail-share-code"
-                    style={styles.tapTarget}
-                    onPress={() => void handleShareCode(group.code as string, group.name)}
-                  >
-                    <Text style={[styles.linkText, { color: colors.tint }]}>Share / copy code</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    testID="group-detail-regenerate"
-                    style={styles.tapTarget}
-                    onPress={handleRegenerate}
-                    disabled={pendingAction === 'regenerate'}
-                  >
-                    {pendingAction === 'regenerate' ? (
-                      <ActivityIndicator size="small" color={colors.tint} />
-                    ) : (
-                      <Text style={[styles.linkText, { color: colors.tint }]}>New code</Text>
-                    )}
-                  </TouchableOpacity>
-                </View>
-                {copyFeedback ? (
-                  <ThemedText testID="group-detail-copy-feedback" style={styles.subtleText}>
-                    {copyFeedback}
-                  </ThemedText>
-                ) : null}
-              </View>
-            ) : null}
+            {!isExpanded ? inviteCodeBox : null}
 
             {actionError ? (
               <ThemedText testID="group-detail-action-error" style={styles.errorText}>
@@ -578,43 +622,28 @@ export default function GroupDetailScreen() {
             </View>
           );
         }}
-        ListFooterComponent={
-          <View style={[styles.footer, compact && compactStyles.footer]}>
-            <TouchableOpacity
-              testID="group-detail-leave"
-              style={[styles.button, styles.secondaryDestructiveButton, { borderColor: '#c0392b' }]}
-              onPress={handleLeave}
-              disabled={leaving}
-            >
-              {leaving ? (
-                <ActivityIndicator size="small" color="#c0392b" />
-              ) : (
-                <Text style={[styles.buttonText, { color: '#c0392b' }]}>Leave group</Text>
-              )}
-            </TouchableOpacity>
-            {isAdmin ? (
-              <TouchableOpacity
-                testID="group-detail-delete"
-                style={styles.button}
-                onPress={handleDelete}
-                disabled={deleting}
-              >
-                {deleting ? (
-                  <ActivityIndicator size="small" color="#c0392b" />
-                ) : (
-                  <Text style={styles.deleteText}>Delete group for everyone</Text>
-                )}
-              </TouchableOpacity>
-            ) : null}
-          </View>
-        }
+        ListFooterComponent={!isExpanded ? dangerZone : undefined}
       />
+      {isExpanded ? (
+        <View testID="group-detail-admin-panel" style={styles.adminPanel}>
+          {inviteCodeBox}
+          {dangerZone}
+        </View>
+      ) : null}
+      </View>
     </KeyboardAvoidingScreen>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  // TICKET-P9-017 — transparent at compact/medium (same flat layout as
+  // before this ticket); `detailRowWide` only applies at `expanded`.
+  detailRow: {},
+  detailRowWide: { flex: 1, flexDirection: 'row', alignItems: 'stretch' },
+  membersColWide: { flex: 2 },
+  adminPanel: { flex: 1, paddingHorizontal: 16, paddingTop: 16, gap: 16, maxWidth: 360 },
+  footerInPanel: { paddingHorizontal: 0 },
   center: {
     flex: 1,
     alignItems: 'center',
