@@ -308,6 +308,33 @@ re-opened the product on the first frame and the scan tab could not be left at a
 silence would re-arm the code), and it applies only to the camera: the `__DEV__` injection seam passes
 `deliberate` and is never suppressed. A *different* code is never delayed.
 
+**Camera permission recovery (TICKET-P9-013).** `useCameraPermissions()` returns a 3-tuple —
+`[permission, requestPermission, recheckPermission]` — and the third element only *reads* the OS's
+current status, with no prompt; the hook fetches it once on mount and never again on its own. The
+denied-permission branch checks `permission.canAskAgain` (`undefined` treated as `true`): while true,
+"Allow Camera" still calls `requestPermission()`; once Android has stopped offering its own dialog
+(`canAskAgain === false`), the copy changes to "Camera access is turned off. You can allow it in your
+phone's settings." and the button calls `Linking.openSettings()` instead — calling
+`requestPermission()` again at that point just silently re-resolves to the same denied status with no
+dialog, which is what made "Allow Camera" look like a dead button before this fix.
+`recheckPermission()` is called from two places: the existing `useFocusEffect` (a grant made from
+Settings is noticed the moment the user comes back to this tab via normal navigation), and a new
+`AppState.addEventListener('change', ...)` listener, scoped to only fire while this tab is genuinely
+focused (an `isFocusedRef` the focus effect itself sets/clears). The second mechanism exists because
+returning from the Settings app is an `AppState` foreground transition, **not** a navigation-focus
+event — if this tab was already the focused one when the user backgrounded the app to grant the
+permission, no blur/focus ever happens (React Navigation never knew the app left), so the focus-only
+recheck alone would miss it. Neither mechanism can itself open a permission prompt or feed the camera
+a frame — both only ever call the status-read `recheckPermission`.
+
+**Torch / manual-entry layout (TICKET-P9-013).** The torch button and the manual-entry dock used to
+be two independently `position: 'absolute'`-ed views, each pinned by a hand-picked `bottom` offset
+sized against a guess at the other view's height — correct only as long as neither view's real height
+(which grows with font scale, and the dock's with how many buttons it holds) exceeded the gap the two
+guesses happened to leave. They now share one flow-laid-out `bottomControls` container (ordinary View
+stacking, `gap: 8`, the *container* positioned absolutely at the bottom of the screen, not its
+children), so Yoga — not a guessed offset — keeps them apart, at any font scale or screen size.
+
 ---
 
 ## The GTIN Resolver (`app/(app)/product/gtin/[gtin].tsx`, TICKET-P6-009)
@@ -715,6 +742,49 @@ A screen that overflows the viewport by only a handful of pixels reads as broken
 
 ---
 
+## Keyboard Avoidance (TICKET-P9-013)
+
+This app's Android build draws edge-to-edge, so the window no longer resizes around the keyboard the
+way `android:windowSoftInputMode="adjustResize"` used to — `KeyboardAvoidingView` is the only thing
+left raising a screen's content above the keyboard. Before this ticket several screens had
+`behavior={Platform.OS === 'ios' ? 'padding' : undefined}`, and an `undefined` `behavior` falls
+through to `KeyboardAvoidingView`'s own `default:` render branch, which applies no adjustment at
+all — those screens' keyboard did nothing whatsoever on Android. Two screens
+(`product/[id].tsx`, `manage-categories.tsx`) had no `KeyboardAvoidingView` at all.
+
+`components/keyboard-avoiding-screen.tsx`'s `KeyboardAvoidingScreen` is now the one wrapper for every
+screen/sheet with a `TextInput`:
+
+- `computeKeyboardAvoidingBehavior(platformOS)` is never `undefined` — `'padding'` on iOS, `'height'`
+  on Android (the behaviour every already-working screen in this codebase used).
+- `computeKeyboardVerticalOffset(headerShown, layout, topInset)` compensates for a visible stack
+  header. `KeyboardAvoidingView`'s own math compares its *local* layout frame against the keyboard's
+  *absolute* window coordinate, so a screen under a header under-shrinks by exactly the header's
+  height unless told about it — the last field (reliably the submit button, since it's always last)
+  stays behind the keyboard otherwise. `useHeaderHeight()` (the obvious fix) can't be used here: it
+  reads `HeaderHeightContext`, which this app's `Stack` (expo-router's native-stack fork) never
+  provides, so it throws on every screen. `getDefaultHeaderHeight` (same library, exported from
+  `expo-router/react-navigation`) is the same estimate with no context dependency — close enough that
+  any remaining error is scrollable, not a whole header's worth.
+- Both are split out as pure functions specifically so they're unit-testable without rendering — the
+  installed `@testing-library/react-native` version here has no `getByType`/`UNSAFE_getByType` to pull
+  a `KeyboardAvoidingView` back out of a render tree.
+
+Callers pass `headerShown: false` for a screen whose `Stack.Screen` sets `headerShown: false` (the
+`(auth)` screens, the Home tab) and for anything rendered inside a `Modal` (the manual-barcode and
+category-picker sheets) — neither has anything drawn above the content, so the offset is 0.
+
+**Interaction with scroll compaction.** `hooks/use-fit-to-screen.ts`'s compaction decision (above)
+ignores keyboard-driven viewport shrinkage — a keyboard opening shrinks the available viewport the
+same way genuine content overflow does, and reading that as "content now fits, compact it" would be
+wrong for an unrelated reason to shrink.
+
+A structural audit, `components/keyboard-avoiding-coverage.test.ts`, walks every screen/sheet source
+file containing a `TextInput` and asserts it imports and renders `KeyboardAvoidingScreen` — a new
+screen that forgets it fails CI rather than silently reintroducing the bug.
+
+---
+
 ## Offline & Performance (Phase 8)
 
 Before this phase the app had no cache layer at all: every screen called `api.get` inside a focus effect, so re-focusing refetched and being offline meant a spinner followed by error text. "Recently Opened" lived in plain `useState` and was empty on every cold start — the single biggest contributor to the app feeling unresponsive at launch.
@@ -759,7 +829,7 @@ revalidate over the network
 
 The `error` / `isOffline` split is the contract: `error` means the server gave an answer, `isOffline` means it never got the question.
 
-The hook also returns a `reseed()` — re-read the cache synchronously into state, with no fetch of its own. It exists for exactly one case: something else already wrote a fresher value straight to the cache (the rating outbox's own post-flush revalidation, see below) and a currently-mounted consumer just needs to notice, without paying for a second request.
+The hook also returns a `reseed()` — re-read the cache synchronously into state, with no fetch of its own. It exists for exactly one case: something else already wrote a fresher value straight to the cache (the rating outbox's own post-flush revalidation, see below) and a currently-mounted consumer just needs to notice, without paying for a second request. **TICKET-P9-013:** `reseed()` also clears `isOffline`/`isStale`/`error` whenever it finds a non-null seeded value — the reasoning is that `reseed()` is only ever called after something performed a request that actually reached the server (today: the outbox's post-flush revalidation, or the self-healing poll's connectivity probe below), never from a purely local write. That invariant was traced and confirmed rather than assumed: `ratingsVersion` (the signal that drives the Home tab's own `reseed()` call) only bumps from a flush's `synced`/`dropped` outcome, both of which require a real round trip; a purely local write such as the product screen's optimistic `upsertCachedRating` on a failed (`NetworkError`) submission never touches it. A regression test (`app/(tabs)/home-screen.test.tsx`) pins this.
 
 ### `NetworkError` — `lib/api.ts`
 
@@ -794,6 +864,60 @@ A persisted queue of `{ productId, taste, comment, queuedAt, attempts, nextAttem
 That revalidation writes straight to disk; a currently-mounted consumer still needs to notice without paying for a second request of its own. `useOutbox()` exposes a monotonic `ratingsVersion`, bumped exactly once per flush that changed anything server-side, and itself guarded against the same mid-flush user switch (captured in a ref, checked before the resulting `setQueued`/`setFailures`/`setRatingsVersion`). The Home tab watches it to call `useCachedResource`'s own `reseed()` — re-read the cache synchronously, no fetch. `useMyRating` does not use `useCachedResource` for the ratings list at all; it keeps its own state and reacts to `ratingsVersion` with the equivalent no-network re-peek, skipping only the exact value already current at the moment it mounted (a *later* bump, even starting from an already-nonzero baseline, still resyncs). No polling, no new pub/sub layer: one write, one version bump, one synchronous re-read.
 
 Pull-to-refresh: `handleRefresh` drains the outbox **before** refreshing rather than racing the two (`Promise.all`), and always runs the refresh afterwards even if the flush itself rejects outright.
+
+#### Self-healing while the app stays open (TICKET-P9-013)
+
+None of the above notices a device that regains connectivity while simply sitting on a screen — no
+background/foreground cycle, no pull-to-refresh. A queued rating stayed "not synced" and a "you're
+offline" banner stayed up for however long the app remained in the foreground, with nothing watching
+for the moment that stopped being true.
+
+`hooks/use-outbox.tsx`'s `reportOffline(id, isOffline, onReconnect?)` is how a screen registers its own
+"I'm currently showing offline" state under a stable id (and unregisters, by calling it again with
+`isOffline: false`, on cleanup or the moment it stops being offline). While the app is active and
+either something is queued or at least one screen is registered, a self-rescheduling `setTimeout` loop
+(never a bare `setInterval`, which could let a slow request overlap the next tick — `pollRunningRef` is
+belt-and-braces against that too) calls `flush()` every tick and, only while some screen is registered,
+also `probeConnectivity(userId)` — `flushOutbox()` alone is a no-op against an empty queue, so a screen
+with nothing queued but stale cached data would otherwise never be told connectivity came back. The
+loop stops rescheduling the instant neither condition holds any more, so a fully-synced, fully-online
+app makes zero requests here.
+
+`isProbeBackoffError` is why the cadence isn't uniform: a plain `NetworkError` (still offline, or a
+`fetch` that never reached the server) keeps the fixed `BASE_BACKOFF_MS` (30 s) cadence — growing a
+half-hour-capped backoff on top of "no signal" would make the exact moment connectivity returns
+(coming out of a tunnel) invisible for up to 30 minutes, the opposite of the goal. A `429`/`5xx` (the
+server itself is struggling, not the user's connection) grows the same `backoffFor` curve the per-item
+outbox retry already uses, so a struggling backend is not hammered every 30 s.
+
+A successful probe additionally calls `clearOutboxBackoff()` — resets every queued item's
+`nextAttemptAt` to 0, leaving `attempts` untouched — before an extra `flush()` in the same tick. A
+rating that grew a backoff from an earlier `5xx`/`429` retry must not sit out the rest of that now-stale
+delay just because reconnection happened to land mid-backoff; confirmed connectivity means "retry
+everything now".
+
+**Per-screen resources beyond the ratings list.** `ratingsVersion` only ever means "the ratings cache
+was rewritten" — exactly right for the Home tab (which was already watching it for the outbox's own
+post-flush revalidation, see above), but useless to a screen whose own resource is something else
+entirely. A successful probe therefore also invokes every currently-registered id's `onReconnect`
+callback, in the same tick as the extra flush:
+
+| Screen | Registers as | `onReconnect` does |
+|---|---|---|
+| Home tab (`app/(tabs)/index.tsx`) | `home-ratings` | Nothing extra needed — already covered by `ratingsVersion`/`reseed()` |
+| Product screen (`app/(app)/product/[id].tsx`) | `product-<id>` | Re-runs its own `useCachedResource`'s `refresh()` — a real network re-fetch, since a ratings reseed does nothing for this screen's own cached product |
+| GTIN resolver (`app/(app)/product/gtin/[gtin].tsx`) | `gtin-<gtin>` | Re-runs the lookup itself (the same `retry()` the "Try again" button already uses) — there is no stale value to reveal here at all, since the offline state means the lookup never ran; a banner-clear alone would have been wrong |
+
+One shared mechanism, one registration map, an optional callback per id — not a second parallel
+poller. The request budget stays frugal: nothing extra happens while a screen isn't registered, and
+the probe itself is one lightweight request per tick, only while something is actually offline.
+
+**A timer-leak race found while building this.** A consumer's `reportOffline(id, false)` unmount
+cleanup is not guaranteed to run *before* `OutboxProvider`'s own unmount cleanup — observed, in
+practice, to run *after* it when a screen and the provider unmount together (the whole tree tearing
+down, e.g. in a test). That late call's `maybeSchedulePoll()` would schedule a fresh real timer with
+nothing left mounted to ever clear it, leaking it for the rest of the process. A `mountedRef`, set
+`false` in the provider's own unmount cleanup and folded into `shouldPoll()`'s guard, closes it.
 
 ### Anonymous ratings (TICKET-P8-003)
 
