@@ -1,6 +1,6 @@
 import { Response, NextFunction } from 'express';
 import prisma from '../db.js';
-import { GroupRole } from '../generated/prisma_client/enums.js';
+import { GroupAutoShare, GroupRole } from '../generated/prisma_client/enums.js';
 import { AuthRequest } from './authMiddleware.js';
 
 /**
@@ -17,11 +17,16 @@ import { AuthRequest } from './authMiddleware.js';
  * group" — an outsider cannot use this API to learn whether a given group id
  * is real, only whether *they* can see it.
  */
+// TICKET-P6-002 Slice C — `autoShare`/`autoShareCategories` are selected
+// here too (not just `role`), so `getGroupHandler` can pass the caller's own
+// share settings straight into `getGroupDetail` without a second query.
 export interface GroupMembershipRow {
   id: string;
   userId: string;
   groupId: string;
   role: GroupRole;
+  autoShare: GroupAutoShare;
+  autoShareCategories: string[];
 }
 
 export interface GroupScopedRequest extends AuthRequest {
@@ -34,7 +39,14 @@ const ADMIN_REQUIRED_BODY = { code: 'group_admin_required', message: 'Only a gro
 async function findMembership(userId: string, groupId: string): Promise<GroupMembershipRow | null> {
   return prisma.groupMember.findUnique({
     where: { userId_groupId: { userId, groupId } },
-    select: { id: true, userId: true, groupId: true, role: true },
+    select: {
+      id: true,
+      userId: true,
+      groupId: true,
+      role: true,
+      autoShare: true,
+      autoShareCategories: true,
+    },
   });
 }
 

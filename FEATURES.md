@@ -708,18 +708,18 @@ groupId)` row exists. Everything else is a way of creating or removing those row
       last member leaving deletes the group.
 - [x] Anonymous tokens receive `403` from every group endpoint.
 - [x] A non-member receives `403` (not `404`) from every endpoint of a group they do not belong to.
-- [ ] `autoShare = ALL` shares each new rating with that group; `NONE` shares none; `CATEGORIES` shares
+- [x] `autoShare = ALL` shares each new rating with that group; `NONE` shares none; `CATEGORIES` shares
       only ratings of products in the selected categories.
-- [ ] Changing `autoShare` leaves existing shares untouched — nothing is retroactively added or removed.
-- [ ] A member can retroactively share and unshare individual ratings, and bulk-share all ratings or all
+- [x] Changing `autoShare` leaves existing shares untouched — nothing is retroactively added or removed.
+- [x] A member can retroactively share and unshare individual ratings, and bulk-share all ratings or all
       ratings in chosen categories.
-- [ ] Updating a shared rating keeps it shared and the group aggregate reflects the new score.
-- [ ] Leaving a group removes that group's shares for the leaving member; rejoining starts with nothing
+- [x] Updating a shared rating keeps it shared and the group aggregate reflects the new score.
+- [x] Leaving a group removes that group's shares for the leaving member; rejoining starts with nothing
       shared.
-- [ ] A group aggregate counts only ratings shared into that group — an unshared rating is invisible to it.
-- [ ] `top` is present only when the group has ≥ 2 ratings and the top score differs from the average.
-- [ ] `global` returns an average with no names or per-user rows, and suppresses `count` below 3 ratings.
-- [ ] `GET /api/ratings/product/:productId` no longer exists; no endpoint returns another user's identity
+- [x] A group aggregate counts only ratings shared into that group — an unshared rating is invisible to it.
+- [x] `top` is present only when the group has ≥ 2 ratings and the top score differs from the average.
+- [x] `global` returns an average with no names or per-user rows, and suppresses `count` below 3 ratings.
+- [x] `GET /api/ratings/product/:productId` no longer exists; no endpoint returns another user's identity
       alongside their rating outside a shared group context.
 - [x] `requireGroupMember` and `requireGroupAdmin` are composable router-level middleware, not inline
       controller checks, and are covered by integration tests.

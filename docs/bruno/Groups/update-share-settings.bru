@@ -1,0 +1,51 @@
+meta {
+  name: Update share settings
+  type: http
+  seq: 11
+}
+
+patch {
+  url: {{baseUrl}}/api/groups/{{groupId}}/share-settings
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "autoShare": "ALL",
+    "autoShareCategories": []
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice C — set MY OWN auto-share policy for this group (member-guarded, not
+  admin-guarded: this is about the caller's own future ratings, not group administration).
+
+  Body: `{ autoShare, autoShareCategories }` — BOTH required, strict allowlist:
+  - `autoShare` — one of `NONE` (default for a new member) / `ALL` / `CATEGORIES`.
+  - `autoShareCategories` — array of the CALLER's OWN `UserCategory` ids. Required (non-empty) when
+    `autoShare` is `CATEGORIES`; must be empty/omitted otherwise (a stale category list left under a
+    policy that no longer consults it is rejected, not silently ignored). A foreign category id is
+    400 `category_forbidden`.
+
+  This changes **future** ratings only — see the doc on Create or update rating for exactly when the
+  policy is evaluated (creation only, never a re-rate) and why. It never adds or removes an existing
+  `RatingShare` row.
+
+  Response:
+  - 200 `{ autoShare, autoShareCategories }`.
+  - 400 `{ code: 'invalid_field', field, message }` — bad shape, or the CATEGORIES/autoShareCategories
+    pairing violated.
+  - 400 `{ code: 'category_forbidden', message }` — a category id that isn't one of the caller's own.
+  - 403 `{ code: 'not_a_group_member', message }` — not a member (or the group doesn't exist); also
+    the exact response if the caller was kicked between the router guard and this write landing
+    (the service re-checks membership a second time inside the group's advisory lock).
+}

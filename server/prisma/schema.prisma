@@ -173,6 +173,13 @@ model Rating {
   categoryId String?
   category   UserCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
 
+  // TICKET-P6-002 Slice C — the single source of truth for "which groups can
+  // see this rating" is the presence of a `RatingShare` row, never a flag on
+  // `Rating` itself. `onDelete: Cascade` here (not on `RatingShare`'s own FK
+  // declaration) is what makes "deleting a rating cascades its shares" a
+  // schema-level guarantee rather than an application-level cleanup step.
+  shares    RatingShare[]
+
   // One rating per user per product. Re-rating upserts the existing row,
   // so `createdAt` stays as the first submission and `updatedAt` tracks
   // the latest edit.
@@ -290,9 +297,9 @@ model GeminiDailyUsage {
   calls Int      @default(0)
 }
 
-// Membership only — sharing (`RatingShare`, `autoShare`, share-settings, bulk
-// shares, activity, the ratings-summary endpoint) is deliberately not part of
-// this schema yet. `Group.code` is the 8-character invite code
+// Membership (Slice A) plus sharing (Slice C — `RatingShare`, `autoShare`,
+// share-settings, bulk shares, activity, the ratings-summary endpoint).
+// `Group.code` is the 8-character invite code
 // (`services/groupService.ts#generateInviteCode`, a 30-symbol unambiguous
 // alphabet, crypto-random, unbiased) — unique, retried on collision, replaced
 // wholesale (never edited in place) by regeneration so the old value stops
@@ -305,11 +312,25 @@ model Group {
   createdAt       DateTime @default(now())
 
   members         GroupMember[]
+  // TICKET-P6-002 Slice C — cascades on group delete (schema `onDelete:
+  // Cascade` below), so deleting a group removes every share into it in the
+  // same statement that removes its memberships; the ratings themselves are
+  // untouched (no FK from Rating to Group at all).
+  shares          RatingShare[]
 }
 
 enum GroupRole {
   ADMIN
   MEMBER
+}
+
+// TICKET-P6-002 Slice C — a rule for FUTURE ratings only (see `RatingShare`
+// below for what is already shared). `NONE`/`ALL` need no further data;
+// `CATEGORIES` consults `GroupMember.autoShareCategories`.
+enum GroupAutoShare {
+  NONE
+  ALL
+  CATEGORIES
 }
 
 model GroupMember {
@@ -318,6 +339,11 @@ model GroupMember {
   groupId  String
   role     GroupRole @default(MEMBER)
   joinedAt DateTime  @default(now())
+
+  // Applied only when a rating is first created. The categories are the member's own `UserCategory.id`s;
+  // categoryService keeps them in step with category deletes and merges.
+  autoShare           GroupAutoShare @default(NONE)
+  autoShareCategories String[]       @default([])
 
   // Deleting a group removes its memberships (cascade) but a `Rating` has no
   // FK to `Group`/`GroupMember` at all in this slice, so ratings are
@@ -328,4 +354,23 @@ model GroupMember {
   group    Group     @relation(fields: [groupId], references: [id], onDelete: Cascade)
 
   @@unique([userId, groupId])
+}
+
+// TICKET-P6-002 Slice C — the one source of truth for "can this group see
+// this rating". A group aggregate (`GET /api/products/:productId/ratings/summary`)
+// and the activity feed (`GET /api/groups/:id/activity`) both read ONLY
+// through this join table; there is no cached/denormalised sharing flag
+// anywhere else. `onDelete: Cascade` on both FKs: deleting a rating or a
+// group removes the shares that reference it, with nothing left to clean up
+// by hand.
+model RatingShare {
+  id        String   @id @default(uuid())
+  ratingId  String
+  rating    Rating   @relation(fields: [ratingId], references: [id], onDelete: Cascade)
+  groupId   String
+  group     Group    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([ratingId, groupId])
+  @@index([groupId])
 }

@@ -1,0 +1,48 @@
+meta {
+  name: Get ratings summary
+  type: http
+  seq: 15
+}
+
+get {
+  url: {{baseUrl}}/api/products/{{productId}}/ratings/summary
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+docs {
+  TICKET-P6-002 Slice C — the single read path for "how is this product rated". Unlike every other
+  product-reading endpoint, this one is `requireRegistered` too (not just `requireAuth`) — an
+  anonymous session has no groups to aggregate and no identity to attribute `top` to.
+
+  Response:
+  ```json
+  {
+    "mine": { "taste": 7.5, "comment": "string | null", "updatedAt": "iso" } ,
+    "global": { "average": 6.5, "count": 42 },
+    "groups": [
+      { "id": "uuid", "name": "Household", "average": 7.0, "count": 3,
+        "top": { "taste": 9, "userId": "uuid", "username": "Jano" } }
+    ]
+  }
+  ```
+  - `mine` — the caller's own rating, or `null` if they haven't rated this product.
+  - `global` — an ANONYMOUS average over every rating of the product, no names, no per-user rows.
+    `count` is OMITTED entirely (never `null`) below 3 ratings — a small global count can't be
+    differenced against a group's count to re-identify someone.
+  - `groups` — only groups the CALLER belongs to, and each aggregate counts only ratings actually
+    SHARED into that group (`RatingShare`) — never every rating on the product. A group the caller
+    belongs to with zero ratings shared for THIS product is simply absent from the array.
+  - `top` — omitted (never `null`) when it would say nothing new: fewer than 2 ratings in the group, or
+    the top score equals the group average (everyone rated the same).
+
+  Response:
+  - 200 as above.
+  - 403 — anonymous session (`{ error: 'Registration required' }`).
+  - 404 — product not found, or REJECTED (same `productVisibility` rule as every other
+    product-reading endpoint).
+}

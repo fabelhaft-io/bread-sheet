@@ -6,6 +6,8 @@ const mockRatingUpsert = vi.hoisted(() => vi.fn());
 const mockRatingFindMany = vi.hoisted(() => vi.fn());
 const mockRatingFindUnique = vi.hoisted(() => vi.fn());
 const mockResolveRatingCategory = vi.hoisted(() => vi.fn());
+const mockTransaction = vi.hoisted(() => vi.fn());
+const mockQueryRaw = vi.hoisted(() => vi.fn());
 
 vi.mock('../db.js', () => ({
   default: {
@@ -15,6 +17,7 @@ vi.mock('../db.js', () => ({
       findMany: mockRatingFindMany,
       findUnique: mockRatingFindUnique,
     },
+    $transaction: mockTransaction,
   },
 }));
 
@@ -62,6 +65,15 @@ describe('POST /api/ratings', () => {
     mockRatingFindUnique.mockReset();
     mockResolveRatingCategory.mockReset();
     mockResolveRatingCategory.mockResolvedValue({ kind: 'unset' });
+    mockQueryRaw.mockReset();
+    mockQueryRaw.mockResolvedValue([]);
+    mockTransaction.mockReset();
+    mockTransaction.mockImplementation((fn: (tx: unknown) => unknown) =>
+      fn({
+        rating: { findUnique: mockRatingFindUnique, upsert: mockRatingUpsert },
+        $queryRaw: mockQueryRaw,
+      }),
+    );
     session.user = { id: 'user-1', email: 'test@test.com', isAnonymous: false };
   });
 

@@ -1,0 +1,9 @@
+
+
+export const MAX_AUTO_SHARE_CATEGORIES = 40;
+
+export const MAX_BULK_SHARE_CATEGORIES = 40;
+
+export const MAX_BULK_SHARE_RATING_IDS = 500;
+
+export const ACTIVITY_PAGE_SIZE = 20;

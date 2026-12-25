@@ -528,6 +528,9 @@ const EXPECTED_ROUTE_TABLE: Record<string, LimiterCounts> = {
 
   'POST /api/ratings': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
 
+  // TICKET-P6-002 Slice C
+  'GET /api/products/:productId/ratings/summary': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+
   // TICKET-P6-002 Slice A
   'POST /api/groups': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
   'GET /api/groups': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
@@ -539,6 +542,12 @@ const EXPECTED_ROUTE_TABLE: Record<string, LimiterCounts> = {
   'DELETE /api/groups/:id/members/:userId': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
   'PATCH /api/groups/:id/members/:userId': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
   'POST /api/groups/:id/code/regenerate': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+
+  // TICKET-P6-002 Slice C
+  'PATCH /api/groups/:id/share-settings': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'PUT /api/groups/:id/shares': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'DELETE /api/groups/:id/shares/:ratingId': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
+  'GET /api/groups/:id/activity': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
 };
 
 describe('route ↔ limiter table (generic introspection of the live router tree, not a copy of the route files)', () => {
