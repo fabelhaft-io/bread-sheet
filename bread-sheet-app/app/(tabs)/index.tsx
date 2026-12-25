@@ -18,6 +18,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { AddChoiceSheet } from '@/components/add-choice-sheet';
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
+import { SegmentedControl, type SegmentedControlOption } from '@/components/segmented-control';
 import { SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
 import {
@@ -43,17 +44,20 @@ import { api } from '@/lib/api';
 import { categoryFilterCache, ratingsCache, reconcileRatingsWithOutbox } from '@/lib/offline/caches';
 import { peekOutbox } from '@/lib/offline/outbox';
 import { formatApiError, OFFLINE_MESSAGE } from '@/lib/format-error';
+import { scoreTextColor, type ScoreTheme } from '@/lib/score-color';
 
 /** TICKET-P6-008 — the search bar's scope toggle. Defaults to "Mine". */
 type SearchScope = 'mine' | 'all';
 
 // ─── Small helpers ────────────────────────────────────────────────────────────
 
-// Displays a compact taste score badge, e.g. "7.5"
-function ScoreBadge({ score }: { score: number }) {
+// Displays a compact taste score badge, e.g. "7.5". TICKET-P9-015: colour
+// comes from the shared `scoreTextColor` (the same function the product
+// screen's slider badge uses) so both places stay WCAG-safe against the
+// card background they actually sit on (`colors.background`).
+function ScoreBadge({ score, theme }: { score: number; theme: ScoreTheme }) {
   const label = score % 1 === 0 ? score.toFixed(1) : score.toString();
-  // amber below 5, green above 7, yellow in-between
-  const color = score >= 7 ? '#4caf50' : score >= 5 ? '#f0c040' : '#f5a623';
+  const color = scoreTextColor(score, theme, 'small');
   return (
     <View style={[badgeStyles.pill, { borderColor: color }]}>
       <Text style={[badgeStyles.text, { color }]}>{label}</Text>
@@ -154,6 +158,7 @@ function RatingCard({
   textColor,
   iconColor,
   pendingSync,
+  theme,
   onPress,
 }: {
   entry: RatingEntry;
@@ -162,6 +167,7 @@ function RatingCard({
   iconColor: string;
   /** The rating is still sitting in the offline outbox (P8-004). */
   pendingSync: boolean;
+  theme: ScoreTheme;
   onPress: () => void;
 }) {
   return (
@@ -177,7 +183,7 @@ function RatingCard({
           </Text>
         ) : null}
         <View style={cardStyles.scoreRow}>
-          <ScoreBadge score={entry.score} />
+          <ScoreBadge score={entry.score} theme={theme} />
           <Text style={[cardStyles.time, { color: iconColor }]}>{relativeTime(entry.createdAt)}</Text>
           {pendingSync ? (
             <Text testID={`rating-pending-sync-${entry.product.id}`} style={cardStyles.pendingSync}>
@@ -326,41 +332,28 @@ function SearchBar({
         accessibilityLabel="Search products"
         returnKeyType="search"
       />
-      <View style={searchStyles.scopeRow}>
-        <TouchableOpacity
-          testID="home-search-scope-mine"
-          accessibilityRole="button"
-          accessibilityState={{ selected: scope === 'mine' }}
-          style={[
-            searchStyles.scopePill,
-            scope === 'mine' && { backgroundColor: colors.tint + '22', borderColor: colors.tint },
-          ]}
-          onPress={() => onChangeScope('mine')}
-        >
-          <Text
-            style={[searchStyles.scopeText, { color: scope === 'mine' ? colors.tint : colors.icon }]}
-          >
-            Mine
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          testID="home-search-scope-all"
-          accessibilityRole="button"
-          accessibilityState={{ selected: scope === 'all' }}
-          style={[
-            searchStyles.scopePill,
-            scope === 'all' && { backgroundColor: colors.tint + '22', borderColor: colors.tint },
-          ]}
-          onPress={() => onChangeScope('all')}
-        >
-          <Text style={[searchStyles.scopeText, { color: scope === 'all' ? colors.tint : colors.icon }]}>
-            All products
-          </Text>
-        </TouchableOpacity>
-      </View>
+      {/*
+        TICKET-P9-015: a proper segmented control, not two free pills that
+        used to look almost identical to the category chip row beneath them
+        — ≥44px touch height, same testIDs the Playwright/Maestro flows
+        already rely on.
+      */}
+      <SegmentedControl
+        options={SCOPE_OPTIONS}
+        value={scope}
+        onChange={onChangeScope}
+        tint={colors.tint}
+        iconColor={colors.icon}
+        backgroundColor={colors.icon + '14'}
+      />
     </View>
   );
 }
+
+const SCOPE_OPTIONS: SegmentedControlOption<SearchScope>[] = [
+  { value: 'mine', label: 'Mine', testID: 'home-search-scope-mine' },
+  { value: 'all', label: 'All products', testID: 'home-search-scope-all' },
+];
 
 const searchStyles = StyleSheet.create({
   container: {
@@ -374,21 +367,6 @@ const searchStyles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     fontSize: 15,
-  },
-  scopeRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  scopePill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  scopeText: {
-    fontSize: 13,
-    fontWeight: '600',
   },
 });
 
@@ -818,6 +796,12 @@ export default function HomeScreen() {
 
       {searchScope === 'mine' ? (
         <>
+          {/* My Ratings — TICKET-P9-015: the category chip row moves under
+              this heading (it filters the list below it, not the search
+              scope above), so the two chip-shaped rows no longer look like
+              one blurred-together control. */}
+          <SectionHeader title="My Ratings" compact={compact} />
+
           {/* Category chips (TICKET-P6-003) — only once there is something to
               filter; an empty list has no categories to show a chip for. */}
           {ratings && ratings.length > 0 ? (
@@ -829,9 +813,6 @@ export default function HomeScreen() {
               compact={compact}
             />
           ) : null}
-
-          {/* My Ratings */}
-          <SectionHeader title="My Ratings" compact={compact} />
 
           {loadingRatings ? (
             <View style={[styles.loadingRow, compact && compactStyles.loadingRow]}>
@@ -883,6 +864,7 @@ export default function HomeScreen() {
                 textColor={colors.text}
                 iconColor={colors.icon}
                 pendingSync={isQueued(entry.product.id)}
+                theme={colorScheme}
                 onPress={() => router.push(`/(app)/product/${entry.product.id}`)}
               />
             ))
