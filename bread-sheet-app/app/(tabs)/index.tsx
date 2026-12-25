@@ -572,9 +572,12 @@ export default function HomeScreen() {
   // screen stays mounted (it's a tab), so only the `isOffline` flag itself
   // ever flips it off.
   useEffect(() => {
-    reportOffline('home-ratings', isOffline);
+    // The probe rewrites this screen's own cache; `ratingsVersion` only moves
+    // when a queued rating was sent, so with an empty queue `reseed` is what
+    // clears the banner (and with it, the polling).
+    reportOffline('home-ratings', isOffline, reseed);
     return () => reportOffline('home-ratings', false);
-  }, [isOffline, reportOffline]);
+  }, [isOffline, reportOffline, reseed]);
 
   const [refreshing, setRefreshing] = useState(false);
   // Manual barcode entry (P6-006) — an add path that never touches the camera.

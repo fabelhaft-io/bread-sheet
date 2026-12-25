@@ -105,6 +105,8 @@ export function useCachedResource<T>({
         setIsOffline(true);
         setIsStale(true);
       } else {
+        // The server answered, so whatever is wrong, it is not the connection.
+        setIsOffline(false);
         setError(err);
       }
     } finally {

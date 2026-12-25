@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 /**
@@ -41,7 +41,20 @@ function read(file: string): string {
   return readFileSync(join(root, file), 'utf8');
 }
 
+/** Inputs that sit at the top of their screen, where the keyboard cannot reach them. */
+const EXEMPT = ['app/(tabs)/index.tsx'];
+
+function filesWithTextInput(): string[] {
+  return ['app', 'components']
+    .flatMap((dir) => readdirSync(join(root, dir), { recursive: true }).map((f) => join(dir, String(f))))
+    .filter((f) => f.endsWith('.tsx') && !f.endsWith('.test.tsx') && /<TextInput\b/.test(read(f)));
+}
+
 describe('KeyboardAvoidingScreen coverage (P9-013)', () => {
+  it('lists every file that renders a TextInput, so a new one cannot be forgotten', () => {
+    expect(filesWithTextInput().sort()).toEqual([...SCREENS.map((s) => s.file), ...EXEMPT].sort());
+  });
+
   it.each(SCREENS)('$file imports and uses the shared KeyboardAvoidingScreen, not a bare KeyboardAvoidingView', ({ file }) => {
     const source = read(file);
     expect(source).toMatch(/KeyboardAvoidingScreen/);

@@ -940,7 +940,7 @@ callback, in the same tick as the extra flush:
 
 | Screen | Registers as | `onReconnect` does |
 |---|---|---|
-| Home tab (`app/(tabs)/index.tsx`) | `home-ratings` | Nothing extra needed — already covered by `ratingsVersion`/`reseed()` |
+| Home tab (`app/(tabs)/index.tsx`) | `home-ratings` | `reseed()` — the probe has already rewritten the ratings cache; `ratingsVersion` alone never moves when nothing was queued |
 | Product screen (`app/(app)/product/[id].tsx`) | `product-<id>` | Re-runs its own `useCachedResource`'s `refresh()` — a real network re-fetch, since a ratings reseed does nothing for this screen's own cached product |
 | GTIN resolver (`app/(app)/product/gtin/[gtin].tsx`) | `gtin-<gtin>` | Re-runs the lookup itself (the same `retry()` the "Try again" button already uses) — there is no stale value to reveal here at all, since the offline state means the lookup never ran; a banner-clear alone would have been wrong |
 
