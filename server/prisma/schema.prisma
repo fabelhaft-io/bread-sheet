@@ -340,19 +340,8 @@ model GroupMember {
   role     GroupRole @default(MEMBER)
   joinedAt DateTime  @default(now())
 
-  // TICKET-P6-002 Slice C. `autoShare` is evaluated only at the moment a
-  // NEW Rating row is first created (never on a later update to an existing
-  // rating, and never retroactively when this policy itself changes) — see
-  // `services/shareService.ts#evaluateAutoShareOnCreate`'s docstring for why
-  // that is the one reading of "evaluated when a rating is created or
-  // updated" that cannot resurrect a share the member removed by hand.
-  // `autoShareCategories` holds the MEMBER'S OWN `UserCategory.id`s (never a
-  // shared vocabulary) — deleting one of those categories silently drops it
-  // from here (`services/shareService.ts#dropCategoryFromAutoShare`), and
-  // merging one moves the policy onto the merge target
-  // (`replaceCategoryInAutoShare`). Plain `String[]`, not a relation table:
-  // Prisma has no many-to-many scalar-array FK, and the cross-table cleanup
-  // on category delete/merge is cheap (bounded by `MAX_GROUPS_PER_USER`, 20).
+  // Applied only when a rating is first created. The categories are the member's own `UserCategory.id`s;
+  // categoryService keeps them in step with category deletes and merges.
   autoShare           GroupAutoShare @default(NONE)
   autoShareCategories String[]       @default([])
 

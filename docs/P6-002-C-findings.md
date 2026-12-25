@@ -1,84 +1,70 @@
-# TICKET-P6-002 Slice C (sharing, server) — review
+# TICKET-P6-002 Slice C (sharing, server) — review (2nd pass)
 
-**Status: BLOCKED** · branch `agent/P6-002-c` vs `main` · no `FEATURES.md` boxes ticked.
+**Status: PASS** · branch `agent/P6-002-c` vs `main` · slice C boxes ticked in `FEATURES.md`.
 
 ## Current state
 
-Adds the additive `RatingShare` / `GroupAutoShare` / `GroupMember.autoShare*` schema, own share
+Additive `RatingShare` / `GroupAutoShare` / `GroupMember.autoShare*` schema (no drops), share
 settings on create/join/list/detail, `PATCH /:id/share-settings`, `PUT /:id/shares`,
 `DELETE /:id/shares/:ratingId`, `GET /:id/activity`, `GET /api/products/:productId/ratings/summary`
 and auto-share inside `POST /api/ratings`. Server only; slice D untouched. Auto-share is evaluated
-**only on a rating's first creation** (`shareService.ts:33-65`) — the one reading of "created or
-updated" that lets neither a replay nor a policy edit resurrect a hand-unshared rating or retract
-one deliberately shared; I agree with it. Category rule uses the rating's final category; foreign
-category ids 400; foreign and unknown rating ids give one identical 404; bulk share is one
-`createMany`; `top`, count-suppression and the REJECTED filter match the ticket; no read leaks a
-userId, email or name outside a group the caller belongs to.
+only when a rating is **first created** (`ratingController.ts:152-154`): the one reading of
+"created or updated" under which neither a replay nor a policy edit can resurrect a hand-unshared
+rating. `top` is omitted (not `null`) and a group with no shares for the product is left out, as
+decided.
 
-## Findings (blocking)
+## Both blocking findings from the first review are fixed
 
-1. **`POST /api/ratings` is lost when a group it would auto-share into is deleted concurrently.**
-   `server/src/services/shareService.ts:104-133`: the `P2003` catch runs `tx.group.findMany` at
-   line 113 on the same **already-aborted** Prisma interactive transaction. Reproduced against the
-   real Postgres (`ra*` script): connection B holds `SELECT 1 FROM "Group" WHERE id=… FOR UPDATE`,
-   `createRating` (`ratingController.ts:135-168`) starts and its `ratingShare.createMany` queues on
-   the FK check, B `DELETE`s the group and commits. Result via `next(err)`:
-   `PrismaClientKnownRequestError P2039` — "Invalid `tx.group.findMany()` invocation …
-   shareService.ts:113" — HTTP 500, **rating not persisted** (count 0). Same bug class as the F2
-   note in `groupService.ts:51-58`: a Postgres error poisons the whole transaction. This is brief
-   point 8 verbatim.
-   Neither test covers it: `shareRace.integration.test.ts:185-209` deletes the group *before* the
-   POST, and `shareService.test.ts:124-177` asserts the retry against a mocked `tx` that stays
-   usable after a failed statement — a fixture contradicting real Prisma, so it passes regardless.
-2. **Auto-share is not serialised with kick/leave; a kicked member's rating is shared anyway.**
-   `shareService.ts:71-108` reads `GroupMember` unlocked then inserts into `RatingShare`;
-   `groupService.ts:566` / `:619` only delete shares that exist when the kick/leave commits. I ran
-   `createRating`'s read for a member of an `ALL` group, then the kick's exact statements on a
-   second connection (`DELETE FROM "RatingShare" …; DELETE FROM "GroupMember" …; COMMIT`), then the
-   insert: it succeeded, and the group keeps the share (and the rater's name in activity/summary)
-   for a **non-member** — nothing in the schema forbids it. Brief point 3's recheck-inside-the-lock
-   holds for share-settings/bulk/unshare but not for the rating-time write.
+1. **Lost rating on concurrent group deletion.** The `P2003` catch and its reuse of an
+   already-aborted transaction are gone; `shareService.ts:24-45` now takes `FOR KEY SHARE` on the
+   eligible `Group` rows (ID order, the same order `deleteGroup` → `group.delete` cascade needs),
+   then `FOR KEY SHARE` on the matching `GroupMember` rows, then inserts. Re-run of the first
+   review's repro against real Postgres: group row held `FOR UPDATE` + deleted + committed while
+   `POST /api/ratings` was in flight → request blocked on the group lock, then `201`, rating
+   persisted (1 row), the only share went to the surviving group.
+2. **Kick/leave racing auto-share.** The membership read and the insert are now one statement
+   (`shareService.ts:34-45`) with the membership row locked, so a removal either finishes first
+   (the CTE re-checks and skips it) or waits (the rater's tx commits, then the kick's
+   `ratingShare.deleteMany` removes the row). Repro: `FOR UPDATE` on the `GroupMember` row,
+   `POST /api/ratings` in flight, row deleted + committed → `201`, rating persisted, 0 shares.
+   `leaveGroup`/`kickMember` now delete the membership *before* cleaning shares
+   (`groupService.ts:524-527`, `:552-553`), which is what makes the kick wait on that lock.
+   Stress: 36 concurrent rounds (rating vs kick / leave / delete group, real Postgres) → every
+   rating persisted `201`, no share survived for a non-member or a deleted group, no deadlock.
+   Verified the lock order cannot cycle: auto-share takes `Group` → `GroupMember`, `deleteGroup`
+   takes `Group` first, kick/leave take only `GroupMember` and never need `Group`.
+   Also re-checked `renameGroup`/`changeMemberRole`/`join`/bulk-share: none conflicts with
+   `FOR KEY SHARE` on `Group` (non-key updates and FK checks stay compatible).
 
-## Findings (non-blocking notes)
-
-3. `shareService.ts:392-428` (called after the delete/merge commits, `categoryService.ts:240-246,
-   263-277`) is read-modify-write outside any lock: a concurrent `PATCH share-settings` can be
-   overwritten by a merge, and a crash leaves a dangling category id (harmless — `Rating.categoryId`
-   is `SetNull`).
-4. `ratingsSummaryService.ts:135` returns `top: null`; `FEATURES.md:639-641` says `top` is
-   *omitted*. The assertions at `ratingsSummaryService.integration.test.ts:174,197` pin the current
-   shape, so slice D will code against it — decide before the app lands.
-5. `CLAUDE.md:163` still says sharing "exists nowhere in this code" (`:115` says Slice C/D); and
-   `shareService.ts:357` hard-codes `p.status <> 'REJECTED'` though `INVISIBLE_PRODUCT_STATUS`
-   exists for this.
+Privacy, probing, replay and simplicity were walked again on the final diff: foreign and unknown
+rating ids give one identical `404 rating_not_found`; names only inside a group the caller is in;
+no emails; REJECTED products excluded via `INVISIBLE_PRODUCT_STATUS`; `global.count` omitted below
+3; no per-rating write loop; `POST /api/ratings` response shape and `201`/`200` codes unchanged.
 
 ## Simplicity & maintainability
 
-Drop the P2003 retry layer (30 lines that cannot work) rather than patch it;
-`dropCategoryFromAutoShare` and `replaceCategoryInAutoShare` are the same read-map-write twice and
-should be one helper; the auto-share-on-create rationale is repeated in the service docstring, the
-schema and backend.md — one copy is enough. Elsewhere the diff reuses the existing guarded-router,
-advisory-lock, error-mapping and validator conventions well.
-
-**Design & usability:** no screen changed, no screenshots; nothing beyond note 4.
+The fix-cycle commit removed ~800 lines: the dead retry layer, the duplicated read-map-write
+category helpers, the mocked `shareService.test.ts` that contradicted real Prisma, and most of the
+long docstrings. `shareValidator` / guard route conventions are the established ones. Duplication
+checked across `server/src`: `assertOwnCategoryIds`, `lockGroupMembership` and the category
+array SQL each exist once; no dead exports. One copy of the auto-share-on-create rationale would
+be enough (it is repeated in `schema.prisma:343-353` and `backend.md`'s Sharing section) — taste,
+not blocking. No new technical debt found. **Design & usability:** no screen changed; nothing found.
 
 ## Test results
 
 | Command | Exit | Observed |
 |---|---:|---|
-| `npm --prefix server run typecheck` / `lint` / `build` | 0 | clean |
-| `npm --prefix server test` | 0 | 56 files / 782 passed; 11 integration files skipped |
-| `TEST_DATABASE_URL=…breadsheet_p6002c_test npm --prefix server run test:db` | 0 | 12 files, 92 passed |
-| repro 1 (delete group during POST /api/ratings) | — | `P2039` at `shareService.ts:113`; rating not persisted |
-| repro 2 (kick between auto-share read and insert) | — | share row survives for a non-member |
+| `npm --prefix server run typecheck` | 0 | clean |
+| `npm --prefix server run lint` | 0 | clean |
+| `npm --prefix server test` | 0 | 55 files, 771 passed; 11 integration files skipped |
+| `TEST_DATABASE_URL=…breadsheet_p6002c_test npm --prefix server run test:db` | 0 | 12 files, 91 passed |
+| reviewer repro A (delete group during POST /api/ratings) | 0 | blocked, `201`, rating persisted, share only with surviving group |
+| reviewer repro B (membership removed during auto-share) | 0 | blocked, `201`, rating persisted, 0 shares |
+| reviewer stress (36 × rating vs kick/leave/delete group) | 0 | 0 failures, 0 deadlocks |
 | app typecheck/lint/tests, e2e, maestro | — | not run: server-only diff |
 
 ## Open questions
 
-1. `shareService.ts:104-133` — make the auto-share write survive a vanished group without reusing a
-   poisoned transaction (e.g. take the group locks in id order before the read, or insert only rows
-   whose group/membership still exists) and add a real-DB regression that fails on today's code;
-   replace the mock-only coverage.
-2. `shareService.ts:67-108` — close the kick/leave race so a non-member's rating cannot become a
-   `RatingShare` (same lock order as 1), with a real-DB test.
-3. (Minor, may follow) `top` shape; stale `CLAUDE.md:115,163`; category policy read-modify-write.
+None. (Known, non-blocking follow-up accepted by the coordinator: a share-settings request can keep the
+id of a category deleted at the same moment — harmless, it matches nothing.)

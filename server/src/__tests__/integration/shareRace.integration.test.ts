@@ -167,16 +167,15 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing races — real Postgres', () =>
       await evaluateAutoShareOnCreate(tx, victim.id, rating.id, rating.categoryId);
       expect(await tx.ratingShare.count({ where: { ratingId: rating.id } })).toBe(1);
 
-      let completed = false;
       kick = kickMember(group.id, admin.id, victim.id);
-      kick.then(() => { completed = true; }, () => { completed = true; });
-      // The kick must reach its blocking delete (or finish early if there is no lock).
+      kick.catch(() => {});
+      // The kick has to wait for this transaction; without the row lock this times out.
       await waitForInterleaving(async () => {
         const [row] = await tx.$queryRaw<{ blocked: boolean }[]>`
           SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
             AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked
         `;
-        return completed || row!.blocked;
+        return row!.blocked;
       });
       return rating;
     });
