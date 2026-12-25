@@ -1,5 +1,6 @@
 import { Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
+import { useSheetDialogStyle } from '@/components/responsive/sheet-dialog';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
@@ -40,12 +41,14 @@ export function AddChoiceSheet({ visible, onClose, onPickBarcode, onPickCustom }
 function SheetBody({ onClose, onPickBarcode, onPickCustom }: Omit<Props, 'visible'>) {
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme];
+  // TICKET-P9-017 — centred dialog from `medium` up (style-only, same tree).
+  const dialogStyle = useSheetDialogStyle();
 
   return (
-    <View style={styles.backdrop}>
+    <View style={[styles.backdrop, dialogStyle.backdrop]}>
       <Pressable testID="add-choice-backdrop" style={StyleSheet.absoluteFill} onPress={onClose} />
 
-      <View style={[styles.sheet, { backgroundColor: colors.background }]}>
+      <View style={[styles.sheet, dialogStyle.sheet, { backgroundColor: colors.background }]}>
         <View style={styles.grabber} />
         <Text style={[styles.title, { color: colors.text }]}>Add something</Text>
 

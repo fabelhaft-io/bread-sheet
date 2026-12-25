@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { useSheetDialogStyle, type SheetDialogStyle } from '@/components/responsive/sheet-dialog';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { findNearMatch } from '@/features/categories/match';
@@ -99,6 +100,10 @@ function SheetBody({
 }: Omit<Props, 'visible'>) {
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme];
+  // TICKET-P9-017 — centred dialog from `medium` up (style-only, same tree
+  // at every size), threaded through to both the list view and `Backdrop`
+  // (the create/confirm sub-screens' shared chrome).
+  const dialogStyle = useSheetDialogStyle();
 
   const [mode, setMode] = useState<Mode>('list');
   const [name, setName] = useState('');
@@ -187,7 +192,7 @@ function SheetBody({
     const validated = validateCategoryName(name);
     const rawName = validated.valid ? validated.name : name.trim();
     return (
-      <Backdrop onClose={onClose} colors={colors}>
+      <Backdrop onClose={onClose} colors={colors} dialogStyle={dialogStyle}>
         <Text style={[styles.title, { color: colors.text }]}>Did you mean {match.name}?</Text>
         <Text style={[styles.subtitle, { color: colors.icon }]}>
           A similar category already exists.
@@ -229,7 +234,7 @@ function SheetBody({
   // ─── "+ New category" ───────────────────────────────────────────────
   if (mode === 'create') {
     return (
-      <Backdrop onClose={onClose} colors={colors}>
+      <Backdrop onClose={onClose} colors={colors} dialogStyle={dialogStyle}>
         <Text style={[styles.title, { color: colors.text }]}>New category</Text>
         <TextInput
           testID="category-picker-name-input"
@@ -283,9 +288,9 @@ function SheetBody({
 
   // ─── List: own categories, then unused seeds, then "+ New category" ──
   return (
-    <KeyboardAvoidingScreen style={styles.backdrop} headerShown={false}>
+    <KeyboardAvoidingScreen style={[styles.backdrop, dialogStyle.backdrop]} headerShown={false}>
       <Pressable testID="category-picker-backdrop" style={StyleSheet.absoluteFill} onPress={onClose} />
-      <View style={[styles.sheet, { backgroundColor: colors.background }]}>
+      <View style={[styles.sheet, dialogStyle.sheet, { backgroundColor: colors.background }]}>
         <View style={styles.grabber} />
         <Text style={[styles.title, { color: colors.text }]}>Choose a category</Text>
 
@@ -363,16 +368,18 @@ function SheetBody({
 function Backdrop({
   onClose,
   colors,
+  dialogStyle,
   children,
 }: {
   onClose: () => void;
   colors: typeof Colors.light;
+  dialogStyle: SheetDialogStyle;
   children: ReactNode;
 }) {
   return (
-    <KeyboardAvoidingScreen style={styles.backdrop} headerShown={false}>
+    <KeyboardAvoidingScreen style={[styles.backdrop, dialogStyle.backdrop]} headerShown={false}>
       <Pressable testID="category-picker-backdrop" style={StyleSheet.absoluteFill} onPress={onClose} />
-      <View style={[styles.sheet, { backgroundColor: colors.background }]}>
+      <View style={[styles.sheet, dialogStyle.sheet, { backgroundColor: colors.background }]}>
         <View style={styles.grabber} />
         {children}
       </View>

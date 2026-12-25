@@ -13,6 +13,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { TasteSlider } from '@/components/taste-slider';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -24,6 +25,7 @@ import { formatApiError } from '@/lib/format-error';
 import { upsertCachedRating, productCache } from '@/lib/offline/caches';
 import { useCachedResource } from '@/hooks/use-cached-resource';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
+import { useWindowClass } from '@/hooks/use-window-class';
 import { useMyCategories } from '@/hooks/use-my-categories';
 import { useMyRating } from '@/hooks/use-my-rating';
 import { useOutbox } from '@/hooks/use-outbox';
@@ -60,6 +62,8 @@ export default function ProductScreen() {
   const userId = session?.user.id ?? null;
 
   const { compact, scrollProps } = useFitToScreen();
+  // TICKET-P9-017 — drives the twoColRow/leftCol/rightCol style switch below.
+  const { windowClass } = useWindowClass();
 
   const fetchProduct = useCallback(() => api.get<Product>(`/api/products/${id}`), [id]);
 
@@ -573,6 +577,19 @@ export default function ProductScreen() {
         keyboardShouldPersistTaps="handled"
         {...scrollProps}
       >
+      <CenteredColumn maxWidth={900}>
+      {/*
+        TICKET-P9-017: photo + details left, rating form right from `medium`
+        up. `twoColRow`/`leftCol`/`rightCol` are the SAME three wrapping Views
+        at every window class — only their *styles* (flexDirection/width)
+        change with `windowClass`, never the tree — so resizing mid-edit
+        (typed comment, chosen score, open category sheet, scroll position)
+        never remounts anything inside. At compact, `twoColRow`'s default
+        column flex direction stacks `leftCol` then `rightCol` exactly as the
+        unwrapped siblings did before this ticket.
+      */}
+      <View style={[styles.twoColRow, windowClass !== 'compact' && styles.twoColRowWide]}>
+      <View style={[styles.leftCol, windowClass !== 'compact' && styles.leftColWide]}>
       {product?.image && !imageError ? (
         // TICKET-P9-015: `contain`, not `cover` — the whole pack should be
         // visible, never cropped — on a `heroImageWrap` backdrop so
@@ -761,8 +778,17 @@ export default function ProductScreen() {
         ) : null}
       </View>
 
-      <View style={[styles.divider, { backgroundColor: colors.icon + '33' }]} />
+      {/* A horizontal rule only makes sense stacked (compact) — side by side
+          from `medium` up there is nothing for it to visually separate, so
+          it's omitted rather than floating under the left column alone.
+          Purely decorative, holds no state, so conditionally rendering it
+          carries none of the remount risk the rest of this layout avoids. */}
+      {windowClass === 'compact' ? (
+        <View style={[styles.divider, { backgroundColor: colors.icon + '33' }]} />
+      ) : null}
+      </View>
 
+      <View style={[styles.rightCol, windowClass !== 'compact' && styles.rightColWide]}>
       <View style={[styles.ratingSection, compact && compactStyles.ratingSection]}>
         <ThemedText type="subtitle" style={styles.sectionTitle}>
           {isUpdate ? 'Your rating' : 'How does it taste?'}
@@ -900,6 +926,8 @@ export default function ProductScreen() {
           )}
         </TouchableOpacity>
       </View>
+      </View>
+      </View>
 
       <CategoryPickerSheet
         visible={categoryPickerVisible}
@@ -911,6 +939,7 @@ export default function ProductScreen() {
         onCreate={handleCreateCategory}
         onClear={handleClearCategory}
       />
+      </CenteredColumn>
       </ScrollView>
     </KeyboardAvoidingScreen>
   );
@@ -926,6 +955,25 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingBottom: 40,
+  },
+  // TICKET-P9-017 — see the comment at this screen's twoColRow JSX. Plain
+  // `View`s with no style at all (flex defaults to `column`) are what makes
+  // `compact` byte-for-byte identical to the pre-ticket flat list of siblings.
+  twoColRow: {},
+  twoColRowWide: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 20,
+  },
+  leftCol: {},
+  leftColWide: {
+    flex: 1,
+    minWidth: 0,
+  },
+  rightCol: {},
+  rightColWide: {
+    flex: 1,
+    minWidth: 0,
   },
   // TICKET-P9-015: shrunk from 260 so a normal product's name, score and
   // submit button fit a 1080×2400@420dpi (≈412×915dp) screen at font scale
