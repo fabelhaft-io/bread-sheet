@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import type { Response, NextFunction } from 'express';
@@ -7,36 +8,6 @@ import type { AuthRequest } from '../../middlewares/authMiddleware.js';
 
 const { Client } = pg;
 
-/**
- * TICKET-P6-002 Slice C — race conditions named explicitly in the brief
- * (point 3's "writes re-check membership inside the group's advisory lock"
- * and point 8's "the rating write must not fail due to a concurrent group
- * deletion").
- *
- * **kick-during-share-write** reuses the exact harness
- * `groupAuthzRace.integration.test.ts` built for the Slice A admin re-check:
- * a second, raw `pg` connection takes the SAME domain-2 advisory lock
- * (`pg_advisory_xact_lock(2, hashtext(groupId))`) every sharing write takes
- * via `lockGroupMembership`, parking the service call exactly where it would
- * normally proceed instantly. While parked, the acting member is kicked via
- * a plain Prisma write that bypasses the lock entirely — exactly how a
- * concurrent `DELETE /:id/members/:userId` would commit in production.
- *
- * **delete-group-during-rating-creation** is NOT reproduced via the same
- * technique: the race `evaluateAutoShareOnCreate`'s P2003 retry defends
- * against is a window of a few MICROSECONDS inside `createRating`'s own
- * transaction (between its `groupMember.findMany` read and its
- * `ratingShare.createMany` write), with no advisory lock or other natural
- * blocking point to park a concurrent call against — unlike every Slice A/C
- * write above, which all open with `lockGroupMembership`. Deterministically
- * forcing that exact interleaving would need a production-code test seam
- * this ticket doesn't add. `shareService.test.ts` instead proves the exact
- * retry/fallback mechanics with a mocked `tx`; this file proves the
- * OBSERVABLE, real-Postgres-backed contract the brief actually cares about —
- * a rating can still be created successfully when one of the caller's
- * auto-share groups is already gone by the time the rating is created, and
- * it simply isn't shared into the group that no longer exists.
- */
 describe.skipIf(!hasIntegrationDbEnv())('sharing races — real Postgres', () => {
   let prisma: Awaited<ReturnType<typeof loadIntegrationDb>>;
   let createRating: typeof import('../../controllers/ratingController.js')['createRating'];
@@ -47,7 +18,8 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing races — real Postgres', () =>
   let unshareRating: typeof import('../../services/shareService.js')['unshareRating'];
   let NotGroupMemberError: typeof import('../../services/groupService.js')['NotGroupMemberError'];
   let GroupAutoShare: typeof import('../../generated/prisma_client/enums.js')['GroupAutoShare'];
-  let GroupRole: typeof import('../../generated/prisma_client/enums.js')['GroupRole'];
+  let kickMember: typeof import('../../services/groupService.js')['kickMember'];
+  let evaluateAutoShareOnCreate: typeof import('../../services/shareService.js')['evaluateAutoShareOnCreate'];
   let ProductKind: typeof import('../../generated/prisma_client/enums.js')['ProductKind'];
   let ProductStatus: typeof import('../../generated/prisma_client/enums.js')['ProductStatus'];
 
@@ -56,9 +28,9 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing races — real Postgres', () =>
   beforeAll(async () => {
     prisma = await loadIntegrationDb();
     ({ createRating } = await import('../../controllers/ratingController.js'));
-    ({ createGroup, joinGroup, NotGroupMemberError } = await import('../../services/groupService.js'));
-    ({ updateShareSettings, bulkShare, unshareRating } = await import('../../services/shareService.js'));
-    ({ GroupAutoShare, GroupRole, ProductKind, ProductStatus } = await import(
+    ({ createGroup, joinGroup, kickMember, NotGroupMemberError } = await import('../../services/groupService.js'));
+    ({ updateShareSettings, bulkShare, unshareRating, evaluateAutoShareOnCreate } = await import('../../services/shareService.js'));
+    ({ GroupAutoShare, ProductKind, ProductStatus } = await import(
       '../../generated/prisma_client/enums.js'
     ));
   }, 30_000);
@@ -117,95 +89,101 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing races — real Postgres', () =>
     return { admin, victim, group };
   }
 
-  test('updateShareSettings: a kicked-out actor\'s in-flight settings update is refused, and the policy is unchanged', async () => {
-    const { victim, group } = await makeGroupWithTwoMembers('ShareSettingsKick');
+  test.each(['settings', 'bulk share', 'unshare'] as const)(
+    'rejects an in-flight %s write after the caller loses membership', async (operation) => {
+      const { victim, group } = await makeGroupWithTwoMembers('SharingKick');
+      await updateShareSettings(group.id, victim.id, { autoShare: GroupAutoShare.ALL, autoShareCategories: [] });
+      const product = await makeProduct(`${tok}SharingKickProduct`);
+      const rating = await invokeCreateRating(victim.id, { productId: product.id, taste: 5 });
+      const ratingId = rating.body!.id as string;
+      if (operation === 'bulk share') await unshareRating(group.id, victim.id, ratingId);
 
-    let serviceResult: Promise<unknown> | undefined;
-    await holdGroupLockWhile(group.id, async () => {
-      serviceResult = updateShareSettings(group.id, victim.id, {
-        autoShare: GroupAutoShare.ALL,
-        autoShareCategories: [],
+      let result!: Promise<unknown>;
+      await holdGroupLockWhile(group.id, async () => {
+        result = operation === 'settings'
+          ? updateShareSettings(group.id, victim.id, { autoShare: GroupAutoShare.NONE, autoShareCategories: [] })
+          : operation === 'bulk share'
+            ? bulkShare(group.id, victim.id, { mode: 'ALL' })
+            : unshareRating(group.id, victim.id, ratingId);
+        result.catch(() => {});
+        // Remove membership without taking the advisory lock held by this test.
+        await prisma.groupMember.delete({ where: { userId_groupId: { userId: victim.id, groupId: group.id } } });
       });
-      serviceResult.catch(() => {});
-      // `kickMember` itself takes this SAME domain-2 lock, so calling it here
-      // would deadlock against the lock this callback is running inside —
-      // a plain Prisma delete simulates the concurrent kick's effect
-      // (removing the victim's membership row) without taking the lock.
-      await prisma.groupMember.delete({ where: { userId_groupId: { userId: victim.id, groupId: group.id } } });
-    });
 
-    await expect(serviceResult!).rejects.toBeInstanceOf(NotGroupMemberError);
+      await expect(result).rejects.toBeInstanceOf(NotGroupMemberError);
+      expect(await prisma.ratingShare.count({ where: { ratingId } })).toBe(operation === 'bulk share' ? 0 : 1);
+    }, 30_000,
+  );
 
-    const stillGone = await prisma.groupMember.findUnique({
-      where: { userId_groupId: { userId: victim.id, groupId: group.id } },
-    });
-    expect(stillGone).toBeNull();
-  }, 30_000);
+  async function waitForInterleaving(ready: () => Promise<boolean>) {
+    for (let i = 0; i < 100; i++) {
+      if (await ready()) return;
+      await sleep(20);
+    }
+    throw new Error('Concurrent write did not reach the expected interleaving');
+  }
 
-  test('bulkShare: a kicked-out actor\'s in-flight bulk share is refused, and nothing is shared', async () => {
-    const { victim, group } = await makeGroupWithTwoMembers('BulkShareKick');
-    const product = await makeProduct(`${tok}BulkShareKickProduct`);
-    const rating = await invokeCreateRating(victim.id, { productId: product.id, taste: 5 });
-    const ratingId = rating.body!.id as string;
-
-    let serviceResult: Promise<unknown> | undefined;
-    await holdGroupLockWhile(group.id, async () => {
-      serviceResult = bulkShare(group.id, victim.id, { mode: 'ALL' });
-      serviceResult.catch(() => {});
-      await prisma.groupMember.delete({ where: { userId_groupId: { userId: victim.id, groupId: group.id } } });
-    });
-
-    await expect(serviceResult!).rejects.toBeInstanceOf(NotGroupMemberError);
-
-    const shares = await prisma.ratingShare.findMany({ where: { ratingId } });
-    expect(shares).toHaveLength(0);
-  }, 30_000);
-
-  test('unshareRating: a kicked-out actor\'s in-flight unshare is refused (write simply never lands, not a dangling share removal)', async () => {
-    const { admin, victim, group } = await makeGroupWithTwoMembers('UnshareKick');
-    // Give victim ALL auto-share and a rating so there IS something that
-    // could, incorrectly, be removed by an in-flight call that shouldn't run.
-    await updateShareSettings(group.id, victim.id, { autoShare: GroupAutoShare.ALL, autoShareCategories: [] });
-    const product = await makeProduct(`${tok}UnshareKickProduct`);
-    const rating = await invokeCreateRating(victim.id, { productId: product.id, taste: 5 });
-    const ratingId = rating.body!.id as string;
-    expect(await prisma.ratingShare.count({ where: { ratingId } })).toBe(1);
-
-    let serviceResult: Promise<unknown> | undefined;
-    await holdGroupLockWhile(group.id, async () => {
-      serviceResult = unshareRating(group.id, victim.id, ratingId);
-      serviceResult.catch(() => {});
-      await prisma.groupMember.delete({ where: { userId_groupId: { userId: victim.id, groupId: group.id } } });
-    });
-
-    await expect(serviceResult!).rejects.toBeInstanceOf(NotGroupMemberError);
-    expect(admin.id).toBeTruthy();
-  }, 30_000);
-
-  test('createRating succeeds, and simply isn\'t shared into it, when one of the caller\'s auto-share groups is already gone', async () => {
+  test('saves the rating and shares only with surviving groups during a concurrent group deletion', async () => {
     const admin = await makeUser(`${tok}GoneGroupUser`);
-    const stillGroup = await createGroup(admin.id, `${tok}GoneGroupStill`, {
-      autoShare: GroupAutoShare.ALL,
-      autoShareCategories: [],
-    });
-    const goneGroup = await createGroup(admin.id, `${tok}GoneGroupGone`, {
-      autoShare: GroupAutoShare.ALL,
-      autoShareCategories: [],
-    });
-    // Deleted BEFORE the rating is created — the cascade removes the
-    // GroupMember row too, so `createRating`'s own membership read never
-    // even sees it. This proves the overall "rating write never fails
-    // because of a vanished auto-share group" contract end-to-end; the
-    // precise mid-transaction FK-race retry path is covered by
-    // `shareService.test.ts`'s mocked unit tests (see file docstring above).
-    await prisma.group.delete({ where: { id: goneGroup.id } });
-
+    const settings = { autoShare: GroupAutoShare.ALL, autoShareCategories: [] };
+    const stillGroup = await createGroup(admin.id, `${tok}GoneGroupStill`, settings);
+    const goneGroup = await createGroup(admin.id, `${tok}GoneGroupGone`, settings);
     const product = await makeProduct(`${tok}GoneGroupProduct`);
-    const res = await invokeCreateRating(admin.id, { productId: product.id, taste: 7 });
+    const client = new Client({ connectionString: getIntegrationDbUrl() });
+    await client.connect();
+    let result!: ReturnType<typeof invokeCreateRating>;
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM "Group" WHERE id = $1', [goneGroup.id]);
+      result = invokeCreateRating(admin.id, { productId: product.id, taste: 7 });
+      result.catch(() => {});
+      await waitForInterleaving(async () => {
+        const { rows } = await client.query<{ blocked: boolean }>(`
+          SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+            AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked
+        `);
+        return rows[0]!.blocked;
+      });
+      await client.query('COMMIT');
+    } finally {
+      await client.end();
+    }
 
+    const res = await result;
     expect(res.status).toBe(201);
-    const shares = await prisma.ratingShare.findMany({ where: { ratingId: res.body!.id as string } });
+    const ratingId = res.body!.id as string;
+    expect(await prisma.rating.count({ where: { id: ratingId } })).toBe(1);
+    const shares = await prisma.ratingShare.findMany({ where: { ratingId } });
     expect(shares.map((s) => s.groupId)).toEqual([stillGroup.id]);
+  }, 30_000);
+
+  test('a kick during rating creation leaves no share for the removed member', async () => {
+    const { admin, victim, group } = await makeGroupWithTwoMembers('RatingKick');
+    await updateShareSettings(group.id, victim.id, { autoShare: GroupAutoShare.ALL, autoShareCategories: [] });
+    const product = await makeProduct(`${tok}RatingKickProduct`);
+    let kick!: Promise<void>;
+    const rating = await prisma.$transaction(async (tx) => {
+      const rating = await tx.rating.create({ data: { userId: victim.id, productId: product.id, taste: 6, score: 6 } });
+      await evaluateAutoShareOnCreate(tx, victim.id, rating.id, rating.categoryId);
+      expect(await tx.ratingShare.count({ where: { ratingId: rating.id } })).toBe(1);
+
+      let completed = false;
+      kick = kickMember(group.id, admin.id, victim.id);
+      kick.then(() => { completed = true; }, () => { completed = true; });
+      // The kick must reach its blocking delete (or finish early if there is no lock).
+      await waitForInterleaving(async () => {
+        const [row] = await tx.$queryRaw<{ blocked: boolean }[]>`
+          SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+            AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked
+        `;
+        return completed || row!.blocked;
+      });
+      return rating;
+    });
+    await kick;
+
+    expect(await prisma.groupMember.count({ where: { groupId: group.id, userId: victim.id } })).toBe(0);
+    expect(await prisma.ratingShare.count({ where: { ratingId: rating.id } })).toBe(0);
   }, 30_000);
 
   test('deleting a group cascades its RatingShare rows (cascade FK), never orphaning them', async () => {
@@ -224,11 +202,5 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing races — real Postgres', () =>
     expect(await prisma.ratingShare.count({ where: { ratingId } })).toBe(0);
     const stillRating = await prisma.rating.findUnique({ where: { id: ratingId } });
     expect(stillRating).not.toBeNull();
-  }, 30_000);
-
-  test('createGroup: unaffected sanity check — the lock-hold harness itself works end-to-end for this file', async () => {
-    const user = await makeUser(`${tok}ShareRaceSanityUser`);
-    const created = await createGroup(user.id, `${tok}ShareRaceSanityGroup`);
-    expect(created.myRole).toBe(GroupRole.ADMIN);
   }, 30_000);
 });

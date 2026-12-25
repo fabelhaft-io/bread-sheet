@@ -130,10 +130,6 @@ router.post(
   regenerateCodeHandler,
 );
 
-// TICKET-P6-002 Slice C — sharing. Member-guarded, not admin-guarded:
-// sharing your own ratings (or changing your own auto-share policy) needs
-// no special privilege, just membership. Every write re-checks membership a
-// second time inside its own locked transaction — see `shareService.ts`.
 router.patch(
   '/:id/share-settings',
   requireAuth,

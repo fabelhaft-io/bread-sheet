@@ -4,15 +4,6 @@ import { hasIntegrationDbEnv } from './dbTestEnv.js';
 import { loadIntegrationDb, fixtureToken } from './testHarness.js';
 import type { AuthRequest } from '../../middlewares/authMiddleware.js';
 
-/**
- * TICKET-P6-002 Slice C — real-Postgres proofs for group sharing that a
- * mocked-`db.js` unit test can't give: `evaluateAutoShareOnCreate`'s wiring
- * into the REAL `createRating` transaction (ALL / CATEGORIES / NONE,
- * resolved against the rating's FINAL category in the same transaction),
- * "changing autoShare never touches existing shares", "a manual unshare is
- * never resurrected by a later update", bulk share modes, leave/kick/rejoin
- * share-cleanup, and the category-delete/merge sync into `autoShareCategories`.
- */
 describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — real Postgres', () => {
   let prisma: Awaited<ReturnType<typeof loadIntegrationDb>>;
   let createRating: typeof import('../../controllers/ratingController.js')['createRating'];
@@ -92,15 +83,13 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     return rows.map((r) => r.groupId).sort();
   }
 
-  // ── Auto-share on create ──────────────────────────────────────────────
-
   test('autoShare ALL shares every new rating; NONE shares none — same user, two groups', async () => {
     const admin = await makeUser(`${tok}AutoAllUser`);
     const groupAll = await createGroup(admin.id, `${tok}AutoAllGroup`, {
       autoShare: GroupAutoShare.ALL,
       autoShareCategories: [],
     });
-    const groupNone = await createGroup(admin.id, `${tok}AutoNoneGroup`, {
+    await createGroup(admin.id, `${tok}AutoNoneGroup`, {
       autoShare: GroupAutoShare.NONE,
       autoShareCategories: [],
     });
@@ -111,7 +100,6 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     const ratingId = res.body!.id as string;
 
     expect(await sharedGroupIds(ratingId)).toEqual([groupAll.id]);
-    expect(groupNone.id).toBeTruthy(); // sanity: the NONE group really exists, just unshared
   }, 30_000);
 
   test('CATEGORIES mode shares only ratings whose FINAL category (after seedSlug/categoryId resolution) matches', async () => {
@@ -144,7 +132,7 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     expect(await sharedGroupIds(plainRes.body!.id as string)).toEqual([]);
   }, 30_000);
 
-  test('CATEGORIES mode matches a seedSlug-created category in the same request', async () => {
+  test('CATEGORIES mode matches a category resolved by seedSlug', async () => {
     const user = await makeUser(`${tok}AutoSeedUser`);
     const seedCat = await createCategory(user.id, { seedSlug: 'wine' });
     const group = await createGroup(user.id, `${tok}AutoSeedGroup`, {
@@ -153,16 +141,12 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     });
     const product = await makeProduct(`${tok}SeedProduct`);
 
-    // A second user hits the SAME seed via `seedSlug` (find-or-create is
-    // per-user, so this exercises the "seed already exists" branch too).
     const res = await invokeCreateRating(user.id, { productId: product.id, taste: 9, seedSlug: 'wine' });
     expect(await sharedGroupIds(res.body!.id as string)).toEqual([group.id]);
   }, 30_000);
 
-  test('an anonymous caller\'s rating is never auto-shared, even into an ALL group somehow attached (defence in depth)', async () => {
-    // Anonymous sessions can never actually join a group (every `/api/groups`
-    // write is `requireRegistered`), but `createRating`'s own anonymous
-    // short-circuit is asserted directly here regardless.
+  test('an anonymous caller\'s rating is never auto-shared, even into an ALL group somehow attached', async () => {
+
     const admin = await makeUser(`${tok}AnonAutoUser`);
     await createGroup(admin.id, `${tok}AnonAutoGroup`, { autoShare: GroupAutoShare.ALL, autoShareCategories: [] });
     const product = await makeProduct(`${tok}AnonAutoProduct`);
@@ -171,8 +155,6 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     expect(res.status).toBe(201);
     expect(await sharedGroupIds(res.body!.id as string)).toEqual([]);
   }, 30_000);
-
-  // ── Policy changes never touch existing shares ───────────────────────
 
   test('changing autoShare from ALL to NONE leaves an already-created share in place', async () => {
     const admin = await makeUser(`${tok}PolicyChangeUser`);
@@ -229,8 +211,6 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     expect(await sharedGroupIds(ratingId)).toEqual([group.id]);
   }, 30_000);
 
-  // ── Manual share/unshare + bulk ───────────────────────────────────────
-
   test('bulkShare mode ALL shares every one of the caller\'s own ratings, and is additive only', async () => {
     const user = await makeUser(`${tok}BulkAllUser`);
     const group = await createGroup(user.id, `${tok}BulkAllGroup`);
@@ -244,7 +224,6 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     expect(await sharedGroupIds(ratingA.body!.id as string)).toEqual([group.id]);
     expect(await sharedGroupIds(ratingB.body!.id as string)).toEqual([group.id]);
 
-    // Additive, idempotent: running it again shares nothing NEW.
     const again = await bulkShare(group.id, user.id, { mode: 'ALL' });
     expect(again.sharedCount).toBe(0);
   }, 30_000);
@@ -319,8 +298,6 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     await expect(unshareRating(group.id, user.id, ratingId)).resolves.toBeUndefined();
   }, 30_000);
 
-  // ── Membership lifecycle ──────────────────────────────────────────────
-
   test('leaving a group removes that member\'s shares for the group; rejoining starts unshared', async () => {
     const admin = await makeUser(`${tok}LeaveAdmin`);
     const group = await createGroup(admin.id, `${tok}LeaveGroup`);
@@ -336,9 +313,6 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     await leaveGroup(group.id, member.id);
     expect(await sharedGroupIds(ratingId)).toEqual([]);
 
-    // Rejoining is a fresh membership — defaults back to NONE — so the
-    // pre-existing rating is not auto-re-shared, and a brand-new rating
-    // isn't auto-shared either.
     await joinGroup(member.id, group.code);
     const secondProduct = await makeProduct(`${tok}LeaveProduct2`);
     const secondRating = await invokeCreateRating(member.id, { productId: secondProduct.id, taste: 5 });
@@ -361,8 +335,6 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     await kickMember(group.id, admin.id, member.id);
     expect(await sharedGroupIds(ratingId)).toEqual([]);
   }, 30_000);
-
-  // ── Category delete/merge sync into autoShareCategories ───────────────
 
   test('deleting a category drops it from every group\'s autoShareCategories policy', async () => {
     const user = await makeUser(`${tok}CatDropUser`);
@@ -389,21 +361,26 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
       autoShareCategories: [source.id],
     });
 
+    const both = await createGroup(user.id, `${tok}CatMergeBoth`, {
+      autoShare: GroupAutoShare.CATEGORIES,
+      autoShareCategories: [source.id, target.id],
+    });
+
     await mergeCategory(user.id, source.id, target.id);
 
     const membership = await prisma.groupMember.findUniqueOrThrow({
       where: { userId_groupId: { userId: user.id, groupId: group.id } },
     });
     expect(membership.autoShareCategories).toEqual([target.id]);
+    const bothMembership = await prisma.groupMember.findUniqueOrThrow({
+      where: { userId_groupId: { userId: user.id, groupId: both.id } },
+    });
+    expect(bothMembership.autoShareCategories).toEqual([target.id]);
 
-    // The merge also carries forward: a rating already in the target
-    // category is now covered by the (migrated) policy on its NEXT rate.
     const product = await makeProduct(`${tok}CatMergeProduct`);
     const res = await invokeCreateRating(user.id, { productId: product.id, taste: 8, categoryId: target.id });
-    expect(await sharedGroupIds(res.body!.id as string)).toEqual([group.id]);
+    expect(await sharedGroupIds(res.body!.id as string)).toEqual([group.id, both.id].sort());
   }, 30_000);
-
-  // ── Activity feed ─────────────────────────────────────────────────────
 
   test('activity is newest-share-first and keyset-paginates correctly past one page', async () => {
     const user = await makeUser(`${tok}ActivityUser`);
@@ -424,8 +401,7 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     const page1 = await getGroupActivity(group.id, undefined);
     expect(page1.items).toHaveLength(PAGE_SIZE);
     expect(page1.nextCursor).not.toBeNull();
-    // Newest first: the shares were created in the SAME order as `ratingIds`,
-    // so the page should list them in exact reverse order.
+
     expect(page1.items.map((i) => i.ratingId)).toEqual([...ratingIds].reverse().slice(0, PAGE_SIZE));
 
     const page2 = await getGroupActivity(group.id, page1.nextCursor);
@@ -435,7 +411,6 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
       [...ratingIds].reverse().slice(PAGE_SIZE),
     );
 
-    // No overlap, no gap between the two pages.
     const combined = [...page1.items, ...page2.items].map((i) => i.ratingId);
     expect(new Set(combined).size).toBe(TOTAL);
   }, 60_000);
@@ -451,8 +426,7 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     const shareA = await prisma.ratingShare.create({
       data: { ratingId: ratingA.body!.id as string, groupId: group.id },
     });
-    // Force an EXACT tie on `createdAt` against a real Postgres column —
-    // the tiebreaker (`rs.id DESC`) is what must then decide the order.
+
     const tiedTimestamp = shareA.createdAt;
     const shareB = await prisma.ratingShare.create({
       data: { ratingId: ratingB.body!.id as string, groupId: group.id, createdAt: tiedTimestamp },
@@ -474,11 +448,10 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
       ActivityCursorError,
     );
 
-    // A real cursor for group B must be refused against group A.
     const product = await makeProduct(`${tok}CursorProduct`);
     await updateShareSettings(groupB.id, user.id, { autoShare: GroupAutoShare.ALL, autoShareCategories: [] });
     await invokeCreateRating(user.id, { productId: product.id, taste: 5 });
-    // Force a second page to get a real, well-formed cursor.
+
     for (let i = 0; i < 20; i++) {
       const p = await makeProduct(`${tok}CursorFiller${i}`);
       await invokeCreateRating(user.id, { productId: p.id, taste: 5 });
@@ -491,9 +464,7 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     );
   }, 60_000);
 
-  // ── Privacy shape ──────────────────────────────────────────────────────
-
-  test('activity items never carry an email or raw userId field — only a username', async () => {
+  test('activity excludes invisible products and exposes only the sharer’s username', async () => {
     const user = await makeUser(`${tok}PrivacyUser`);
     const group = await createGroup(user.id, `${tok}PrivacyGroup`, {
       autoShare: GroupAutoShare.ALL,
@@ -504,9 +475,12 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
 
     const page = await getGroupActivity(group.id, undefined);
     expect(page.items).toHaveLength(1);
-    const item = page.items[0]! as unknown as Record<string, unknown>;
+    const item = page.items[0]!;
     expect(item).not.toHaveProperty('email');
     expect(item).not.toHaveProperty('userId');
-    expect(typeof item.username === 'string' || item.username === null).toBe(true);
+    expect(item.username).toBe(user.username);
+
+    await prisma.product.update({ where: { id: product.id }, data: { status: ProductStatus.REJECTED } });
+    expect((await getGroupActivity(group.id, undefined)).items).toEqual([]);
   }, 30_000);
 });

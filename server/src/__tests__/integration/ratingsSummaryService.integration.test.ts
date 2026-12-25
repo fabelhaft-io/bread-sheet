@@ -2,13 +2,6 @@ import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { hasIntegrationDbEnv } from './dbTestEnv.js';
 import { loadIntegrationDb, fixtureToken } from './testHarness.js';
 
-/**
- * TICKET-P6-002 Slice C — `GET /api/products/:productId/ratings/summary`.
- * Real-Postgres proofs for the aggregate/`top` logic, the `global.count`
- * suppression threshold, group scoping (only the caller's OWN groups, and
- * only ratings actually SHARED into them — never every rating on the
- * product), and the shared `productVisibility` 404 rule.
- */
 describe.skipIf(!hasIntegrationDbEnv())('product ratings summary — real Postgres', () => {
   let prisma: Awaited<ReturnType<typeof loadIntegrationDb>>;
   let getProductRatingsSummary: typeof import('../../services/ratingsSummaryService.js')['getProductRatingsSummary'];
@@ -159,22 +152,7 @@ describe.skipIf(!hasIntegrationDbEnv())('product ratings summary — real Postgr
     expect(summary.groups.some((g) => g.id === group.id)).toBe(false);
   }, 30_000);
 
-  test('top is omitted when the group has fewer than 2 ratings', async () => {
-    const admin = await makeUser(`${tok}TopFewAdmin`);
-    const group = await createGroup(admin.id, `${tok}TopFewGroup`, {
-      autoShare: GroupAutoShare.ALL,
-      autoShareCategories: [],
-    });
-    const product = await makeProduct(`${tok}TopFewProduct`);
-    await rate(admin.id, product.id, 7);
-
-    const summary = await getProductRatingsSummary(admin.id, product.id);
-    const groupSummary = summary.groups.find((g) => g.id === group.id);
-    expect(groupSummary?.count).toBe(1);
-    expect(groupSummary?.top).toBeNull();
-  }, 30_000);
-
-  test('top is omitted when every rater scored exactly the group average (top would say nothing new)', async () => {
+  test('omits top for a single rating and for tied ratings', async () => {
     const admin = await makeUser(`${tok}TopEqualAdmin`);
     const group = await createGroup(admin.id, `${tok}TopEqualGroup`, {
       autoShare: GroupAutoShare.ALL,
@@ -188,13 +166,18 @@ describe.skipIf(!hasIntegrationDbEnv())('product ratings summary — real Postgr
 
     const product = await makeProduct(`${tok}TopEqualProduct`);
     await rate(admin.id, product.id, 6);
+    const single = await getProductRatingsSummary(admin.id, product.id);
+    const singleGroup = single.groups.find((g) => g.id === group.id);
+    expect(singleGroup?.count).toBe(1);
+    expect(singleGroup).not.toHaveProperty('top');
+
     await rate(member.id, product.id, 6);
 
     const summary = await getProductRatingsSummary(admin.id, product.id);
     const groupSummary = summary.groups.find((g) => g.id === group.id);
     expect(groupSummary?.count).toBe(2);
     expect(groupSummary?.average).toBe(6);
-    expect(groupSummary?.top).toBeNull();
+    expect(groupSummary).not.toHaveProperty('top');
   }, 30_000);
 
   test('top is present when count >= 2 and the top score differs from the average, naming the top rater', async () => {

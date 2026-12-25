@@ -7,7 +7,6 @@ import {
   type CategoryCreateInput,
   type RatingCategoryInput,
 } from '../validators/categoryValidator.js';
-import { dropCategoryFromAutoShare, replaceCategoryInAutoShare } from './shareService.js';
 
 /**
  * TICKET-P6-003 — `UserCategory` CRUD + merge, and the resolution helper the
@@ -232,27 +231,18 @@ export async function renameCategory(
   }
 }
 
-/**
- * DELETE /api/users/me/categories/:id — the category disappears; its
- * ratings do not. `Rating.categoryId`'s `onDelete: SetNull` does the actual
- * work at the database layer, so there is nothing else to do here.
- */
 export async function deleteCategory(userId: string, categoryId: string): Promise<void> {
   await getOwnedCategoryOrThrow(userId, categoryId);
-  await prisma.userCategory.delete({ where: { id: categoryId } });
-  // TICKET-P6-002 Slice C — "a category the member later deletes drops out
-  // of the [auto-share] policy silently". `autoShareCategories` is a plain
-  // `String[]`, not a FK, so nothing cascades this on its own.
-  await dropCategoryFromAutoShare(userId, categoryId);
+  await prisma.$transaction(async (tx) => {
+    await tx.userCategory.delete({ where: { id: categoryId } });
+    // Policy ids live in an array and are not covered by the category FK.
+    await tx.$executeRaw`
+      UPDATE "GroupMember" SET "autoShareCategories" = array_remove("autoShareCategories", ${categoryId})
+      WHERE "userId" = ${userId} AND ${categoryId} = ANY("autoShareCategories")
+    `;
+  });
 }
 
-/**
- * POST /api/users/me/categories/:id/merge `{ intoId }` — the escape hatch
- * for a fragmented list ("Wine" and "wines" as two rows some users will
- * still manage to create before renaming catches up). Reassigns every
- * rating filed under the source to the target, then deletes the source, in
- * one transaction so a crash mid-merge can't orphan ratings.
- */
 export async function mergeCategory(
   userId: string,
   sourceId: string,
@@ -263,18 +253,23 @@ export async function mergeCategory(
   const source = await getOwnedCategoryOrThrow(userId, sourceId);
   const target = await getOwnedCategoryOrThrow(userId, intoId);
 
-  const result = await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     await tx.rating.updateMany({
       where: { userId, categoryId: source.id },
       data: { categoryId: target.id },
     });
     await tx.userCategory.delete({ where: { id: source.id } });
+    await tx.$executeRaw`
+      UPDATE "GroupMember" SET "autoShareCategories" = ARRAY(
+        SELECT category FROM unnest(array_replace("autoShareCategories", ${source.id}, ${target.id}))
+          WITH ORDINALITY AS policy(category, position)
+        GROUP BY category ORDER BY min(position)
+      )
+      WHERE "userId" = ${userId} AND ${source.id} = ANY("autoShareCategories")
+    `;
     const ratingCount = await tx.rating.count({ where: { categoryId: target.id } });
     return toCategoryWithCount(target, ratingCount);
   });
-  // TICKET-P6-002 Slice C — "merging one moves the policy to the target".
-  await replaceCategoryInAutoShare(userId, source.id, target.id);
-  return result;
 }
 
 export type ResolvedRatingCategory =

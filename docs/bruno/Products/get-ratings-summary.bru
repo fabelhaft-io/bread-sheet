@@ -37,7 +37,7 @@ docs {
   - `groups` — only groups the CALLER belongs to, and each aggregate counts only ratings actually
     SHARED into that group (`RatingShare`) — never every rating on the product. A group the caller
     belongs to with zero ratings shared for THIS product is simply absent from the array.
-  - `top` — omitted (`null`) when it would say nothing new: fewer than 2 ratings in the group, or
+  - `top` — omitted (never `null`) when it would say nothing new: fewer than 2 ratings in the group, or
     the top score equals the group average (everyone rated the same).
 
   Response:

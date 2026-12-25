@@ -1,42 +1,30 @@
 import prisma from '../db.js';
 import { assertProductVisible } from './productVisibility.js';
 
-/**
- * TICKET-P6-002 Slice C — `GET /api/products/:productId/ratings/summary`,
- * the single read path for "how is this product rated" (consumed by the
- * product screen and, later, P6-004's overview card).
- */
-
 const GLOBAL_COUNT_SUPPRESSION_THRESHOLD = 3;
 const MIN_GROUP_RATINGS_FOR_TOP = 2;
-// Taste scores are multiples of 0.5, so a group where every rating is
-// identical always averages back to that EXACT value in IEEE-754 double
-// arithmetic (summing N copies of a dyadic fraction and dividing by N is
-// exact for every N this app's group-size cap permits). This epsilon is
-// defence in depth, not load-bearing.
 const TOP_EQUALS_AVERAGE_EPSILON = 1e-9;
 
-export interface MineSummary {
+interface MineSummary {
   taste: number;
   comment: string | null;
   updatedAt: Date;
 }
 
-export interface GlobalSummary {
+interface GlobalSummary {
   average: number | null;
-  /** Omitted entirely (never `null`) below `GLOBAL_COUNT_SUPPRESSION_THRESHOLD` ratings. */
   count?: number;
 }
 
-export interface GroupRatingsSummary {
+interface GroupRatingsSummary {
   id: string;
   name: string;
   average: number;
   count: number;
-  top: { taste: number; userId: string; username: string | null } | null;
+  top?: { taste: number; userId: string; username: string | null };
 }
 
-export interface ProductRatingsSummary {
+interface ProductRatingsSummary {
   mine: MineSummary | null;
   global: GlobalSummary;
   groups: GroupRatingsSummary[];
@@ -52,19 +40,10 @@ interface GroupAggRow {
   topUsername: string | null;
 }
 
-/**
- * `userId` is always a registered caller — this endpoint is
- * `requireAuth` + `requireRegistered` per the ticket (point 6 of the slice
- * brief), so an anonymous session never reaches here at all, including for
- * the otherwise-anonymous `global` aggregate.
- */
 export async function getProductRatingsSummary(
   userId: string,
   productId: string,
 ): Promise<ProductRatingsSummary> {
-  // REJECTED products 404 for everyone, on every product-reading endpoint —
-  // same rule as the rest of the API, enforced once here rather than
-  // re-typed into each of the three aggregates below.
   await assertProductVisible({ isAnonymous: false }, productId);
 
   const mineRow = await prisma.rating.findUnique({
@@ -86,12 +65,6 @@ export async function getProductRatingsSummary(
     ...(globalCount >= GLOBAL_COUNT_SUPPRESSION_THRESHOLD ? { count: globalCount } : {}),
   };
 
-  // One query for every group the caller belongs to — never a per-group
-  // round trip. A group the caller belongs to but with zero ratings shared
-  // for THIS product is simply absent from `rows` (the inner joins below
-  // produce no row for it), which is what "a group with no ratings shared
-  // for this product is omitted" (P6-004's overview AC) gets for free from
-  // this endpoint rather than needing a client-side filter.
   const rows = await prisma.$queryRaw<GroupAggRow[]>`
     SELECT
       g.id,
@@ -120,19 +93,20 @@ export async function getProductRatingsSummary(
 
   const groups: GroupRatingsSummary[] = rows.map((row) => {
     const average = Number(row.average);
-    const topTaste = row.topTaste;
-    // "`top` is omitted when it would tell the reader nothing" — count < 2,
-    // or the top score equals the group average (everyone rated the same).
-    const showTop =
+    const { topTaste, topUserId, topUsername } = row;
+
+    const top =
       row.count >= MIN_GROUP_RATINGS_FOR_TOP &&
       topTaste !== null &&
-      Math.abs(topTaste - average) > TOP_EQUALS_AVERAGE_EPSILON;
+      topUserId !== null && Math.abs(topTaste - average) > TOP_EQUALS_AVERAGE_EPSILON
+        ? { taste: topTaste, userId: topUserId, username: topUsername }
+        : undefined;
     return {
       id: row.id,
       name: row.name,
       average,
       count: row.count,
-      top: showTop ? { taste: topTaste as number, userId: row.topUserId as string, username: row.topUsername } : null,
+      ...(top ? { top } : {}),
     };
   });
 

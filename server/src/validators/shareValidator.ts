@@ -6,14 +6,6 @@ import {
   MAX_BULK_SHARE_RATING_IDS,
 } from '../constants/shareConfig.js';
 
-/**
- * TICKET-P6-002 Slice C validators — `autoShare`/`autoShareCategories` (on
- * `POST /api/groups` and `PATCH /api/groups/:id/share-settings`) and the bulk
- * `PUT /api/groups/:id/shares` body. Every body is a strict allowlist, same
- * convention as `groupValidator.ts`/`customProductValidator.ts`: an unknown
- * key is a loud `400`, never a silent no-op.
- */
-
 export class ShareValidationError extends Error {
   constructor(
     public readonly field: string,
@@ -63,13 +55,6 @@ export interface ShareSettingsInput {
 
 const SHARE_SETTINGS_KEYS = new Set(['autoShare', 'autoShareCategories']);
 
-/**
- * `PATCH /api/groups/:id/share-settings` — both fields required shape-wise,
- * but `autoShareCategories` is meaningful only alongside `CATEGORIES`:
- * required (non-empty) there, and disallowed (must be omitted/empty)
- * otherwise, so a client can't leave a stale category list sitting under a
- * policy that no longer consults it.
- */
 export function validateShareSettings(body: unknown): ShareSettingsInput {
   const b = asBodyObject(body);
   for (const key of Object.keys(b)) {
@@ -104,11 +89,6 @@ export function validateShareSettings(body: unknown): ShareSettingsInput {
   return { autoShare, autoShareCategories };
 }
 
-/**
- * `POST /api/groups` — the founder's own share settings, folded into the
- * create body. Both fields are optional; omitting both means "NONE, no
- * categories" (today's default for anyone who joins without choosing).
- */
 export function validateOptionalShareSettings(body: Record<string, unknown>): ShareSettingsInput {
   if (body.autoShare === undefined && body.autoShareCategories === undefined) {
     return { autoShare: GroupAutoShare.NONE, autoShareCategories: [] };
@@ -126,14 +106,6 @@ export type BulkShareInput =
 
 const BULK_SHARE_KEYS = new Set(['mode', 'categories', 'ratingIds']);
 
-/**
- * `PUT /api/groups/:id/shares` — always additive (it shares ratings INTO the
- * group; it never unshares anything not named by `ratingIds`/`categories` —
- * unsharing is `DELETE /:id/shares/:ratingId`, one rating at a time). Input
- * is capped (`MAX_BULK_SHARE_*`), validated (UUID-shaped) and deduplicated
- * here so the service layer can do one set-based query, never a
- * once-per-rating loop.
- */
 export function validateBulkShare(body: unknown): BulkShareInput {
   const b = asBodyObject(body);
   for (const key of Object.keys(b)) {

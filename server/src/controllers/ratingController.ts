@@ -121,17 +121,6 @@ export const createRating = async (req: AuthRequest, res: Response, next: NextFu
       categoryResolution.kind === 'set' ? { categoryId: categoryResolution.categoryId } : {};
     const finalCategoryId = categoryResolution.kind === 'set' ? categoryResolution.categoryId : null;
 
-    // TICKET-P6-002 Slice C — the pre-check + upsert + auto-share evaluation
-    // run in one transaction so a rating's first-ever creation and its
-    // auto-share fan-out are atomic. `existing` (found or not, inside THIS
-    // transaction) decides both the 200-vs-201 status below AND whether
-    // auto-share runs at all: see `shareService.ts#evaluateAutoShareOnCreate`
-    // for why this must run on CREATE only, never on UPDATE (it must not
-    // resurrect a share a member unshared by hand). An anonymous caller can
-    // never be a group member (every `/api/groups` write is
-    // `requireRegistered`), so skipping the whole lookup for one is purely
-    // an optimisation, not a correctness requirement — the query would just
-    // find zero memberships.
     const { rating, created } = await prisma.$transaction(async (tx) => {
       const existing = await tx.rating.findUnique({
         where: { userId_productId: { userId, productId: product.id } },

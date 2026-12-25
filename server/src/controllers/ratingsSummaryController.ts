@@ -4,9 +4,6 @@ import { getProductRatingsSummary } from '../services/ratingsSummaryService.js';
 import { ProductNotFoundError } from '../services/productVisibility.js';
 import logger from '../logger.js';
 
-// GET /api/products/:productId/ratings/summary — requireAuth + requireRegistered
-// per the ticket; `:productId` is already validated as a UUID by
-// `productRoutes.ts`'s `router.param('productId', ...)`.
 export const getProductRatingsSummaryHandler = async (
   req: AuthRequest,
   res: Response,

@@ -299,97 +299,33 @@ failure now leaves `GroupMember` with its original FKs, original `role` type and
 apply still succeeds identically to the unwrapped version. Postgres supports fully transactional DDL, so
 this is safe for this file specifically — it would not be for one using `CREATE INDEX CONCURRENTLY`.
 
-### Sharing (TICKET-P6-002 Slice C)
+### Sharing
 
-**One source of truth.** A group sees a rating **iff** a `RatingShare(ratingId, groupId)` row
-exists — nothing else. Every write below only ever creates or removes rows in that table.
+A group can see a rating only if a `RatingShare` exists. Auto-share (`NONE`, `ALL`, or
+`CATEGORIES`) runs only when a rating is created; editing a rating or policy never restores a
+manually removed share. Category rules use the rating's final category and accept only the
+member's own category IDs. Category deletion removes the ID from policies; merge replaces it
+and removes duplicates. Both update policies in the same transaction as the category change.
 
-**Auto-share is evaluated once, at creation, never on update.** `GroupMember.autoShare`
-(`NONE | ALL | CATEGORIES`) + `autoShareCategories` (the member's own `UserCategory` ids) is
-checked inside `POST /api/ratings`'s own transaction, but **only on the branch where the upsert is
-a true INSERT** (`services/shareService.ts#evaluateAutoShareOnCreate`, called from
-`ratingController.ts#createRating`) — never when an existing `(userId, productId)` rating is merely
-updated. `CATEGORIES` is matched against the rating's **final** category, after `categoryId`/`seedSlug`
-resolution in that same request. This reading was a judgment call: the ticket text ("a rule for
-future ratings only, evaluated when a rating is created or updated") is ambiguous about an UPDATE to
-an *existing* rating, but `RatingShare`'s presence/absence is the only durable signal this schema
-has — there is no "once shared, since revoked" tombstone — so "re-run the policy on update, but skip
-groups the member already unshared by hand" cannot be implemented without adding exactly that
-tombstone (out of scope for this slice). Evaluating only at creation is the one reading that (a)
-can never resurrect a manual unshare (an update never touches `RatingShare` at all), and (b) makes
-"updating a shared rating keeps it shared, with the new score" trivially true rather than true only
-by coincidence of the policy not having changed since. **Changing `autoShare`/`autoShareCategories`
-itself never adds or removes an existing `RatingShare` row either** — it only changes what happens
-to the member's *next* newly-created rating.
+Rating creation locks eligible groups in ID order with `FOR KEY SHARE`, then rechecks and
+locks matching memberships before inserting. Deleting a group takes the group row first
+and cascades its shares. A kick or leave that preserves the group deletes the membership
+before cleaning up shares, so it waits for and removes any in-flight share. Rejoining starts
+with no shares and the default `NONE` policy. Auto-share takes no advisory locks. Its row locks
+are compatible with join and bulk-share foreign-key checks and non-key share-settings updates.
 
-**Manual and bulk sharing** (`PATCH .../share-settings`, `PUT .../shares`,
-`DELETE .../shares/:ratingId`) are all member-guarded (not admin-guarded — sharing your own ratings,
-or setting your own policy, needs no special privilege) and all re-check membership a SECOND time
-*inside* the group's advisory lock (`assertActingMember`, the plain-member analogue of fix-cycle-1's
-`assertActingAdmin`) — so a member kicked while one of these requests is in flight gets the
-identical `403 not_a_group_member` the router guard itself would answer with, and the write never
-lands. `PUT .../shares`'s three modes (`ALL` / `CATEGORIES` / `SELECTED`) each resolve to a flat
-`string[]` of the caller's own rating ids via one `findMany`, then write them with one
-`createMany({ skipDuplicates: true })` — never a per-rating query or write loop. It is always
-**additive**: it shares ratings INTO the group and never removes a share the request didn't name.
-`mode: 'SELECTED'` and the single-rating unshare both answer a foreign-or-unknown rating id with the
-exact same `404 { code: 'rating_not_found' }`, so an id can't be probed for existence/ownership.
-Unsharing is idempotent (a rating never shared, or already unshared, with this group is still a
-clean `204`/success).
+Share settings, bulk share, and unshare recheck membership under the group advisory lock.
+Bulk share is additive and inserts the caller's selected ratings in one batch. A foreign or
+unknown rating ID gives the same `404 rating_not_found` in selected bulk share and unshare.
+Unsharing a rating that is not shared is a successful no-op.
 
-**Category ownership and sync.** `autoShareCategories` (on `POST /groups` and
-`PATCH .../share-settings`) must be the caller's OWN `UserCategory` ids — checked by
-`services/autoShareValidation.ts#assertOwnCategoryIds`, a tiny module with no dependency on
-`groupService.ts`/`shareService.ts` in either direction, kept separate specifically to avoid an
-import cycle between the two. Deleting a category (`DELETE /users/me/categories/:id`) drops its id
-from every one of the user's own `autoShareCategories` policies; merging one category into another
-(`POST /users/me/categories/:id/merge`) replaces the source id with the target id, deduplicating —
-both via `shareService.ts#dropCategoryFromAutoShare`/`#replaceCategoryInAutoShare`, called from
-`categoryService.ts`'s `deleteCategory`/`mergeCategory`.
+**Activity** uses a group-bound cursor over `(createdAt, id)` descending. It excludes invisible
+products and returns the sharer's username, not their user ID or email.
 
-**Leaving or being kicked deletes that member's shares for the group** (`leaveGroup`/`kickMember`,
-inside the same locked transaction as the membership removal) — rejoining is a fresh membership,
-`autoShare: NONE` by default, so nothing is shared again until the member opts back in. Deleting the
-whole group cascades every `RatingShare` row for it via the FK, so none are ever orphaned.
-
-**A concurrent group deletion can never fail the rating write.** `evaluateAutoShareOnCreate`'s
-`createMany` targets every currently-auto-shareable group in one statement; Postgres fails a
-multi-row `INSERT` atomically per statement, so if ONE target group is deleted in the narrow window
-between this function's own membership read and its insert, a naive implementation would lose every
-OTHER group's share in the same batch too. The function catches that specific `P2003` (foreign-key
-violation), re-queries which of the candidate groups still exist, and retries the insert with only
-the survivors; a second, near-impossible P2003 on the retry itself is swallowed rather than ever
-propagating — the rating is simply not shared into whichever group vanished. Proved two ways:
-`shareService.test.ts` exercises the exact retry/fallback/swallow logic against a mocked
-transaction (the only way to force this specific few-microsecond race deterministically, since
-there is no advisory lock or other natural point to park a concurrent call against — unlike every
-lock-guarded write above); `shareRace.integration.test.ts` proves the resulting, real-Postgres
-OBSERVABLE contract — a rating can still be created successfully when one of the caller's auto-share
-groups is already gone by the time it's created, simply unshared into the one that's missing.
-
-**Activity** (`GET /groups/:id/activity`) is keyset-paginated — an opaque cursor over
-`(RatingShare.createdAt, RatingShare.id)` DESC, bound to the requesting group (a cursor issued for a
-different group is rejected, same convention as `productSearchService.ts`'s product-search cursor) —
-never `OFFSET`, so pagination stays correct under concurrent writes. A product that has since become
-`REJECTED` is filtered out via the same `productVisibility` rule as every other product read. Items
-carry the sharer's `username` and the product's basic fields, never an email or a raw `userId`.
-
-**`GET /api/products/:productId/ratings/summary`** (mounted in `productRoutes.ts`, ahead of nothing
-since `:productId` routes are matched by `router.param`) is `requireRegistered`, unlike every other
-product-reading route — there is no meaningful `mine`/`groups` aggregate for a session with no
-durable identity and no group memberships. One query computes `groups` for every group the caller
-belongs to (never a per-group round trip): a raw SQL join `Group` → `GroupMember` (filtered to the
-caller) → `RatingShare` → `Rating` (filtered to the product), with a `LEFT JOIN LATERAL` picking the
-single top-scoring share per group. A group the caller belongs to with zero ratings shared for THIS
-product is simply absent from the result (inner joins), which is what lets a zero-share group be
-omitted with no client-side filter. `top` is included only when the group has ≥ 2 ratings and the
-top score differs from the group average by more than a `1e-9` epsilon (defence in depth — taste
-scores are multiples of 0.5, so summing N dyadic fractions and dividing by N is exact in IEEE-754
-for every group size this app permits). `global` is a plain `prisma.rating.aggregate` over every
-rating of the product regardless of sharing — an anonymous average attributes nothing, so it is
-deliberately NOT filtered by group membership — with `count` omitted entirely (never `null`) below 3
-ratings, so a small `global` count can't be differenced against a group's count to re-identify
-someone.
+**Ratings summary** requires a registered caller. `mine` is the caller's rating or `null`;
+`global` is the anonymous average over all ratings, with `count` omitted below three. `groups`
+includes only the caller's groups with shares for the product and counts only shared ratings.
+`top` is omitted when fewer than two ratings are shared or the top score equals the average.
 
 ### Ratings
 
