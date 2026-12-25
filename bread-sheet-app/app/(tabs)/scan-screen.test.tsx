@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { Linking, StyleSheet } from 'react-native';
+import { AppState, Linking, StyleSheet } from 'react-native';
 
 import ScanScreen from './scan';
 
@@ -171,6 +171,68 @@ describe('ScanScreen', () => {
       // The mocked `useFocusEffect` above runs its callback once on mount —
       // which is a focus — so the re-check already happened by here.
       expect(recheckPermission).toHaveBeenCalled();
+    });
+
+    it('re-checks the OS permission on returning from Settings, with no navigation focus event at all', async () => {
+      // This is the gap the focus-based recheck above cannot cover: the tab
+      // was already focused the whole time (this screen never blurred or
+      // re-focused — the mocked `useFocusEffect` only ever runs once, on
+      // mount), and the user left the app entirely to grant the permission
+      // from the system Settings screen. Coming back is an AppState
+      // foreground event, not a React Navigation focus event.
+      mockPermission.mockReturnValue([
+        { granted: false, canAskAgain: false },
+        requestPermission,
+        recheckPermission,
+      ]);
+      await render(<ScanScreen />);
+      recheckPermission.mockClear();
+
+      const changeHandler = (AppState.addEventListener as jest.Mock).mock.calls
+        .filter(([type]) => type === 'change')
+        .map(([, handler]) => handler)
+        .at(-1);
+      expect(changeHandler).toBeDefined();
+
+      await act(async () => {
+        changeHandler('background');
+        changeHandler('active');
+      });
+
+      expect(recheckPermission).toHaveBeenCalled();
+      // Neither re-check mechanism may itself open a prompt or feed a scan —
+      // `recheckPermission` only reads the current OS status.
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(mockRouter.push).not.toHaveBeenCalled();
+    });
+
+    it('does not re-check permission on an app-foreground event while this tab is not focused', async () => {
+      // Guards the scope of the fix: the listener must not act on behalf of a
+      // screen the user has navigated away from.
+      mockPermission.mockReturnValue([
+        { granted: false, canAskAgain: false },
+        requestPermission,
+        recheckPermission,
+      ]);
+      const { unmount } = await render(<ScanScreen />);
+      // Unmounting runs the focus effect's cleanup, which the mocked
+      // `useFocusEffect` fires on real unmount — the same signal a real
+      // blur would send.
+      await unmount();
+      recheckPermission.mockClear();
+
+      const changeHandler = (AppState.addEventListener as jest.Mock).mock.calls
+        .filter(([type]) => type === 'change')
+        .map(([, handler]) => handler)
+        .at(-1);
+
+      if (changeHandler) {
+        await act(async () => {
+          changeHandler('active');
+        });
+      }
+
+      expect(recheckPermission).not.toHaveBeenCalled();
     });
   });
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, fireEvent, waitFor } from '@testing-library/react-native';
+import { act, render, fireEvent, waitFor } from '@testing-library/react-native';
 
 import { productCache } from '@/lib/offline/caches';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
@@ -45,6 +45,24 @@ function latestScreenTitle(): string | undefined {
 jest.mock('@/hooks/use-session', () => ({
   useSession: () => mockUseSession(),
 }));
+
+const mockReportOffline = jest.fn();
+jest.mock('@/hooks/use-outbox', () => ({
+  useOutbox: () => ({ reportOffline: mockReportOffline }),
+}));
+
+/**
+ * The most recent `onReconnect` the screen registered for `reporterId` while
+ * offline — the callback the P9-013 self-healing poll (real `OutboxProvider`,
+ * mocked away in this file) would invoke once a probe confirms connectivity
+ * is back.
+ */
+function latestOnReconnect(reporterId: string): (() => void) | undefined {
+  const call = [...mockReportOffline.mock.calls]
+    .reverse()
+    .find(([id, isOffline]) => id === reporterId && isOffline === true);
+  return call?.[2];
+}
 
 jest.mock('@/features/products/api', () => ({
   lookupProductByGtin: jest.fn(),
@@ -203,6 +221,44 @@ describe('ProductGtinResolverScreen', () => {
     await fireEvent.press(await findByTestId('product-offline-retry'));
 
     await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith('/(app)/product/p1'));
+  });
+
+  it('registers for the P9-013 self-healing poll and actually retries the lookup once its reconnect callback fires', async () => {
+    mockLookup.mockRejectedValue(new NetworkError());
+
+    const { findByTestId } = await render(<ProductGtinResolverScreen />);
+    await findByTestId('product-offline');
+
+    const onReconnect = latestOnReconnect('gtin-0000000000001');
+    expect(onReconnect).toBeDefined();
+
+    // A banner-clear alone would be wrong here — there is no stale value to
+    // reveal, only a lookup that never ran. This must re-run it for real.
+    mockLookup.mockResolvedValue(PRODUCT);
+    await act(async () => {
+      onReconnect?.();
+    });
+
+    await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith('/(app)/product/p1'));
+    expect(mockLookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('unregisters once it leaves the offline state', async () => {
+    mockLookup.mockRejectedValue(new NetworkError());
+
+    const { findByTestId } = await render(<ProductGtinResolverScreen />);
+    await findByTestId('product-offline');
+    expect(mockReportOffline).toHaveBeenCalledWith('gtin-0000000000001', true, expect.any(Function));
+
+    mockReportOffline.mockClear();
+    mockLookup.mockResolvedValue(PRODUCT);
+    await fireEvent.press(await findByTestId('product-offline-retry'));
+
+    await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith('/(app)/product/p1'));
+    // The resolver unmounts via `router.replace` landing on another screen in
+    // the real app; what this component controls is reporting `false` the
+    // moment `state` stops being `'offline'`.
+    expect(mockReportOffline).toHaveBeenCalledWith('gtin-0000000000001', false);
   });
 
   it('shows a generic error state (with retry) on a non-400/404/offline failure', async () => {
