@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   ScrollView,
   StyleSheet,
   Text,
@@ -20,7 +21,7 @@ import { formatGroupError, isUsernameRequired } from '@/features/groups/errors';
 import { validateGroupName, validateJoinCode, validateUsername } from '@/features/groups/validation';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
-import { useMyGroups } from '@/hooks/use-my-groups';
+import { isMyGroupsFresh, useMyGroups } from '@/hooks/use-my-groups';
 import { useOutbox } from '@/hooks/use-outbox';
 import { useSession } from '@/hooks/use-session';
 import { formatApiError } from '@/lib/format-error';
@@ -95,18 +96,31 @@ export default function GroupsScreen() {
     return () => reportOffline(reporterId, false);
   }, [isOffline, reportOffline, refresh]);
 
-  // Refresh on re-focus (e.g. returning from the detail screen after leaving
-  // or being kicked) — the first focus is skipped, the cached-resource hook
-  // already kicked off that request.
+  // Reload on re-focus when the list is old or a group was changed. Not every
+  // time: these requests share one limit with submitting ratings. The first
+  // focus is skipped, the cached-resource hook already sent that request.
   const focusedBefore = useRef(false);
   useFocusEffect(
     useCallback(() => {
       if (!focusedBefore.current) {
         focusedBefore.current = true;
-      } else {
+      } else if (!isMyGroupsFresh()) {
         void refresh();
       }
     }, [refresh]),
+  );
+
+  // Android's back button closes an open form instead of leaving the tab.
+  useFocusEffect(
+    useCallback(() => {
+      if (mode === 'list') return;
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+        pendingIntent.current = null;
+        setMode('list');
+        return true;
+      });
+      return () => subscription.remove();
+    }, [mode]),
   );
 
   const resetForms = () => {

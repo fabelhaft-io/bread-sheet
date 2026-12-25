@@ -1,8 +1,10 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { BackHandler } from 'react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 
 import { ApiError, NetworkError } from '@/lib/api';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
+import { invalidateMyGroups } from '@/hooks/use-my-groups';
 import { groupsCache } from '@/lib/offline/caches';
 import type { GroupSummary } from '@/features/groups/types';
 
@@ -18,13 +20,24 @@ const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), setPa
 const mockUseSession = jest.fn();
 const mockReportOffline = jest.fn();
 
+const mockFocus = new Set<() => unknown>();
+
 jest.mock('expo-router', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const React = require('react');
   return {
     useRouter: () => mockRouter,
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run-once mock
-    useFocusEffect: (cb: () => unknown) => React.useEffect(() => cb(), []),
+    // Like the real one: runs on focus and whenever the callback changes.
+    // `mockFocus` holds the latest callbacks, to focus the screen again.
+    useFocusEffect: (cb: () => unknown) =>
+      React.useEffect(() => {
+        mockFocus.add(cb);
+        const cleanup = cb();
+        return () => {
+          mockFocus.delete(cb);
+          if (typeof cleanup === 'function') cleanup();
+        };
+      }, [cb]),
   };
 });
 
@@ -368,5 +381,55 @@ describe('GroupsScreen — join with code', () => {
     await fireEvent.press(await findByTestId('groups-join-submit'));
     await findByTestId('groups-join-error');
     expect(mockApiPost).not.toHaveBeenCalled();
+  });
+});
+
+describe('GroupsScreen — coming back to the tab', () => {
+  const focusAgain = () => act(async () => mockFocus.forEach((cb) => void cb()));
+  const listRequests = () => mockApiGet.mock.calls.filter(([path]) => path === '/api/groups').length;
+
+  it('does not reload a fresh list, which would eat into the limit shared with ratings', async () => {
+    primeDefaultGets([group('g1')]);
+    const { findByTestId } = await render(<GroupsScreen />);
+    await findByTestId('group-row-g1');
+    for (let i = 0; i < 5; i++) await focusAgain();
+    expect(listRequests()).toBe(1);
+  });
+
+  it('reloads after a group was changed', async () => {
+    primeDefaultGets([group('g1')]);
+    const { findByTestId } = await render(<GroupsScreen />);
+    await findByTestId('group-row-g1');
+    invalidateMyGroups();
+    await focusAgain();
+    expect(listRequests()).toBe(2);
+  });
+
+  it('reloads once the list is older than a minute', async () => {
+    primeDefaultGets([group('g1')]);
+    const { findByTestId } = await render(<GroupsScreen />);
+    await findByTestId('group-row-g1');
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 61_000);
+    await focusAgain();
+    clock.mockRestore();
+    expect(listRequests()).toBe(2);
+  });
+
+  it("closes an open form with Android's back button instead of leaving the tab", async () => {
+    const remove = jest.fn();
+    const listen = jest.spyOn(BackHandler, 'addEventListener').mockReturnValue({ remove });
+    primeDefaultGets([]);
+    const { findByTestId, queryByTestId } = await render(<GroupsScreen />);
+    await findByTestId('groups-empty');
+    expect(listen).not.toHaveBeenCalled();
+
+    await fireEvent.press(await findByTestId('groups-join'));
+    await findByTestId('groups-join-form');
+    const onBack = listen.mock.calls[0][1] as () => boolean;
+    await act(async () => expect(onBack()).toBe(true));
+    expect(queryByTestId('groups-join-form')).toBeNull();
+    expect(remove).toHaveBeenCalled();
+    listen.mockRestore();
   });
 });

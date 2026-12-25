@@ -189,7 +189,7 @@ describe('GroupDetailScreen — members', () => {
   });
 
   it('hides the invite code and every member action for a plain member', async () => {
-    primeGet(detail({ myRole: 'MEMBER', code: undefined }));
+    primeGet(detail({ myRole: 'MEMBER' }) /* `code` stays in: the screen must not rely on the server leaving it out */);
     const { findByTestId, queryByTestId } = await render(<GroupDetailScreen />);
     await findByTestId('group-detail-member-row-u1');
     expect(queryByTestId('group-detail-code')).toBeNull();

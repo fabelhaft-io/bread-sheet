@@ -1559,3 +1559,12 @@ ADR 0006 did not already make.
    limiter instead of sharing `userLimiter`'s 60? This is a product/ops call, not a bug.
 2. **Design items 3 and 6** — does the owner want an explicit "sharing isn't built yet" line now,
    or is silence preferable until Slice C/D lands?
+
+## Slice B — follow-up to the review (coordinator, 2026-12-25)
+
+- **F-M1:** the member fixture keeps `code`, so removing the `isAdmin` guard turns the test red.
+- **F-M2:** coming back to the tab reloads only when the list is older than a minute or a group was changed
+  (`invalidateMyGroups`). No server change.
+- Per-member accessibility labels; member actions wrap below the name on narrow screens and sit further apart;
+  Android's back button closes an open form.
+- Left as they are: F-L1 to F-L7 and the other design notes. Sharing arrives with slices C and D.

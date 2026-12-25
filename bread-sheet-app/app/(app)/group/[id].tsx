@@ -30,6 +30,7 @@ import { validateGroupName } from '@/features/groups/validation';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
 import { useGroupDetail } from '@/hooks/use-group-detail';
+import { invalidateMyGroups } from '@/hooks/use-my-groups';
 import { useOutbox } from '@/hooks/use-outbox';
 import { useSession } from '@/hooks/use-session';
 import { confirmAction } from '@/lib/confirm';
@@ -74,6 +75,7 @@ export default function GroupDetailScreen() {
   useEffect(() => {
     if (id && error && isNotGroupMemberAnymore(error) && !droppedRef.current) {
       droppedRef.current = true;
+      invalidateMyGroups();
       void dropGroupFromCaches(id);
     }
   }, [id, error]);
@@ -107,6 +109,7 @@ export default function GroupDetailScreen() {
     setRenamePending(true);
     try {
       await renameGroup(id, validation.name);
+      invalidateMyGroups();
       await refresh();
       setRenaming(false);
     } catch (err) {
@@ -130,6 +133,7 @@ export default function GroupDetailScreen() {
     setPendingAction(key);
     try {
       await action();
+      invalidateMyGroups();
       await refresh();
     } catch (err) {
       setActionError(formatGroupError(err, 'Could not complete that action. Please try again.'));
@@ -205,6 +209,7 @@ export default function GroupDetailScreen() {
   // link may have opened this screen with nothing to go back to. `dismissTo`
   // returns to the open list; `navigate` would push a second copy on top.
   const closeGoneGroup = async (groupId: string) => {
+    invalidateMyGroups();
     await dropGroupFromCaches(groupId);
     router.dismissTo('/(tabs)/groups');
   };
@@ -539,6 +544,8 @@ export default function GroupDetailScreen() {
                         <TouchableOpacity
                           testID={`group-detail-make-admin-${member.userId}`}
                           style={styles.tapTarget}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Make ${member.username ?? 'this member'} an admin`}
                           onPress={() => handleMakeAdmin(member)}
                         >
                           <Text style={[styles.linkText, { color: colors.tint }]}>Make admin</Text>
@@ -547,6 +554,8 @@ export default function GroupDetailScreen() {
                         <TouchableOpacity
                           testID={`group-detail-remove-admin-${member.userId}`}
                           style={styles.tapTarget}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove admin rights from ${member.username ?? 'this member'}`}
                           onPress={() => handleRemoveAdmin(member)}
                         >
                           <Text style={[styles.linkText, { color: colors.tint }]}>Remove admin</Text>
@@ -555,6 +564,8 @@ export default function GroupDetailScreen() {
                       <TouchableOpacity
                         testID={`group-detail-kick-${member.userId}`}
                         style={styles.tapTarget}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${member.username ?? 'this member'} from the group`}
                         onPress={() => handleKick(member)}
                       >
                         <Text style={styles.deleteText}>Remove</Text>
@@ -644,7 +655,9 @@ const styles = StyleSheet.create({
   },
   offlineStripText: { fontSize: 13, color: '#a5761b', fontWeight: '500' },
   memberRow: {
+    // Wraps the actions below the name when both don't fit.
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     borderWidth: 1,
@@ -655,9 +668,9 @@ const styles = StyleSheet.create({
     minHeight: 44,
     gap: 10,
   },
-  memberInfo: { flex: 1, gap: 2 },
+  memberInfo: { flexGrow: 1, flexShrink: 1, flexBasis: 150, gap: 2 },
   memberName: { fontSize: 15, fontWeight: '600' },
-  memberActions: { flexDirection: 'row', gap: 14, alignItems: 'center' },
+  memberActions: { flexDirection: 'row', gap: 24, alignItems: 'center' },
   button: {
     alignSelf: 'stretch',
     borderRadius: 12,
