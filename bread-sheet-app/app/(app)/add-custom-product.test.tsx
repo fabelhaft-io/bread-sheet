@@ -101,6 +101,13 @@ describe('AddCustomProductScreen', () => {
     jest.clearAllMocks();
     jest.useFakeTimers();
     signIn();
+    // TICKET-P6-014 (F10): `jest.clearAllMocks()` only clears call history —
+    // it does not drain a `mockResolvedValueOnce` queue. A test that fails
+    // before consuming its queued value would otherwise leak it into the next
+    // test and turn one real failure into a confusing cascade, so reset the
+    // implementation (and the once-queue with it) before re-establishing the
+    // default.
+    mockSearch.mockReset();
     mockSearch.mockResolvedValue({ results: [], nextCursor: null });
   });
 
