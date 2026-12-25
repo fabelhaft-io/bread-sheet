@@ -8,6 +8,12 @@ const mockUpdate = vi.hoisted(() => vi.fn());
 const mockDelete = vi.hoisted(() => vi.fn());
 const mockGroupBy = vi.hoisted(() => vi.fn());
 const mockRatingCount = vi.hoisted(() => vi.fn());
+// TICKET-P6-002 Slice C — `deleteCategory`/`mergeCategory` now also sync
+// `GroupMember.autoShareCategories` (via `shareService.ts`). Default to "no
+// memberships reference this category" so every pre-existing test here,
+// which doesn't care about sharing, is unaffected.
+const mockGroupMemberFindMany = vi.hoisted(() => vi.fn().mockResolvedValue([]));
+const mockGroupMemberUpdate = vi.hoisted(() => vi.fn());
 
 const mockTxRatingUpdateMany = vi.hoisted(() => vi.fn());
 const mockTxRatingCount = vi.hoisted(() => vi.fn());
@@ -36,6 +42,10 @@ vi.mock('../db.js', () => ({
     rating: {
       groupBy: mockGroupBy,
       count: mockRatingCount,
+    },
+    groupMember: {
+      findMany: mockGroupMemberFindMany,
+      update: mockGroupMemberUpdate,
     },
   },
 }));
@@ -86,6 +96,8 @@ function resetAllMocks() {
   mockTxRatingCount.mockReset();
   mockTxUserCategoryDelete.mockReset();
   mockTransaction.mockClear();
+  mockGroupMemberFindMany.mockReset().mockResolvedValue([]);
+  mockGroupMemberUpdate.mockReset();
 }
 
 beforeEach(resetAllMocks);
@@ -314,6 +326,39 @@ describe('deleteCategory', () => {
     expect(mockDelete).toHaveBeenCalledWith({ where: { id: CATEGORY_ID } });
   });
 
+  // TICKET-P6-002 Slice C — "a category the member later deletes drops out
+  // of the [auto-share] policy silently".
+  it('drops the deleted category id from every one of the user\'s own autoShareCategories', async () => {
+    mockFindUnique.mockResolvedValue({
+      id: CATEGORY_ID,
+      userId: USER_ID,
+      name: 'Wine',
+      slug: 'wine',
+      isSeed: true,
+      createdAt: new Date('2026-01-01'),
+    });
+    mockDelete.mockResolvedValue({});
+    mockGroupMemberFindMany.mockResolvedValue([
+      { id: 'gm-1', autoShareCategories: [CATEGORY_ID, 'other-cat'] },
+      { id: 'gm-2', autoShareCategories: [CATEGORY_ID] },
+    ]);
+
+    await deleteCategory(USER_ID, CATEGORY_ID);
+
+    expect(mockGroupMemberFindMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID, autoShareCategories: { has: CATEGORY_ID } },
+      select: { id: true, autoShareCategories: true },
+    });
+    expect(mockGroupMemberUpdate).toHaveBeenCalledWith({
+      where: { id: 'gm-1' },
+      data: { autoShareCategories: ['other-cat'] },
+    });
+    expect(mockGroupMemberUpdate).toHaveBeenCalledWith({
+      where: { id: 'gm-2' },
+      data: { autoShareCategories: [] },
+    });
+  });
+
   it('throws CategoryForbiddenError for another user\'s category and does not delete', async () => {
     mockFindUnique.mockResolvedValue({
       id: CATEGORY_ID,
@@ -364,6 +409,54 @@ describe('mergeCategory', () => {
     });
     expect(mockTxUserCategoryDelete).toHaveBeenCalledWith({ where: { id: 'cat-source' } });
     expect(result).toMatchObject({ id: 'cat-target', ratingCount: 2 });
+  });
+
+  // TICKET-P6-002 Slice C — "merging one moves the policy to the target",
+  // deduplicating when the target id was already present.
+  it('replaces the source category id with the target id in autoShareCategories, deduplicating', async () => {
+    mockFindUnique.mockImplementation(({ where: { id } }: { where: { id: string } }) => {
+      if (id === 'cat-source') {
+        return Promise.resolve({
+          id: 'cat-source',
+          userId: USER_ID,
+          name: 'Wines',
+          slug: 'wines',
+          isSeed: false,
+          createdAt: new Date('2026-01-01'),
+        });
+      }
+      return Promise.resolve({
+        id: 'cat-target',
+        userId: USER_ID,
+        name: 'Wine',
+        slug: 'wine',
+        isSeed: true,
+        createdAt: new Date('2026-01-01'),
+      });
+    });
+    mockTxRatingUpdateMany.mockResolvedValue({ count: 0 });
+    mockTxUserCategoryDelete.mockResolvedValue({});
+    mockTxRatingCount.mockResolvedValue(0);
+    mockGroupMemberFindMany.mockResolvedValue([
+      { id: 'gm-1', autoShareCategories: ['cat-source', 'cat-other'] },
+      // Already references the target too — must not end up with a duplicate.
+      { id: 'gm-2', autoShareCategories: ['cat-source', 'cat-target'] },
+    ]);
+
+    await mergeCategory(USER_ID, 'cat-source', 'cat-target');
+
+    expect(mockGroupMemberFindMany).toHaveBeenCalledWith({
+      where: { userId: USER_ID, autoShareCategories: { has: 'cat-source' } },
+      select: { id: true, autoShareCategories: true },
+    });
+    expect(mockGroupMemberUpdate).toHaveBeenCalledWith({
+      where: { id: 'gm-1' },
+      data: { autoShareCategories: ['cat-target', 'cat-other'] },
+    });
+    expect(mockGroupMemberUpdate).toHaveBeenCalledWith({
+      where: { id: 'gm-2' },
+      data: { autoShareCategories: ['cat-target'] },
+    });
   });
 
   it('throws SelfMergeError when source and target are the same id', async () => {

@@ -6,6 +6,13 @@ const mockRatingUpsert = vi.hoisted(() => vi.fn());
 const mockRatingFindMany = vi.hoisted(() => vi.fn());
 const mockRatingFindUnique = vi.hoisted(() => vi.fn());
 const mockResolveRatingCategory = vi.hoisted(() => vi.fn());
+// TICKET-P6-002 Slice C — `createRating` wraps its pre-check/upsert/auto-share
+// evaluation in one `prisma.$transaction`. Default: run the callback against a
+// `tx` wired to the same rating mocks, with no auto-shareable memberships, so
+// every pre-existing test here (none of which are about sharing) still
+// exercises the real upsert/pre-check logic unchanged.
+const mockTransaction = vi.hoisted(() => vi.fn());
+const mockGroupMemberFindMany = vi.hoisted(() => vi.fn());
 
 vi.mock('../db.js', () => ({
   default: {
@@ -15,6 +22,8 @@ vi.mock('../db.js', () => ({
       findMany: mockRatingFindMany,
       findUnique: mockRatingFindUnique,
     },
+    groupMember: { findMany: mockGroupMemberFindMany },
+    $transaction: mockTransaction,
   },
 }));
 
@@ -62,6 +71,15 @@ describe('POST /api/ratings', () => {
     mockRatingFindUnique.mockReset();
     mockResolveRatingCategory.mockReset();
     mockResolveRatingCategory.mockResolvedValue({ kind: 'unset' });
+    mockGroupMemberFindMany.mockReset();
+    mockGroupMemberFindMany.mockResolvedValue([]);
+    mockTransaction.mockReset();
+    mockTransaction.mockImplementation((fn: (tx: unknown) => unknown) =>
+      fn({
+        rating: { findUnique: mockRatingFindUnique, upsert: mockRatingUpsert },
+        groupMember: { findMany: mockGroupMemberFindMany },
+      }),
+    );
     session.user = { id: 'user-1', email: 'test@test.com', isAnonymous: false };
   });
 

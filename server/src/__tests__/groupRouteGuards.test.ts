@@ -71,9 +71,15 @@ const NOT_A_MEMBER_BODY = { code: 'not_a_group_member', message: 'You are not a 
 const ADMIN_REQUIRED_BODY = { code: 'group_admin_required', message: 'Only a group admin can do that' };
 
 describe('group route guards are actually mounted (not just correct in isolation)', () => {
-  const memberGuardedRoutes: Array<{ method: 'get' | 'delete'; path: string }> = [
+  const memberGuardedRoutes: Array<{ method: 'get' | 'delete' | 'patch' | 'put'; path: string }> = [
     { method: 'get', path: `/api/groups/${SOME_GROUP_ID}` },
     { method: 'delete', path: `/api/groups/${SOME_GROUP_ID}/members/me` },
+    // TICKET-P6-002 Slice C — sharing routes are member-guarded, not
+    // admin-guarded: sharing your own ratings needs no special privilege.
+    { method: 'patch', path: `/api/groups/${SOME_GROUP_ID}/share-settings` },
+    { method: 'put', path: `/api/groups/${SOME_GROUP_ID}/shares` },
+    { method: 'delete', path: `/api/groups/${SOME_GROUP_ID}/shares/${OTHER_USER_ID}` },
+    { method: 'get', path: `/api/groups/${SOME_GROUP_ID}/activity` },
   ];
 
   const adminGuardedRoutes: Array<{ method: 'patch' | 'delete' | 'post'; path: string }> = [
@@ -164,9 +170,9 @@ describe('requireRegistered is mounted on every /api/groups route (fix-cycle-1 F
     return routes;
   }
 
-  it('discovers all ten group endpoints (sanity check the walker itself works)', () => {
+  it('discovers all fourteen group endpoints (sanity check the walker itself works)', () => {
     const routes = discoverGroupRoutes();
-    expect(routes).toHaveLength(10);
+    expect(routes).toHaveLength(14);
   });
 
   it('every discovered route carries requireRegistered — dropping it from any one route fails this test', () => {
