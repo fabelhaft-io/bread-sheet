@@ -36,6 +36,8 @@ harness (or the LLM behind it) a config change, not a rewrite:
 - **Test matrix the reviewer must run before passing a ticket:** `server` `npm test` +
   `typecheck`; `bread-sheet-app` `npm test` + `typecheck` + `lint`; `bread-sheet-app`
   `npm run test:e2e` for anything reachable through the UI.
+- **Simplicity & maintainability** (guardrails, same name): every diff is checked for needless
+  complexity, duplication, new debt and a simpler alternative; costly cases block the ticket.
 - **Design & usability** (guardrails, same name): for anything a user sees, the reviewer also looks
   at screenshots and reports confusing flows, possible simplifications and visual problems, as
   proposals for the owner to discuss.
