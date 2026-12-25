@@ -1,7 +1,7 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { isValidBarcode, sanitizeBarcodeInput } from '@/features/products/barcode';
@@ -48,8 +48,15 @@ export default function ScanScreen() {
   const [manualSeed, setManualSeed] = useState('');
   const [manualSubtitle, setManualSubtitle] = useState<string | undefined>(undefined);
 
+  // Whether this tab is the one currently focused. Needed by the AppState
+  // listener below, which fires regardless of which tab is focused — it must
+  // not re-check permission (or risk stepping on a screen that is not this
+  // one) while the user has navigated elsewhere.
+  const isFocusedRef = useRef(false);
+
   useFocusEffect(
     useCallback(() => {
+      isFocusedRef.current = true;
       setScanningActive(true);
       scanLock.current = false;
       // Returning counts as a sighting: the code we just navigated to is still
@@ -61,11 +68,30 @@ export default function ScanScreen() {
       // user comes back to this tab — not only on a cold app restart.
       void recheckPermission();
       return () => {
+        isFocusedRef.current = false;
         setScanningActive(false);
         scanLock.current = false;
       };
     }, [recheckPermission])
   );
+
+  // BUG 3 (P9-013) — the gap `useFocusEffect` above cannot cover: returning
+  // from the Settings app is an app-foreground event, not a navigation-focus
+  // event. If this tab was already the focused one when the user backgrounded
+  // the app to grant the permission, no blur/focus transition ever happens —
+  // React Navigation never knew the app left — so the focus effect does not
+  // re-run and the grant stays unnoticed until a cold restart. `recheckPermission`
+  // only reads the current OS status (see the hook above); it cannot itself
+  // open a prompt or feed the camera a frame, so re-running it here can
+  // neither re-trigger a scan nor pop a permission dialog.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && isFocusedRef.current) {
+        void recheckPermission();
+      }
+    });
+    return () => subscription.remove();
+  }, [recheckPermission]);
 
   const openManualEntry = useCallback(() => {
     setManualSeed('');
