@@ -30,3 +30,16 @@ export const syncLimiter = rateLimit({
   max: process.env.NODE_ENV === 'production' ? 20 : 500,
   message: { status: 429, message: 'Too many sync attempts, please try again later.' },
 });
+
+// Dedicated, stricter-than-userLimiter per-user limiter for POST
+// /api/groups/join, so this one cap can be tightened independently of every
+// other authenticated read sharing userLimiter's budget.
+export const joinLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => (req as AuthRequest).user?.id ?? 'unauthenticated',
+  skip: (req) => !(req as AuthRequest).user,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { status: 429, message: 'Too many join attempts, please try again later.' },
+});

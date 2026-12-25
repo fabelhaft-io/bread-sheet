@@ -8,6 +8,7 @@ import userRoutes from './routes/userRoutes.js';
 import productRoutes from './routes/productRoutes.js';
 import customProductRoutes from './routes/customProductRoutes.js';
 import ratingRoutes from './routes/ratingRoutes.js';
+import groupRoutes from './routes/groupRoutes.js';
 import config from './configs/config.js';
 
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? 'http://localhost:8081').split(',');
@@ -73,6 +74,7 @@ app.use('/api/users', userRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/custom-products', customProductRoutes);
 app.use('/api/ratings', ratingRoutes);
+app.use('/api/groups', groupRoutes);
 
 // Global error handler (must be last)
 app.use(errorHandler);
