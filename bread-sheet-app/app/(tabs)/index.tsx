@@ -41,8 +41,8 @@ import { useProductSearch } from '@/hooks/use-product-search';
 import { useSession } from '@/hooks/use-session';
 import { useRecentProducts, RecentProduct } from '@/hooks/use-recent-products';
 import { api } from '@/lib/api';
-import { categoryFilterCache, ratingsCache, reconcileRatingsWithOutbox } from '@/lib/offline/caches';
-import { peekOutbox } from '@/lib/offline/outbox';
+import { categoryFilterCache } from '@/lib/offline/caches';
+import { readRatingsWithOutbox, visibleRatingsCache } from '@/lib/offline/outbox';
 import { formatApiError, OFFLINE_MESSAGE } from '@/lib/format-error';
 import { scoreTextColor, type ScoreTheme } from '@/lib/score-color';
 
@@ -528,11 +528,10 @@ export default function HomeScreen() {
   const userId = session?.user.id ?? null;
 
   // A rating still queued — new, or a change to one the server already has —
-  // must survive this fetch regardless of request ordering; reads the queue
-  // and cache synchronously at response time, not a value captured earlier.
+  // must survive this fetch; read the disk-backed queue at response time.
   const fetchRatings = useCallback(async () => {
     const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
-    return reconcileRatingsWithOutbox(fresh, peekOutbox(), ratingsCache.peek());
+    return (await readRatingsWithOutbox(fresh)) ?? fresh;
   }, []);
 
   // Anonymous sessions are no longer skipped (P8-003): their ratings live on
@@ -547,7 +546,7 @@ export default function HomeScreen() {
     reseed,
   } = useCachedResource<RatingEntry[]>({
     key: userId ? `ratings:${userId}` : null,
-    cache: ratingsCache,
+    cache: visibleRatingsCache,
     fetcher: fetchRatings,
   });
 

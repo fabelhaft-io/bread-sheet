@@ -445,6 +445,9 @@ describe('POST /api/products/upload-image', () => {
     expect(res.status).toBe(422);
     expect(res.body.reason).not.toMatch(/explicit/i);
     expect(mockUploadImageToS3).not.toHaveBeenCalled();
+    expect(mockAbuseFlagCreate).toHaveBeenCalledWith({
+      data: { userId: 'user-1', reason: 'explicit content' },
+    });
   });
 
   it('does not return photo suggestions for a valid label upload', async () => {

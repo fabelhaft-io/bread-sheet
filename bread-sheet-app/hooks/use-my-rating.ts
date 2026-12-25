@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { RatingEntry } from '@/features/ratings/types';
 import { api } from '@/lib/api';
-import { findCachedRating, ratingsCache, reconcileRatingsWithOutbox } from '@/lib/offline/caches';
+import { findCachedRating, ratingsCache } from '@/lib/offline/caches';
 import { getActiveCacheUser } from '@/lib/offline/store';
-import { peekOutbox } from '@/lib/offline/outbox';
+import { readRatingsWithOutbox } from '@/lib/offline/outbox';
 
 import { useOutbox } from './use-outbox';
 
@@ -37,7 +37,7 @@ export function useMyRating(userId: string | null, productId: string) {
     }
     let cancelled = false;
     (async () => {
-      const cached = await ratingsCache.read();
+      const cached = await readRatingsWithOutbox();
       if (cancelled) return;
       if (cached) {
         setRating(findCachedRating(cached, productId));
@@ -45,16 +45,17 @@ export function useMyRating(userId: string | null, productId: string) {
         return;
       }
       try {
-        const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
+        const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings', { expectedUserId: userId });
         if (cancelled) return;
         // A rating queued offline — new or a change to one the server
         // already has — must not be overwritten by this GET; same
         // reconciliation the Home tab's own fetch applies.
-        const merged = reconcileRatingsWithOutbox(fresh, peekOutbox(), ratingsCache.peek());
+        const merged = (await readRatingsWithOutbox(fresh)) ?? fresh;
         // The account may have changed while the request was in flight; these
         // are one user's private ratings and must not land in another's cache.
+        if (cancelled) return;
         if (getActiveCacheUser() === userId) await ratingsCache.write(merged);
-        setRating(findCachedRating(merged, productId));
+        if (!cancelled) setRating(findCachedRating(merged, productId));
       } catch {
         // Offline or an API failure — the user simply gets no pre-filled score.
       } finally {

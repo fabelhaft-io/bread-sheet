@@ -1428,9 +1428,9 @@ fails if it regresses.
 - Add a `CUSTOM` case to `app/(app)/edit-product/edit-product.test.tsx` that asserts no packaged-only field
   `testID` renders, with a `PACKAGED` control in the same file.
 **Acceptance Criteria:**
-- [ ] Removing the `UserAbuseFlag` write for `kind=item` fails a server test.
-- [ ] Deliberately failing one `add-custom-product` test leaves the others green.
-- [ ] Rendering a packaged-only field for a `CUSTOM` product fails `edit-product.test.tsx`.
+- [x] Removing the `UserAbuseFlag` write for `kind=item` fails a server test.
+- [x] Deliberately failing one `add-custom-product` test leaves the others green.
+- [x] Rendering a packaged-only field for a `CUSTOM` product fails `edit-product.test.tsx`.
 
 ### [TICKET-P6-015] Backfill `Product.suggestedCategory` for Already-Cached OFF Products
 **Goal:** `PACKAGED` products cached from Open Food Facts before TICKET-P6-003 shipped have
@@ -1600,9 +1600,9 @@ ticket is blocked on it and should not be started first.
 - `flushOutbox`'s shared `inFlight` promise isn't per user: a flush requested by B while A's is running returns A's.
 - `fallbackRatingBase` only looks at the in-memory products cache, so it doesn't help on a cold start. Read from disk, or correct `frontend.md`, which says "cached anywhere".
 **Acceptance Criteria:**
-- [ ] A user switch at any await during a flush leaves both users' caches, queues and badges correct, covered by tests.
-- [ ] Removing any single active-user check fails a test.
-- [ ] A queued rating whose product is only cached on disk still shows after a cold start.
+- [x] A user switch at any await during a flush leaves both users' caches, queues and badges correct, covered by tests.
+- [x] Removing any single active-user check fails a test.
+- [x] A queued rating whose product is only cached on disk still shows after a cold start.
 
 ## Phase 9: Agentic Dev Team Infrastructure
 

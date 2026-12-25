@@ -101,6 +101,8 @@ describe('AddCustomProductScreen', () => {
     jest.clearAllMocks();
     jest.useFakeTimers();
     signIn();
+    // clearAllMocks doesn't drain a mockResolvedValueOnce queue, so a failed test would leak into the next.
+    mockSearch.mockReset();
     mockSearch.mockResolvedValue({ results: [], nextCursor: null });
   });
 
