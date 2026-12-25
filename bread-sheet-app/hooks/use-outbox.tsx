@@ -377,13 +377,15 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
     maybeSchedulePoll();
   }, [queued, userId, maybeSchedulePoll]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // Re-armed on every setup: refs survive StrictMode's mount → cleanup → mount.
+    mountedRef.current = true;
+    maybeSchedulePoll();
+    return () => {
       mountedRef.current = false;
       clearPollTimer();
-    },
-    [clearPollTimer],
-  );
+    };
+  }, [clearPollTimer, maybeSchedulePoll]);
 
   return (
     <OutboxContext.Provider

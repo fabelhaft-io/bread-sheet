@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, render, waitFor } from '@testing-library/react-native';
 
-import { ApiError } from '@/lib/api';
+import { ApiError, NetworkError } from '@/lib/api';
 import { ratingsCache } from '@/lib/offline/caches';
 import { __resetOutboxFlushForTests, enqueueRating } from '@/lib/offline/outbox';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
@@ -197,5 +197,47 @@ describe('Home tab × offline outbox — ratings list sync (bug fix)', () => {
 
     expect(mockApiGet).toHaveBeenCalledTimes(1);
     expect(mockApiPost).not.toHaveBeenCalled();
+  });
+
+  // Both cases have nothing queued: the user only browsed while offline.
+  describe('reconnecting with an empty outbox (P9-013)', () => {
+    afterEach(() => jest.useRealTimers());
+
+    const reconnect = async (tree: React.ReactElement) => {
+      jest.useFakeTimers();
+      await ratingsCache.write([rating('111', 'Sourdough Loaf', 8)]);
+      mockApiGet.mockRejectedValue(new NetworkError());
+      const view = await render(tree);
+      await act(async () => jest.advanceTimersByTimeAsync(100));
+      expect(view.queryByTestId('offline-indicator')).not.toBeNull();
+
+      mockApiGet.mockResolvedValue([rating('111', 'Sourdough Loaf', 8)]);
+      await act(async () => jest.advanceTimersByTimeAsync(35_000));
+      return view;
+    };
+
+    it('clears the offline banner by itself, then stops asking the server', async () => {
+      const { queryByTestId } = await reconnect(
+        <OutboxProvider>
+          <HomeScreen />
+        </OutboxProvider>,
+      );
+      expect(queryByTestId('offline-indicator')).toBeNull();
+
+      const calls = mockApiGet.mock.calls.length;
+      await act(async () => jest.advanceTimersByTimeAsync(5 * 60_000));
+      expect(mockApiGet).toHaveBeenCalledTimes(calls);
+    });
+
+    it('still does so under StrictMode, which mounts every effect twice', async () => {
+      const { queryByTestId } = await reconnect(
+        <React.StrictMode>
+          <OutboxProvider>
+            <HomeScreen />
+          </OutboxProvider>
+        </React.StrictMode>,
+      );
+      expect(queryByTestId('offline-indicator')).toBeNull();
+    });
   });
 });

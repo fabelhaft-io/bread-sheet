@@ -187,4 +187,28 @@ describe('useCachedResource', () => {
 
     expect(result.current.data).toBeNull();
   });
+
+  it('is no longer offline once the server answers, even with an error (P9-013)', async () => {
+    const { cache } = makeCache<string[]>({ memory: ['cached'] });
+    const fetcher = jest.fn().mockRejectedValueOnce(new NetworkError());
+    const { result } = await renderHook(() => useCachedResource({ key: 'k', cache, fetcher }));
+    await waitFor(() => expect(result.current.isOffline).toBe(true));
+
+    const notFound = new ApiError(404, 'Not found', {});
+    fetcher.mockRejectedValueOnce(notFound);
+    await act(async () => result.current.refresh());
+    expect(result.current.isOffline).toBe(false);
+    expect(result.current.error).toBe(notFound);
+  });
+
+  it('reseed clears the offline state along with picking up the newer value (P9-013)', async () => {
+    const { cache } = makeCache<string[]>({ memory: ['cached'] });
+    const fetcher = jest.fn().mockRejectedValue(new NetworkError());
+    const { result } = await renderHook(() => useCachedResource({ key: 'k', cache, fetcher }));
+    await waitFor(() => expect(result.current.isOffline).toBe(true));
+
+    await cache.write(['newer']);
+    await act(async () => result.current.reseed());
+    expect(result.current).toMatchObject({ data: ['newer'], isOffline: false, isStale: false, error: null });
+  });
 });

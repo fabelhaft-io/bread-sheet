@@ -564,3 +564,14 @@ Ticked only where executed. Unticked, with the reason:
    explain why a remount silently disables the feature.
 4. **F4:** make the audit a real directory walk with an explicit exclusion list, and either wrap
    `app/(tabs)/index.tsx` or document why it is excluded?
+
+## Fix cycle 1 (coordinator, 2026-12-25)
+
+- **F1:** Home passes `reseed` as its `onReconnect`, so the banner and the polling stop with an empty outbox too. Covered end to end in `home-outbox-sync.test.tsx` (real provider, outbox and cache).
+- **F2:** `mountedRef` is re-armed on every effect setup, and polling restarts; covered by a StrictMode run of the same test.
+- **F3:** any answer from the server, errors included, ends `isOffline` in `useCachedResource`.
+- **F4:** the coverage test now collects every file that renders a `TextInput` and compares it with the list; Home's search box is an explicit exemption.
+- **F5:** `reseed()` clearing the offline state has its own test.
+- **F7 (follow-up, not done here):** the barcode sheet's `autoFocus` does not open the keyboard on Android.
+
+Each new test was run with its fix removed and failed.
