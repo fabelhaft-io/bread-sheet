@@ -17,7 +17,7 @@ const mockRouter = {
   push: jest.fn(),
   replace: jest.fn(),
   back: jest.fn(),
-  navigate: jest.fn(),
+  dismissTo: jest.fn(),
   setParams: jest.fn(),
 };
 const mockUseLocalSearchParams = jest.fn(() => ({ id: 'p1' }));
@@ -98,7 +98,7 @@ describe('ProductScreen — id-based 404', () => {
     mockRouter.push.mockClear();
     mockRouter.replace.mockClear();
     mockRouter.back.mockClear();
-    mockRouter.navigate.mockClear();
+    mockRouter.dismissTo.mockClear();
     mockApiGet.mockReset();
     mockUseSession.mockReset();
     mockUseSession.mockReturnValue({
@@ -119,7 +119,7 @@ describe('ProductScreen — id-based 404', () => {
     expect(queryByTestId('product-not-found-signup')).toBeNull();
 
     await fireEvent.press(await findByTestId('product-not-found-home'));
-    expect(mockRouter.navigate).toHaveBeenCalledWith('/(tabs)');
+    expect(mockRouter.dismissTo).toHaveBeenCalledWith('/(tabs)');
   });
 
   it('shows a friendly generic message (not the raw server error, not the not-found UI) on non-404 failures', async () => {
@@ -580,7 +580,7 @@ describe('ProductScreen — leaving the success card', () => {
     mockUseLocalSearchParams.mockReturnValue({ id: 'p1' });
     // The router mock is module-level: without this, one test's navigation is
     // still on record in the next one.
-    mockRouter.navigate.mockClear();
+    mockRouter.dismissTo.mockClear();
     mockRouter.back.mockClear();
     mockUseSession.mockReturnValue({
       session: { user: { id: 'u1', is_anonymous: false } },
@@ -606,7 +606,7 @@ describe('ProductScreen — leaving the success card', () => {
 
     await fireEvent.press(getByTestId('rating-submitted-home'));
 
-    expect(mockRouter.navigate).toHaveBeenCalledWith('/(tabs)');
+    expect(mockRouter.dismissTo).toHaveBeenCalledWith('/(tabs)');
     expect(mockRouter.back).not.toHaveBeenCalled();
   });
 
@@ -617,7 +617,7 @@ describe('ProductScreen — leaving the success card', () => {
 
     await findByTestId('product-screen');
     expect(queryByTestId('rating-submitted')).toBeNull();
-    expect(mockRouter.navigate).not.toHaveBeenCalled();
+    expect(mockRouter.dismissTo).not.toHaveBeenCalled();
   });
 
   it('retires the success card when the screen is left, so it cannot come back stale', async () => {
@@ -642,7 +642,7 @@ describe('ProductScreen — focusRating hand-off (TICKET-P6-007)', () => {
     mockRouter.push.mockClear();
     mockRouter.replace.mockClear();
     mockRouter.back.mockClear();
-    mockRouter.navigate.mockClear();
+    mockRouter.dismissTo.mockClear();
     mockRouter.setParams.mockReset();
     mockApiGet.mockReset();
     mockUseSession.mockReset();

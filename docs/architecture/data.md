@@ -211,7 +211,7 @@ Full schema with types and constraints: `server/prisma/schema.prisma`.
 
 | Right | Status | How to exercise |
 |-------|--------|----------------|
-| Right of access (Art. 15) | `[TODO]` | No profile-read endpoint exists yet (`PATCH /api/users/me` only sets the display name); full export endpoint needed |
+| Right of access (Art. 15) | Partial | `GET /api/users/me` returns the caller's own id, display name and anonymity flag (TICKET-P6-002 fix cycle 1); a full export endpoint is still needed |
 | Right to rectification (Art. 16) | Partial | Users can edit profile and ratings |
 | Right to erasure (Art. 17) | `[TODO]` | Account deletion endpoint not yet implemented (in Future Plans) |
 | Right to data portability (Art. 20) | `[TODO]` | Export endpoint needed |

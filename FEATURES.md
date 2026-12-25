@@ -701,7 +701,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
       alphabet; the creator is `ADMIN`.
 - [x] Another user can join with the code. An unknown code returns `404`, a second join `409`, and a full
       group `409` naming the limit.
-- [ ] Creating or joining without a display name prompts for one first and stores it on `User.username`.
+- [x] Creating or joining without a display name prompts for one first and stores it on `User.username`.
 - [x] Regenerating the code invalidates the previous one immediately.
 - [x] Only admins see the invite code, rename, kick, change roles, regenerate, or delete.
 - [x] The last admin of a group with other members cannot leave until they promote someone (`409`); the
@@ -723,7 +723,7 @@ groupId)` row exists. Everything else is a way of creating or removing those row
       alongside their rating outside a shared group context.
 - [x] `requireGroupMember` and `requireGroupAdmin` are composable router-level middleware, not inline
       controller checks, and are covered by integration tests.
-- [ ] Group reads render from cache offline with the offline indicator; group writes report being offline
+- [x] Group reads render from cache offline with the offline indicator; group writes report being offline
       and are not queued.
 
 ### [TICKET-P6-003] Categories — User-Owned Labels for Organising Ratings

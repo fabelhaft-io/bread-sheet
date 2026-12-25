@@ -32,7 +32,9 @@ const SCREENS: { file: string; headerShown: boolean }[] = [
   { file: 'app/(app)/add-custom-product.tsx', headerShown: true },
   { file: 'app/(app)/edit-product/[id].tsx', headerShown: true },
   { file: 'app/(app)/manage-categories.tsx', headerShown: true },
+  { file: 'app/(app)/group/[id].tsx', headerShown: true },
   { file: 'app/(app)/product/[id].tsx', headerShown: true },
+  { file: 'app/(tabs)/groups.tsx', headerShown: false },
   { file: 'components/manual-barcode-sheet.tsx', headerShown: false },
   { file: 'components/category-picker-sheet.tsx', headerShown: false },
 ];

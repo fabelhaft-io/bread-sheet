@@ -1,10 +1,15 @@
 import type { ProductDetail } from '@/features/products/types';
 import type { RatingEntry } from '@/features/ratings/types';
+import type { GroupDetail, GroupSummary } from '@/features/groups/types';
 
 import {
+  GROUP_DETAIL_CACHE_LIMIT,
   PRODUCT_CACHE_LIMIT,
   type QueuedRatingIntent,
+  dropGroupFromCaches,
   findCachedRating,
+  groupDetailCache,
+  groupsCache,
   peekProductIdByGtin,
   productCache,
   ratingsCache,
@@ -288,6 +293,84 @@ describe('offline caches', () => {
       // enqueue — but must not crash or inject a hole).
       const merged = reconcileRatingsWithOutbox([rating('222', 3)], [queued('999', 4)], [rating('222', 3)]);
       expect(merged).toEqual([rating('222', 3)]);
+    });
+  });
+
+  describe('groups (TICKET-P6-002 Slice B)', () => {
+    function summary(id: string, overrides: Partial<GroupSummary> = {}): GroupSummary {
+      return {
+        id,
+        name: `Group ${id}`,
+        createdAt: '2026-12-24T00:00:00.000Z',
+        memberCount: 2,
+        myRole: 'MEMBER',
+        ...overrides,
+      };
+    }
+
+    function detail(id: string, overrides: Partial<GroupDetail> = {}): GroupDetail {
+      return {
+        ...summary(id),
+        members: [{ userId: 'u1', username: 'Jano', role: 'ADMIN', joinedAt: '2026-12-24T00:00:00.000Z' }],
+        ...overrides,
+      };
+    }
+
+    it('round-trips the groups list', async () => {
+      await groupsCache.write([summary('g1'), summary('g2')]);
+      expect(await groupsCache.read()).toEqual([summary('g1'), summary('g2')]);
+    });
+
+    it('round-trips one group detail by id, independent of another', async () => {
+      await groupDetailCache('g1').write(detail('g1', { code: 'ABCD2345', myRole: 'ADMIN' }));
+      await groupDetailCache('g2').write(detail('g2'));
+
+      expect(await groupDetailCache('g1').read()).toEqual(detail('g1', { code: 'ABCD2345', myRole: 'ADMIN' }));
+      expect(await groupDetailCache('g2').read()).toEqual(detail('g2'));
+      expect(await groupDetailCache('g3').read()).toBeNull();
+    });
+
+    // fix-cycle-1's omitted-`code`-key convention (groupController.ts#serializeDetail):
+    // a demoted admin's NEXT successful read has no `code` field at all, and the
+    // whole cached entry must be replaced, not merged, so the stale code does not
+    // survive under the new (member) read.
+    it('drops a stale invite code once a demoted admin writes a fresh (member) read', async () => {
+      await groupDetailCache('g1').write(detail('g1', { code: 'ABCD2345', myRole: 'ADMIN' }));
+      expect((await groupDetailCache('g1').read())?.code).toBe('ABCD2345');
+
+      await groupDetailCache('g1').write(detail('g1', { myRole: 'MEMBER' }));
+      const after = await groupDetailCache('g1').read();
+      expect(after?.code).toBeUndefined();
+      expect(after?.myRole).toBe('MEMBER');
+    });
+
+    it('caps the detail document at GROUP_DETAIL_CACHE_LIMIT, evicting the least recently written', async () => {
+      const nowSpy = jest.spyOn(Date, 'now');
+      for (let i = 0; i < GROUP_DETAIL_CACHE_LIMIT + 3; i += 1) {
+        nowSpy.mockReturnValue(1_000 + i);
+        await groupDetailCache(`g-${i}`).write(detail(`g-${i}`));
+      }
+      nowSpy.mockRestore();
+
+      expect(await groupDetailCache('g-0').read()).toBeNull();
+      expect(await groupDetailCache('g-2').read()).toBeNull();
+      expect(await groupDetailCache(`g-${GROUP_DETAIL_CACHE_LIMIT + 2}`).read()).not.toBeNull();
+    });
+
+    it('dropGroupFromCaches removes the group from both the list and the detail document', async () => {
+      await groupsCache.write([summary('g1'), summary('g2')]);
+      await groupDetailCache('g1').write(detail('g1'));
+      await groupDetailCache('g2').write(detail('g2'));
+
+      await dropGroupFromCaches('g1');
+
+      expect(await groupsCache.read()).toEqual([summary('g2')]);
+      expect(await groupDetailCache('g1').read()).toBeNull();
+      expect(await groupDetailCache('g2').read()).not.toBeNull();
+    });
+
+    it('dropGroupFromCaches is a harmless no-op when nothing is cached for that id', async () => {
+      await expect(dropGroupFromCaches('ghost')).resolves.toBeUndefined();
     });
   });
 });

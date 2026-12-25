@@ -362,11 +362,12 @@ export default function ProductScreen() {
    * `router.back()` is wrong here: the product screen sits on the root stack
    * above the tabs, so back drops the user wherever they entered from — after a
    * scan that is the camera, still pointed at the barcode they just rated,
-   * which scans it again and returns them to this very screen. `navigate` pops
-   * back to the tab navigator and lands on Home, where the new rating is listed.
+   * which scans it again and returns them to this very screen. `dismissTo` pops
+   * back to the tabs already open and lands on Home, where the new rating is
+   * listed; `navigate` would push a second copy of the tabs on every rating.
    */
   const goHome = useCallback(() => {
-    router.navigate('/(tabs)');
+    router.dismissTo('/(tabs)');
   }, [router]);
 
   const handleSubmit = useCallback(async () => {

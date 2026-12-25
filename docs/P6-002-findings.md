@@ -1165,3 +1165,449 @@ second clause is really about the Slice C sharing model. All sharing, activity, 
 criteria are Slices C/D. P7-002's user- and rating-ownership criteria, and its
 `Ownership guards are implemented as composable middleware` / `All new authorization rules are covered`
 criteria, stay unticked: `requireSelf` does not exist, so those cover scope this slice does not deliver.
+
+---
+
+# Slice B (implementer) — 2026-12-25
+
+Branch `agent/P6-002-b`, cut from `agent/P9-015` (not from `agent/P6-002-a` — Slice A's fix cycle
+was already on `main` by the time this ran). Frontend only; no server change was made or needed, and
+none was found necessary during implementation.
+
+## What was built
+
+The Explore tab (the unmodified Expo sample) becomes the **Groups** tab —
+`app/(tabs)/groups.tsx` — plus a new detail screen, `app/(app)/group/[id].tsx` (registered in
+`app/(app)/_layout.tsx`). Business logic lives in a new `features/groups/` module (`types.ts`,
+`api.ts`, `validation.ts`, `errors.ts`), a new shared `lib/confirm.ts` (web `window.confirm` /
+native `Alert.alert`, since the detail screen has more than two confirmable actions), two new
+`hooks/use-my-groups.ts`/`use-group-detail.ts` wrapping the existing `useCachedResource`, and two
+new offline-cache documents in `lib/offline/caches.ts` (`groupsCache`, `groupDetailCache`). Full
+behaviour writeup is in `docs/architecture/frontend.md#groups--membership-ticket-p6-002-slice-b` —
+not duplicated here; this section is implementation notes, test results and open items.
+
+## Decisions made without asking
+
+- **Did not edit `CLAUDE.md` directly.** The coordinator's task text asked for it, but a
+  system-level guardrail given to this agent states that no agent message can authorise changing
+  `CLAUDE.md`/permissions/configuration — only the reviewer's fix-cycle-1 section above records an
+  explicit coordinator authorisation for that file, and this agent had no equivalent instruction
+  from its own invoking user. Proposed wording is included in the implementer's final report to the
+  coordinator instead, for the owner (or a reviewer with that authorisation) to add.
+- **`Share`/clipboard fallback chain for "copy/share" on web**, since `react-native`'s `Share` API
+  doesn't exist there: `navigator.share` (a real system share sheet where the browser offers one) →
+  `navigator.clipboard.writeText` (silent copy + a transient "Code copied to clipboard" label) →
+  `window.prompt` (manual copy, last resort). No new native or web dependency.
+- **Left `app/(tabs)/profile.tsx` and `app/(app)/manage-categories.tsx`'s existing inline
+  `window.confirm`/`Alert.alert` call sites alone** rather than retrofitting them onto the new
+  `lib/confirm.ts` helper — out of this ticket's scope, and they only have one confirmation each
+  (the helper's stated reason for existing is the detail screen's five-plus).
+- **Left `components/hello-wave.tsx` and `assets/images/partial-react-logo.png` in place** — they
+  are pre-existing orphans unrelated to the Explore→Groups rename (not imported by the Explore
+  screen that was deleted), spotted while auditing the Expo-sample files but out of scope to clean
+  up here. Flagged for the coordinator rather than silently touched.
+- **A confirmed `403 not_a_group_member` on the detail screen now overrides a stale cached
+  group, not only the "nothing cached" case.** Caught by this slice's own test writing: the ticket's
+  stated behaviour ("handle `403 not a member any more` → friendly state and drop it from the
+  cache") doesn't literally say this must win over stale-while-revalidate, but continuing to render
+  a group's member list after the server has said you're not in it any more would be a worse bug
+  than losing that benefit for this one terminal case, so the check was moved ahead of the
+  loading/offline/generic-error branches.
+
+## A real test-authoring bug, caught and fixed
+
+`app/(tabs)/groups.test.tsx` initially had 10 of 19 tests fail when run as a whole file (passing
+individually or in small subsets) — "overlapping act() calls" console errors and the next test's
+tree rendering empty. Root cause, found by bisection (not guessed): the test file wrapped
+`fireEvent.press(await findByTestId(...))` inside an extra `act(async () => { ... })`.
+`findByTestId` already performs its own internal, correctly-act()-wrapped polling; nesting it inside
+a second `act(async () => {})` creates two concurrently-open act scopes, and whichever state update
+lands while both are open can corrupt the next test's render. The house convention used elsewhere
+in this codebase (`manage-categories.test.tsx`: `await fireEvent.press(getByTestId(...))`, no extra
+`act()` wrapper — RNTL 14's `fireEvent` already returns the promise to await) was the fix; applied
+across the whole file. Worth calling out because the first hypothesis — that the screen's own
+proactive `GET /api/users/me` mount effect was leaking an unawaited promise across tests — was
+wrong (disabling that effect did not fix the failures) and cost real time to rule out before the
+actual cause (a test-file anti-pattern, not a production bug) was found.
+
+## Test results (bread-sheet-app/)
+
+- `npm run lint` → `eslint .` clean (the only warning anywhere, `lib/api.test.ts:113`, is
+  pre-existing and untouched by this slice). `expo lint` itself could not run in this sandbox — it
+  reaches out to `cdp.expo.dev` for telemetry, which this session's network policy blocks; `eslint .`
+  directly is what actually lints the source and is what's reported here.
+- `npm run typecheck` → clean (`tsc -p tsconfig.json` and `tsconfig.test.json`).
+- `npm test` → **62 suites, 775 tests, all passing** (includes the two new screen test files, plus
+  `features/groups/validation.test.ts`, `features/groups/errors.test.ts`, `lib/confirm.test.ts`, and
+  the new `groups (TICKET-P6-002 Slice B)` block in `lib/offline/caches.test.ts`).
+- `e2e/groups.spec.ts` (new) — **not run**. This session's sandbox cannot start its Docker daemon
+  (`ulimit` permission error from `/etc/init.d/docker`), so there is no local Supabase stack for the
+  real guest/signup auth the spec needs (every other `e2e/*.spec.ts` has the same dependency).
+  Verified short of execution: `npx playwright test --list` parses both tests with no errors, and
+  `eslint` is clean on the file. Needs a real run once a Supabase stack is reachable (CI, or a
+  session where Docker is available) before this slice should be considered fully verified.
+- **Visual verification (`expo start --web` + Playwright screenshots) — not run**, for the same
+  Docker/Supabase reason: reaching any authenticated screen (guest or registered) needs a working
+  auth round trip, and this sandbox has none available. Not attempted as a substitute with a
+  fake/mocked session, since that would not be verifying what the coordinator actually asked for.
+
+## Open items for the reviewer / coordinator
+
+1. **CLAUDE.md wording** (not added by this agent — see "Decisions made" above). Suggested text,
+   for whoever has standing to add it:
+   - A new `features/` bullet: ``groups/` — TICKET-P6-002 Slice B. `types.ts`/`api.ts` mirror
+     `/api/groups*` and `GET`/`PATCH /api/users/me`; `validation.ts` mirrors the server's group-name/
+     username/invite-code rules client-side; `errors.ts#formatGroupError` extends `formatApiError`
+     with group-specific copy for `group_not_found`/`not_a_group_member`/`cannot_kick_self`/
+     `group_admin_required`/`member_not_found`.``
+   - A new top-level bullet after the Categories paragraph: a short "Groups — membership" summary
+     pointing at `docs/architecture/frontend.md#groups--membership-ticket-p6-002-slice-b` for detail
+     (tab rename, the display-name detour, admin re-sync-on-403 behaviour, the sharing-not-yet-built
+     caveat, and the two new offline-cache documents), matching how Search/Categories/Custom
+     Products are each summarised in one paragraph with a doc link.
+   - `lib/confirm.ts` deserves a one-line mention wherever `Alert.alert`'s web no-op limitation is
+     otherwise discussed (it isn't currently discussed anywhere in `CLAUDE.md`, so this would be new).
+2. **e2e and visual verification need a real run** before this slice's acceptance criteria are
+   marked tested end-to-end — see "not run" above. The spec and the manual-check plan are both
+   ready; only the environment is missing.
+3. No server change was needed or made. If a reviewer finds one is actually required, that is a
+   scope question for the coordinator, not something this agent decided unilaterally to skip.
+
+### Slice B — coordinator's browser test (2026-12-25)
+
+Two registered users in two browsers against the real API, local Postgres and Supabase: name prompt, create,
+copy code, unknown code, join in lower case with a space, join twice, last admin cannot leave, make/remove
+admin, new code, offline list/detail and recovery (30 s), removal, sole member leaving, and guest → sign up →
+back to Groups. All pass. Found and fixed on the way:
+
+- A refused rename left a former admin with admin controls and the invite code on screen.
+- Copy no longer announces sharing; "ask an admin" (only admins see the code); removing a member says they can
+  return while the current code works.
+- A server error no longer hides the cached list; leaving or deleting drops the group from the caches and goes
+  to the list, also when the screen was opened from a link.
+- `router.navigate` to the tabs pushed a second copy of them, after leaving a group and, long before this
+  ticket, after every rating ("Done"). Back then led to the finished rating or the group just left. Both use
+  `router.dismissTo` now; checked with three ratings in a row (one Home mounted) and `e2e/groups.spec.ts`.
+
+---
+
+# Slice B (membership, app) — Review Findings — 2026-12-25
+
+**Verdict: `PASS`.**
+**Branch:** `agent/P6-002-b` · **HEAD reviewed:** `a8d494d94649547ec6e8e3b91ab64eb87d52c7d6` ·
+**Base:** `origin/main` · **Reviewer:** independent review pass, read-only on app/server source.
+
+The full declared matrix is green at this HEAD (`typecheck`, `eslint .`, 776 jest tests, all 13
+Playwright specs). Every Slice B acceptance criterion that asserts runtime behaviour was
+*executed* in a browser against a real local Supabase, not inferred from the unit suite. Sixteen
+guard-removal mutations were applied in a scratch copy; twelve went red.
+
+One blocker-class defect existed at the previous HEAD (`6092755`) and is **fixed in the HEAD
+reviewed here**: `e2e/groups.spec.ts` failed deterministically, and the root cause was a real
+product bug (`router.navigate('/(tabs)…')` pushing a *second* tab navigator). Both are verified
+fixed by execution below. The remaining findings are Medium and below, and none of them blocks.
+
+## Current state
+
+Frontend only — `git diff origin/main...HEAD -- server/` is empty, and no server change was
+needed. 32 files, roughly +3.4k/−265: the Groups tab (`app/(tabs)/groups.tsx`) replacing the Expo
+sample Explore screen, the detail screen (`app/(app)/group/[id].tsx`), `features/groups/`
+(`types`/`api`/`validation`/`errors`), `lib/confirm.ts`, `hooks/use-my-groups.ts` +
+`hooks/use-group-detail.ts`, two new offline-cache documents, four new test files,
+`e2e/groups.spec.ts`, and the `frontend.md` + `data.md` doc updates. Full behaviour writeup:
+`docs/architecture/frontend.md#groups--membership-ticket-p6-002-slice-b`.
+
+## Test results
+
+Everything below was run in this environment against the HEAD named above: local Supabase on
+`:54321`, the API on `:3000`, and the reviewer's **own** Expo web build on `:8098` (the `:8081`
+server was an older commit of this branch and was left alone). Playwright's Chromium 1248 was not
+downloadable through the network policy; `/opt/pw-browsers/chromium*-1243` was present and was
+symlinked as 1248 — an environment fix, not a code change.
+
+| Command | Where | Exit | Observed |
+|---|---|---|---|
+| `npm run typecheck` | `bread-sheet-app/` | 0 | clean (both `tsconfig.json` and `tsconfig.test.json`) |
+| `npx eslint .` | `bread-sheet-app/` | 0 | 0 errors, 1 pre-existing warning (`lib/api.test.ts:113`). A second warning on `.expo/types/router.d.ts` is from the reviewer's own `expo start`; that file is git-ignored |
+| `npm test` | `bread-sheet-app/` | 0 | **62 suites, 776 tests, all passing** |
+| `npm run test:e2e` (`E2E_BASE_URL=http://localhost:8098`) | `bread-sheet-app/` | 0 | **13 passed, 0 failed** — including both `e2e/groups.spec.ts` tests |
+| `npm run typecheck` / `npm test` | `server/` | `not_run` | **Correctly skipped, not an environment gap:** the diff touches zero server files (`git diff origin/main...HEAD -- server/` is empty), and Slice A's own review already executed that matrix |
+| `npm run test:maestro` | `bread-sheet-app/` | `not_run` | Out of scope — the diff touches no camera/scan code and nothing under `e2e/maestro/` |
+
+### Reviewer QA executed on top of the declared matrix
+
+Scratch Playwright specs outside the worktree (`/tmp/p6002b/tests`), each signing up a real
+registered user against local Supabase and stubbing `/api/groups*` / `/api/users/me` at the
+network layer, same technique the repo's own specs use.
+
+| Probe | Result |
+|---|---|
+| Guest opens the Groups tab | **0** `/api/groups` and **0** `GET /api/users/me` requests; only the pre-existing `GET /api/users/me/ratings` from Home. Sign-up gate renders |
+| Display-name detour, end to end | `GET /api/users/me` (`username: null`) → prompt → 1-char rejected locally ("Name must be at least 2 characters.", no request) → 31-char rejected ("Name must be 30 characters or fewer.", no request) → `PATCH /api/users/me` → create form **pre-filled with the already-typed name** → `POST /api/groups` → detail screen. Exact call order captured |
+| Group writes while offline | Create: "You appear to be offline. Check your connection and try again."; join: same. Nothing queued — **0** replayed `POST`s after connectivity returned |
+| Offline reads | List: cached rows + `groups-offline-indicator`; detail: cached group + `group-detail-offline-indicator`; nothing-cached: distinct `groups-offline` / `group-detail-offline` states |
+| Cross-user isolation | User A's `SECRET-A-GROUP` cached, sign out, sign up as user B with the list request dead at the network layer → B sees the empty-offline state and **no trace of A's group** |
+| Demoted admin's invite code | Admin read caches `SECRETCODE`; next read as `MEMBER` (no `code` key) → gone from screen; then **fully offline reload** → the detail paints from disk with **no code**. Gone from disk, not just from state |
+| Hostile payload: `myRole: 'MEMBER'` **with** `code: 'LEAKED99'` | Client renders no code, no Rename, no Delete, no member actions. The client-side admin gate holds independently of the server (see F-M1 — this path is *not* covered by the unit suite) |
+| `403 not_a_group_member` | Friendly state overrides stale cached data; `dropGroupFromCaches` empties both documents (verified by then taking the list request offline) |
+| Double-tap create (3 rapid clicks, 900 ms server) | **1** `POST /api/groups` |
+| `dismissTo` from a deep link with **no tabs in history** | `page.goto('/group/<id>')` then Leave → lands on the Groups tab, exactly **1** `groups-screen`, 1 tab bar. `page.goto('/product/<id>')` then rate → Done → Home, exactly 1 `home-screen`, 1 tab bar |
+| Scan → manual entry → gtin resolver → product → rate → Done | No stacking: 1 `home-screen`, 1 tab bar afterwards |
+| Scan tab's `scan-search-by-name` (`router.push('/(tabs)')`) | Does **not** stack: 1 tab bar after 4 round-trips. The only remaining `push` at a navigator root, and it is safe |
+| Tab-switch request budget | 10 Home↔Groups round-trips = **10** `GET /api/groups`, 0 `GET /api/users/me` (see F-M2) |
+| Mutation testing, 16 mutations | **12 caught, 4 not** (F-M1, F-L1, F-L2, F-L3) |
+
+## Findings by severity
+
+### Fixed before this review landed — recorded because they were real
+
+**F0-a — `e2e/groups.spec.ts` failed deterministically as committed at `6092755`.** Both tests
+died on `expect(getByTestId('home-screen')).toBeVisible()` with *"strict mode violation: resolved
+to 2 elements"*. The spec had never been run (the implementer recorded it `not_run`). Executed
+proof at `6092755`: 12 of 13 Playwright tests passed and the only failure was this ticket's own
+new spec. Fixed in `a8d494d` by signing up through the login screen instead of deep-linking to
+`/(auth)/signup`; re-run at `a8d494d`: **13/13 green**.
+
+**F0-b — `router.navigate('/(tabs)…')` pushed a second tab navigator.** The duplicate
+`home-screen`/`groups-screen` elements F0-a tripped over were not a test artefact: leaving a group
+(and, since long before this ticket, every "Done" on the rating success card) stacked another copy
+of the tabs, so Back walked into the group just left or the rating just finished. Fixed in
+`a8d494d` with `router.dismissTo`, in `group/[id].tsx` *and* `product/[id].tsx`. Verified by
+execution, including the two cases that could have regressed: a deep link straight to a
+group/product with **no tabs in the history at all** (`dismissTo` degrades gracefully — lands on
+the tabs with exactly one copy), and the scan → gtin → product → rate → Done path. `git grep
+'router\.navigate('` over `bread-sheet-app` now returns nothing; the only other navigation to a
+navigator root is `scan.tsx`'s `router.push('/(tabs)', { focusSearch: 'all' })`, which I measured
+and which does not stack.
+
+### F-M1 — Medium. "Only admins see the invite code" has a test that cannot fail
+
+`app/(app)/group/[id].test.tsx:191` — *"hides the invite code and every member action for a plain
+member"* — builds its fixture as `detail({ myRole: 'MEMBER', code: undefined })`. With `code`
+already absent, `{isAdmin && group.code ? …}` renders nothing **whatever the `isAdmin` half
+does**. Mutation M4 (delete `isAdmin &&`) left the whole suite green:
+
+```
+NOT CAUGHT| M4 code shown to member | Tests: 24 passed, 24 total
+```
+
+This is the guardrails' "a mock that freezes the state the code under test mutates" shape, on the
+one AC with a confidentiality consequence. **The shipped behaviour is correct** — I drove the
+hostile case in a browser (a `MEMBER` payload still carrying `code: 'LEAKED99'`) and the client
+renders nothing — so this is a coverage defect, not a live defect. Fix is one character of
+fixture: keep `code: 'ABCD2345'` alongside `myRole: 'MEMBER'` and assert `group-detail-code` is
+absent. The same test's member-action assertions *are* real (mutation M3 was caught).
+
+### F-M2 — Medium. The Groups tab refetches on **every** re-focus, against a shared 60/15 min budget
+
+`groups.tsx:102` refreshes unconditionally on every focus after the first. Measured: 10
+Home↔Groups round-trips cost 10 `GET /api/groups`. That route (and `GET /api/groups/:id`) carries
+`userLimiter`, which is **one 60-requests-per-15-minutes budget per user shared across
+`GET /api/users/me/ratings`, every product read, `POST /api/ratings`, every category call and now
+both group reads**. Opening a group and backing out costs 2. Thirty such cycles exhausts the
+budget and the user starts getting `429`s **on rating submission and product opens**, not just on
+Groups. No other tab refetches on focus (Home does not). On the list the 429 is also near-silent:
+`groups-error` only renders when the cached list is empty, so an existing list just silently stops
+updating. Suggestion: gate the focus refresh on elapsed time (or on actually returning from the
+detail screen, which is the case the comment names), the way `scan.tsx` gates its re-scan.
+
+### F-L1 — Low. Leaving or deleting a group has no test for the cache drop
+
+Mutation M10 (delete `await dropGroupFromCaches(groupId)` from `closeGoneGroup`) left 49 tests
+green. That line is the coordinator's own browser-test fix ("leaving or deleting drops the group
+from the caches"); only the `403` path is covered. One assertion on the existing delete/leave
+tests would close it.
+
+### F-L2 — Low. The validation boundaries are tested against the client's own constants
+
+`features/groups/validation.test.ts` writes `'A'.repeat(GROUP_NAME_MAX_RAW_CHARS)`, so mutation M9
+(40 → 400) stayed green. The point of this module is **parity with
+`server/src/constants/groupConfig.ts`**, and nothing enforces it. A literal `40`/`2`/`30` in at
+least one assertion per bound, with a comment naming the server constant, would.
+
+### F-L3 — Low. The create double-submit guard is untested
+
+M13 (remove `if (creating) return;`) stayed green. Harmless today — `disabled={creating}` catches
+real taps, and I measured 1 `POST` for 3 rapid clicks — but the belt-and-braces guard can be
+deleted silently.
+
+### F-L4 — Low. `dropGroupFromCaches` and `groupDetailCache.write` are read-modify-write, outside the write chain
+
+`lib/offline/store.ts` serialises `writeCache` per document (`writeChains`), but the
+`readCache → mutate → writeCache` sequences in `caches.ts` are not inside that chain, so two
+concurrent mutations of the `group-detail` document are last-writer-wins: a revalidation that
+started before a drop can write the group back. Narrow (the drop only runs after a request has
+already failed, and the next refresh self-heals), and **pre-existing in shape** — `productCache`'s
+LRU write has the same structure. Recorded, not asked for.
+
+### F-L5 — Low. Server validator copy reaches the user verbatim for `invalid_field`
+
+`formatGroupError` falls through to `formatApiError`, which forwards the server message for a
+generic 4xx. The reachable case is a control character in a group name or display name (the client
+mirrors length but not `containsControlCharacters`), which renders as *"name must not contain
+control characters"* — lowercase, developer-voiced. Either mirror the rule client-side or give the
+validator user-facing copy.
+
+### F-L6 — Low. `groups-offline` copy is wrong after a group is dropped
+
+After `dropGroupFromCaches` empties the list, an offline Groups tab reads *"You're offline and
+haven't opened Groups on this device yet."* — the user has. Observed in the `403` probe. The state
+is "offline, and you're in no groups", which deserves its own sentence.
+
+### F-L7 — Nit. Expo-sample leftovers remain
+
+`components/hello-wave.tsx` and `assets/images/partial-react-logo.png` are unreferenced
+(`grep` over `.ts`/`.tsx`/`.json`/`.md` finds no importer). The implementer flagged them as
+out-of-scope rather than deleting them silently — correct call; recording so they are not
+forgotten. Everything the Explore screen itself used (`explore.tsx`, `collapsible.tsx`,
+`external-link.tsx`, `parallax-scroll-view.tsx`, the `react-logo` assets) is gone and nothing
+references it.
+
+### F-I1 — Informational. A pre-existing cross-user cache window, not introduced here
+
+`SessionProvider` calls `setActiveCacheUser(B)` before React re-renders with B's session, so an
+in-flight request for A that resolves inside that gap writes A's payload into B's namespace
+(`useCachedResource`'s generation counter only bumps once the key changes). This affects every
+cached resource (ratings, categories, products), not just groups, and I could not provoke it
+through the UI — signing out and in as a second user never leaked A's group. Recorded as a
+pattern-level observation for whoever owns `use-cached-resource.ts`.
+
+### F-I2 — Informational. Deep-linking to `/(auth)/signup` mounts the tabs underneath
+
+This is what F0-a tripped over and it still happens — opening `/(auth)/signup` directly leaves a
+hidden second `home-screen` in the tree after sign-up. Pre-existing, unrelated to groups, no user
+impact found (one visible copy), and the spec now avoids it by going through the login screen.
+Worth a look when someone next touches `app/_layout.tsx`'s redirect.
+
+## Design & usability
+
+Screenshots taken at 412×915 and 320×568, light and dark, of: the guest gate, the empty list, the
+populated list, the create/join/display-name forms, the create-form error, the detail screen as
+admin and as plain member, the rename state, a 100-member group with long names, and the
+"no longer in this group" state (48 images under `/tmp/p6002b/shots/`). Dark mode is clean
+throughout, touch targets are 44 px, and nothing is clipped at 320 px except as noted. These are
+proposals, not blockers.
+
+1. **Member rows break words at 320 px.** With two action links on the row, the name column is
+   squeezed hard enough to hyphenate mid-word ("Bartholome / w Maximilian"). On a narrow screen the
+   actions want to wrap to their own line under the name, or collapse into one "…" menu.
+2. **"Remove admin" and "Remove" sit side by side, 14 px apart, and one is destructive.** Removing
+   someone's admin rights and removing them from the group read almost identically and are one
+   mis-tap apart. An overflow menu, or putting "Remove" behind the row rather than beside the
+   other link, would make the dangerous one harder to hit by accident.
+3. **Nothing says what a group currently *does*.** The copy is scrupulously honest — no screen
+   claims members can see each other's ratings (asserted by a test, and I re-read every string) —
+   but the flip side is that a user who creates a group and invites someone is never told that
+   sharing isn't built yet. One line on the detail screen ("Sharing ratings with a group is coming
+   soon — for now this is just who's in it.") would stop that being a silent disappointment.
+4. **The display-name step appears with no explanation of why.** It replaces the whole tab the
+   instant "Create group" is tapped. A clause tying it to the action ("Before you create a group,
+   pick a name the others will see") would make it feel like a step rather than an interruption.
+5. **"Delete group for everyone" is unstyled red text under a bordered "Leave group" button.** The
+   more destructive action is the less prominent one — defensible, but it currently reads as a
+   caption rather than a control.
+6. **A plain member has no way to invite anyone and no explanation.** The "ask an admin for the
+   code" line lives on the join form, where someone already in the group will never see it.
+7. **Android hardware back is not handled while a form is open.** `mode` is component state with
+   no `BackHandler`, so back exits the tab (and, on web, loses what was typed) rather than closing
+   the form. The same shape as `add-custom-product.tsx`, so this is a convention question rather
+   than a regression.
+8. **Accessibility: the member-row actions have no per-member label.** Three identical "Remove"
+   buttons; a screen reader hears "Remove" with no idea whose membership. `accessibilityLabel=
+   {`Remove ${member.username}`}` (and the same for Make/Remove admin) is a one-line fix.
+   `Rename` is the only control in the diff that sets an `accessibilityRole`/`accessibilityLabel`.
+9. Font scaling at 2.0 could **not** be exercised — RN-web renders fixed px and ignores the
+   browser's font-size setting, so this needs a native/Maestro pass. Judged from the code instead:
+   no fixed heights on text containers, `minHeight: 44` rather than `height`, and the compaction
+   hook is skipped above 1.3×, so nothing looks structurally at risk.
+
+## Acceptance criteria
+
+Ticked in `FEATURES.md` by this review (Slice B scope only):
+
+- **Creating or joining without a display name prompts for one first and stores it on
+  `User.username`** — executed end to end in a browser (proactive `GET /api/users/me` → prompt →
+  `PATCH` → the original action resumes with the typed value intact), plus the defensive
+  `409 username_required` path in `groups.test.tsx`.
+- **Group reads render from cache offline with the offline indicator; group writes report being
+  offline and are not queued** — executed: both offline indicators, both nothing-cached states,
+  offline copy on create and join, and zero replayed `POST`s after reconnecting.
+
+Deliberately left unticked: every `autoShare`/`RatingShare`/activity/summary criterion (Slice C/D,
+no code exists), and *"`GET /api/ratings/product/:productId` no longer exists; no endpoint returns
+another user's identity alongside their rating outside a shared group context"* — the endpoint is
+gone, but the second clause only becomes meaningful once Slice C exists, so the slice that
+completes it should tick it.
+
+## Documentation
+
+`CLAUDE.md`'s `(app)` route list, `features/` bullet list and a new "Groups — frontend
+(TICKET-P6-002 Slice B)" paragraph were added by this review, corrected to the shipped code
+(`dismissTo`, no cache-schema bump, the two hooks and two cache documents).
+`docs/architecture/frontend.md#groups--membership-ticket-p6-002-slice-b` is accurate against the
+code as shipped — I checked every claim in it, including the `code?`-optional-key reasoning, the
+`isAdmin && group.code` gate, the `runAction`-refreshes-on-failure behaviour and the cache
+replace-not-merge property. One cosmetic slip: it writes the navigation as
+`router.push('/(app)/group/[id]', { id })` where the code uses the object form. `data.md`'s
+right-of-access row is correctly updated for Slice A's `GET /api/users/me`. **No ADR and no Bruno
+change is needed** — Slice B adds no endpoint and makes no architectural choice Slice A and
+ADR 0006 did not already make.
+
+## Open questions
+
+1. **F-M2** — should the focus refresh be throttled, or should `GET /api/groups` get its own
+   limiter instead of sharing `userLimiter`'s 60? This is a product/ops call, not a bug.
+2. **Design items 3 and 6** — does the owner want an explicit "sharing isn't built yet" line now,
+   or is silence preferable until Slice C/D lands?
+
+## Slice B — follow-up to the review (coordinator, 2026-12-25)
+
+- **F-M1:** the member fixture keeps `code`, so removing the `isAdmin` guard turns the test red.
+- **F-M2:** coming back to the tab reloads only when the list is older than a minute or a group was changed
+  (`invalidateMyGroups`). No server change.
+- Per-member accessibility labels; member actions wrap below the name on narrow screens and sit further apart;
+  Android's back button closes an open form.
+- Left as they are: F-L1 to F-L7 and the other design notes. Sharing arrives with slices C and D.
+
+## Slice B — reviewer re-check of the follow-up — 2026-12-25
+
+**Verdict: `PASS`.** Range re-checked: `b77723c..d28be07` (one commit). Matrix at `d28be07`:
+`typecheck` 0 · `npx eslint .` 0 errors (same single pre-existing warning) · `npm test`
+**62 suites / 780 tests, all pass** · `npm run test:e2e` against a reviewer-built web server on
+`:8098` **13/13 pass**.
+
+- **F-M1 — fixed, and the fix is load-bearing.** The fixture now keeps `code` on the `MEMBER`
+  payload, and re-running the original mutation (delete `isAdmin &&`) turns the suite red:
+  `CAUGHT | M4 invite code shown to a member | 1 failed, 23 passed`. It was green before.
+- **F-M2 — fixed; measured in a browser, not just unit-tested.** 8 idle Home↔Groups round-trips
+  now cost **0** extra `GET /api/groups` (was 8). A kick invalidates and the next visit to the tab
+  reloads (`1 → 2`). Leaving drops the group and the stale "4 members" row does not come back.
+  Switching users still loads the new user's list and never shows the previous one — the
+  module-level `loadedAt` is not a leak, because a changed `userId` re-keys `useCachedResource`
+  and refetches on mount regardless of freshness. A failed fetch does not mark the list fresh.
+  Both directions of the gate are covered by new tests (mutations N1 "always refetch" and N2
+  "never stale" both caught).
+- **Android back — fixed for native, correctly inert elsewhere.** The listener is registered only
+  while a form is open (asserted: not called in list mode) and only while the tab is focused, and
+  it is removed on cleanup; both mutations caught (N5 remove the handler, N6 return `false`
+  instead of swallowing). Native could not be exercised here — on web `BackHandler` is a no-op, so
+  browser back still leaves the tab, and no console error surfaced when a form opened.
+- **Member rows at 320 and 412 px — fixed.** `flexWrap` + `flexBasis: 150` puts the actions on
+  their own line at 320 px, so "Bartholomew Maximilian" no longer hyphenates mid-word; at 412 px
+  names wrap at word boundaries with the actions still inline. The gap between "Remove admin" and
+  "Remove" is 24 px (was 14). Screenshots: `f3-members-320x568.png`, `f3-members-412x915.png`.
+- **Per-member accessibility labels — present** on make-admin, remove-admin and kick, each naming
+  the member and falling back to "this member" for a null username.
+
+Residual, all Low and none blocking (no fix requested):
+
+- The `invalidateMyGroups()` **call sites** are untested — removing it from `runAction` (N3) or
+  from `closeGoneGroup` (N4) leaves 47 tests green. Both were verified behaviourally in a browser.
+  Same family as F-L1.
+- The new accessibility labels have no assertion (N7 — flattening the kick label back to "Remove"
+  stays green).
+- An offline user whose list was fetched less than a minute ago no longer re-attempts on a tab
+  return, so the stale list shows with no offline indicator for up to 60 s. That is the intended
+  trade and the 30 s reconnect poll still covers the case once a revalidation has failed.
+
+F-L1 to F-L7 and the other design notes are untouched by this commit, as the follow-up says.
