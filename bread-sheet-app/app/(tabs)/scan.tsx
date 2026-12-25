@@ -2,6 +2,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { isValidBarcode, sanitizeBarcodeInput } from '@/features/products/barcode';
@@ -38,7 +39,8 @@ export default function ScanScreen() {
   const [permission, requestPermission, recheckPermission] = useCameraPermissions();
   const router = useRouter();
 
-  const { width, height, windowClass, isLandscape } = useWindowClass();
+  const { width, height, windowClass, isLandscape, useSideRail } = useWindowClass();
+  const insets = useSafeAreaInsets();
   const isCompact = windowClass === 'compact';
   const shorterSide = Math.min(width, height);
   const viewfinderSize = isCompact
@@ -328,7 +330,12 @@ export default function ScanScreen() {
       */}
       <View
         testID="scan-bottom-controls"
-        style={[styles.bottomControls, controlsBesideFrame && styles.controlsBesideFrame]}
+        style={[
+          styles.bottomControls,
+          // Without the bottom tab bar the controls sit right above the system bar.
+          { bottom: 14 + (useSideRail ? insets.bottom : 0) },
+          controlsBesideFrame && styles.controlsBesideFrame,
+        ]}
       >
         <TouchableOpacity
           testID="scan-torch"
@@ -451,7 +458,6 @@ const styles = StyleSheet.create({
   // column, same as the manual-entry buttons it sits above.
   bottomControls: {
     ...StyleSheet.absoluteFill,
-    bottom: 14,
     right: 0,
     justifyContent: 'flex-end',
     alignItems: 'center',

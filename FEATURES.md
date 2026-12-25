@@ -2004,28 +2004,28 @@ can't be queried reliably): compact <600dp, medium 600–839dp, expanded ≥840d
 postures are explicitly out of scope.
 **Implementation:** see `docs/architecture/frontend.md` § Responsive Layouts.
 **Acceptance Criteria:**
-- [ ] At <600dp window width every touched screen is pixel-identical to its pre-ticket layout (no new
+- [x] At <600dp window width every touched screen is pixel-identical to its pre-ticket layout (no new
       margins/padding from a no-op `CenteredColumn`/unselected grid column count).
-- [ ] Home, search results, the groups list and custom-product search lay out as up to three columns when each
+- [x] Home, search results, the groups list and custom-product search lay out as up to three columns when each
       card gets at least 280dp, inside a width-capped centred column.
-- [ ] From 720dp the product screen shows photo+details and the rating form side by side.
-- [ ] At ≥840dp the group detail screen shows the members list and the admin panel (invite code,
+- [x] From 720dp the product screen shows photo+details and the rating form side by side.
+- [x] At ≥840dp the group detail screen shows the members list and the admin panel (invite code,
       leave/delete) side by side.
-- [ ] Every form screen (auth, account, add/edit product, add-custom-product's create mode,
+- [x] Every form screen (auth, account, add/edit product, add-custom-product's create mode,
       manage-categories, groups' create/join/display-name modes) renders as one centred column capped at
       560dp from medium up.
-- [ ] Every modal sheet (manual-barcode, add-choice, category-picker) renders as a centred dialog capped at
+- [x] Every modal sheet (manual-barcode, add-choice, category-picker) renders as a centred dialog capped at
       480dp from medium up, instead of a full-width bottom sheet.
-- [ ] Navigation moves from bottom tabs to a side rail at ≥600dp, and the rail does not consume an
+- [x] Navigation moves from bottom tabs to a side rail at ≥600dp, and the rail does not consume an
       unreasonable share of the window (not the 360dp Material permanent-drawer default).
-- [ ] The scan frame sizes off the window's shorter side, and in a landscape, non-compact window the
+- [x] The scan frame sizes off the window's shorter side, and in a landscape, non-compact window the
       torch/manual-entry controls sit beside the frame rather than below it.
-- [ ] Resizing the window across the 600dp boundary mid-session (the fold/unfold case) never remounts a
+- [x] Resizing the window across the 600dp boundary mid-session (the fold/unfold case) never remounts a
       screen: a typed Home search query and a half-typed, unsubmitted value in an open sheet both survive
       a compact → medium → compact round trip, proven end-to-end by a Playwright spec
       (`e2e/responsive-resize.spec.ts`) that resizes the browser window mid-test.
-- [ ] On a real Android build, folding keeps the open screen and half-entered data, and nothing is cut off.
-- [ ] `npm run lint`, `npx tsc --noEmit`, `npm test` and `npm run test:e2e` all pass in `bread-sheet-app/`.
+- [x] On a real Android build, folding keeps the open screen and half-entered data, and nothing is cut off.
+- [x] `npm run lint`, `npx tsc --noEmit`, `npm test` and `npm run test:e2e` all pass in `bread-sheet-app/`.
 
 # Future Plans and Ideas
 
