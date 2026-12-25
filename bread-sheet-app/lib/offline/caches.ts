@@ -1,10 +1,10 @@
-import type { RatingEntry } from '@/features/ratings/types';
+import type { RatingEntry, RatingsSummary } from '@/features/ratings/types';
 import type { ProductDetail } from '@/features/products/types';
 import type { RatingCategory, UserCategory } from '@/features/categories/types';
 import type { CategoryFilterSelection } from '@/features/categories/filter';
-import type { GroupDetail, GroupSummary } from '@/features/groups/types';
+import type { GroupActivity, GroupDetail, GroupSummary } from '@/features/groups/types';
 
-import { getActiveCacheUser, peekCache, readCache, writeCache } from './store';
+import { getActiveCacheUser, peekCache, readCache, removeCache, writeCache } from './store';
 
 /**
  * The three read caches Phase 8 keeps on disk (P8-002), expressed as
@@ -394,6 +394,7 @@ export function groupDetailCache(id: string): ResourceCache<GroupDetail> {
  * caller can no longer open.
  */
 export async function dropGroupFromCaches(id: string): Promise<void> {
+  await removeCache(activityKey(id));
   const detailDoc = (await readCache<GroupDetailDoc>(GROUP_DETAIL_DOC)) ?? EMPTY_GROUP_DETAIL_DOC;
   if (id in detailDoc.byId) {
     const rest = { ...detailDoc.byId };
@@ -405,3 +406,15 @@ export async function dropGroupFromCaches(id: string): Promise<void> {
     await writeCache(GROUPS_DOC, list.filter((g) => g.id !== id));
   }
 }
+
+const activityKey = (id: string) => `group-activity-${id}`;
+const summaryKey = (id: string) => `ratings-summary-${id}`;
+
+function sharingCache<T>(name: string): ResourceCache<T> {
+  return { peek: () => peekCache<T>(name), read: () => readCache<T>(name),
+    write: (data) => writeCache(name, data) };
+}
+
+export const groupActivityCache = (id: string) => sharingCache<GroupActivity>(activityKey(id));
+export const ratingsSummaryCache = (id: string) => sharingCache<RatingsSummary>(summaryKey(id));
+export const dropRatingsSummary = (id: string) => removeCache(summaryKey(id));

@@ -206,7 +206,7 @@ describe('GroupsScreen — create group', () => {
     // the POST resolved, is what keeps that tail from straggling into the next
     // test's render (RNTL's overlapping-act()/empty-tree failure otherwise).
     await waitFor(() =>
-      expect(mockRouter.push).toHaveBeenCalledWith({ pathname: '/(app)/group/[id]', params: { id: 'new-g' } }),
+      expect(mockRouter.push).toHaveBeenCalledWith({ pathname: '/(app)/group/[id]', params: { id: 'new-g', section: 'sharing' } }),
     );
   });
 
@@ -319,7 +319,7 @@ describe('GroupsScreen — join with code', () => {
     // Same reasoning as the create-group test above — wait on the navigation
     // itself so `refresh()`'s tail can't straggle into the next test.
     await waitFor(() =>
-      expect(mockRouter.push).toHaveBeenCalledWith({ pathname: '/(app)/group/[id]', params: { id: 'joined-g' } }),
+      expect(mockRouter.push).toHaveBeenCalledWith({ pathname: '/(app)/group/[id]', params: { id: 'joined-g', section: 'sharing' } }),
     );
   });
 

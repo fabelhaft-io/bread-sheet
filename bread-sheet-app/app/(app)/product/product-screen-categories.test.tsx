@@ -91,6 +91,8 @@ function mockLoad(options: {
 }) {
   const { product = PRODUCT, ratings = [], categories = [] } = options;
   mockApiGet.mockImplementation((path: string) => {
+    if (path === '/api/groups') return Promise.resolve([]);
+    if (path.endsWith('/ratings/summary')) return Promise.resolve({ mine: null, global: null, groups: [] });
     if (path.startsWith('/api/users/me/ratings')) return Promise.resolve(ratings);
     if (path.startsWith('/api/users/me/categories')) return Promise.resolve(categories);
     return Promise.resolve(product);

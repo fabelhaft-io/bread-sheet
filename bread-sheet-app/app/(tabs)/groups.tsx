@@ -33,9 +33,7 @@ import { formatApiError } from '@/lib/format-error';
  * TICKET-P6-002 Slice B — the Groups tab (was the Expo sample "Explore" tab).
  * Lists the caller's own groups; "Create group" and "Join with code" are
  * inline forms, not modals, following `add-custom-product.tsx`'s
- * mode-switching convention. Sharing (`autoShare`, activity, "My sharing") is
- * Slice C/D and does not exist here — this screen only ever talks about
- * membership.
+ * mode-switching convention. New memberships open on My sharing.
  *
  * Creating or joining without a display name (`User.username`) is gated
  * behind a `display-name` step: the server's own `409 username_required` is
@@ -155,8 +153,8 @@ export default function GroupsScreen() {
     }
   };
 
-  const goToGroup = (id: string) => {
-    router.push({ pathname: '/(app)/group/[id]', params: { id } });
+  const goToGroup = (id: string, section?: 'sharing') => {
+    router.push({ pathname: '/(app)/group/[id]', params: section ? { id, section } : { id } });
   };
 
   const submitCreate = async () => {
@@ -172,7 +170,7 @@ export default function GroupsScreen() {
       const result = await createGroup(validation.name);
       await refresh();
       setMode('list');
-      goToGroup(result.group.id);
+      goToGroup(result.group.id, 'sharing');
     } catch (err) {
       if (isUsernameRequired(err)) {
         pendingIntent.current = { kind: 'create', value: validation.name };
@@ -199,7 +197,7 @@ export default function GroupsScreen() {
       const result = await joinGroup(validation.code);
       await refresh();
       setMode('list');
-      goToGroup(result.group.id);
+      goToGroup(result.group.id, 'sharing');
     } catch (err) {
       if (isUsernameRequired(err)) {
         pendingIntent.current = { kind: 'join', value: validation.code };

@@ -41,6 +41,7 @@ export interface OutboxRating {
    */
   categoryId?: string | null;
   seedSlug?: string;
+  shareGroupIds?: string[];
   /** Epoch millis the user submitted; preserved across collapses. */
   queuedAt: number;
   attempts: number;
@@ -86,7 +87,8 @@ function sameIntent(a: OutboxRating, b: OutboxRating): boolean {
     a.taste === b.taste &&
     a.comment === b.comment &&
     a.categoryId === b.categoryId &&
-    a.seedSlug === b.seedSlug
+    a.seedSlug === b.seedSlug &&
+    JSON.stringify(a.shareGroupIds) === JSON.stringify(b.shareGroupIds)
   );
 }
 
@@ -120,6 +122,7 @@ export async function enqueueRating(input: {
   comment: string | null;
   categoryId?: string | null;
   seedSlug?: string;
+  shareGroupIds?: string[];
 }): Promise<OutboxRating[]> {
   const queue = await readOutbox();
   const previous = queue.find((item) => item.productId === input.productId);
@@ -129,6 +132,7 @@ export async function enqueueRating(input: {
     comment: input.comment,
     categoryId: input.categoryId,
     seedSlug: input.seedSlug,
+    shareGroupIds: input.shareGroupIds ?? previous?.shareGroupIds,
     queuedAt: previous?.queuedAt ?? Date.now(),
     attempts: 0,
     nextAttemptAt: 0,
@@ -172,6 +176,7 @@ async function runFlush(flushUserId: string): Promise<FlushResult> {
         comment: item.comment ?? undefined,
         categoryId: item.categoryId,
         seedSlug: item.seedSlug,
+        ...(item.shareGroupIds !== undefined && { shareGroupIds: item.shareGroupIds }),
       }, { expectedUserId: flushUserId });
       synced.push(item.productId);
       outcomes.set(item.productId, { kind: 'synced' });

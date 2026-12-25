@@ -83,6 +83,8 @@ function signIn(anonymous = false, id = 'u1') {
 
 function mockProduct(product: unknown) {
   mockApiGet.mockImplementation((path: string) => {
+    if (path === '/api/groups') return Promise.resolve([]);
+    if (path.endsWith('/ratings/summary')) return Promise.resolve({ mine: null, global: null, groups: [] });
     if (path.startsWith('/api/ratings/me/')) {
       return Promise.reject(new Error('No rating yet'));
     }

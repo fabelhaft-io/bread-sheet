@@ -2,6 +2,8 @@ import { api } from '@/lib/api';
 
 import type {
   CreateGroupResult,
+  GroupActivity,
+  ShareSettings,
   GroupDetail,
   GroupMemberView,
   GroupRole,
@@ -82,4 +84,23 @@ export function changeMemberRole(id: string, userId: string, role: GroupRole) {
 /** Admin-only; the previous code stops resolving immediately. */
 export function regenerateInviteCode(id: string) {
   return api.post<RegenerateCodeResult>(`/api/groups/${encodeURIComponent(id)}/code/regenerate`, {});
+}
+
+export function getGroupActivity(id: string, cursor?: string) {
+  return api.get<GroupActivity>(`/api/groups/${id}/activity${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+}
+
+export function updateShareSettings(id: string, settings: ShareSettings) {
+  return api.patch<ShareSettings>(`/api/groups/${id}/share-settings`, settings);
+}
+
+export type ShareSelection = { mode: 'ALL' } | { mode: 'CATEGORIES'; categories: string[] }
+  | { mode: 'SELECTED'; ratingIds: string[] };
+
+export function shareRatings(id: string, selection: ShareSelection) {
+  return api.put<{ sharedCount: number }>(`/api/groups/${id}/shares`, selection);
+}
+
+export function unshareRating(id: string, ratingId: string) {
+  return api.delete<void>(`/api/groups/${id}/shares/${ratingId}`);
 }
