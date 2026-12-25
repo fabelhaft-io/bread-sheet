@@ -219,3 +219,29 @@ Ticked only where executed:
    a plain object thrown by a future version?
 3. Should the copy say "Nothing was deleted." (design note above)? It is the one thing the user asked
    about when this bug was found.
+
+---
+
+## Reviewer re-check — fix cycle 1 — **PASS** (2026-12-25)
+
+**Re-reviewed:** `e0fafa5..6a739b0` (one commit, `test(P9-016): cover the failed sign-out message; say
+nothing was deleted`). Deltas only.
+
+**Matrix at `6a739b0`:** `npm run typecheck` 0 · `npx eslint .` 0 (same pre-existing warning) ·
+`npm test` 0 — **51 suites / 605 tests** (was 603).
+
+- **F1 fixed.** `profile.test.tsx` now drives the failure branch on both platforms, and all three ways
+  of breaking it are caught: deleting the web branch (1 failed), never showing the error at all
+  (2 failed), and using `Alert` instead of `window.alert` on web (1 failed). That last one is the
+  valuable case — it is the mistake the comment exists to prevent, and the test distinguishes it.
+  `Platform.OS` is restored in `afterEach`.
+- **F2 fixed.** `CLAUDE.md:75` now states the conditional rule and says why.
+- **Wording.** Both constants now read "You're still signed in **and nothing was deleted**", which is
+  the one fact a guest who just confirmed "you will lose all your guest data" needs. Note the new
+  screen test asserts a stand-in message rather than the constants, and `index.test.ts` compares them
+  by identity, so a future wording change is not pinned either way — fine, and not worth a test.
+
+**Criteria:** 4 is now **ticked** (executed on both platforms). 1 stays unticked: "still signed in",
+"nothing deleted" and "told why" are all proven, but "the rating is sent after reconnecting" has been
+verified only as a separate mechanism (the pre-existing outbox flush), never executed as one scenario
+on this branch, which carries no P9-013 poll.
