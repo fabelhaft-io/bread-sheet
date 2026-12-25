@@ -669,6 +669,7 @@ export default function HomeScreen() {
     isOffline: searchOffline,
     error: searchError,
     loadMore: searchLoadMore,
+    hasSettled: searchHasSettled,
   } = useProductSearch(searchQuery, searchScope === 'all');
 
   const handleScroll = useCallback(
@@ -928,13 +929,58 @@ export default function HomeScreen() {
               message={formatApiError(searchError, 'Could not search products.')}
               color={colors.icon}
             />
+          ) : !searchHasSettled ? (
+            // The debounce window after a keystroke: `searchLoading` has
+            // gone back to `false` already but the request for *this* query
+            // hasn't been sent yet, so `searchResults` is still whatever the
+            // previous query left behind. Showing the spinner here (same as
+            // `searchLoading` above) rather than falling through to "no
+            // results" / the results list is what keeps the "Add" CTA below
+            // from ever appearing against a stale or not-yet-settled search
+            // (TICKET-P9-015 — mirrors the add-custom-product screen's own
+            // `hasSettled` gate, review finding F1).
+            <View style={[styles.loadingRow, compact && compactStyles.loadingRow]}>
+              <ActivityIndicator size="small" color={colors.tint} />
+            </View>
           ) : searchResults.length === 0 ? (
-            <EmptyState
-              testID="home-search-empty"
-              icon="🤷"
-              message={`No products found for “${trimmedQuery}”.`}
-              color={colors.icon}
-            />
+            <View testID="home-search-empty">
+              <EmptyState
+                icon="🤷"
+                message={`No products found for “${trimmedQuery}”.`}
+                color={colors.icon}
+              />
+              {/*
+                TICKET-P9-015 — offer a next step rather than a dead end.
+                Gated on `searchHasSettled` (guaranteed true in this branch)
+                and never shown offline/on error, since those have their own
+                branches above this one.
+              */}
+              <View style={[styles.noResultsActions, compact && compactStyles.noResultsActions]}>
+                <TouchableOpacity
+                  testID="home-search-add-custom"
+                  style={[styles.noResultsButton, { borderColor: colors.tint }]}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/(app)/add-custom-product',
+                      params: { query: trimmedQuery },
+                    })
+                  }
+                >
+                  <Text style={[styles.noResultsButtonText, { color: colors.tint }]}>
+                    Add “{trimmedQuery}”
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  testID="home-search-scan-barcode"
+                  style={styles.noResultsSecondary}
+                  onPress={() => setManualVisible(true)}
+                >
+                  <Text style={[styles.noResultsSecondaryText, { color: colors.icon }]}>
+                    Scan or enter a barcode
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
           ) : (
             <>
               {searchResults.map((result) => (
@@ -1059,6 +1105,32 @@ const styles = StyleSheet.create({
   bottomPad: {
     height: 32,
   },
+  // TICKET-P9-015 — the "All products: no results" next-step actions.
+  noResultsActions: {
+    marginHorizontal: 16,
+    marginTop: 4,
+    gap: 8,
+    alignItems: 'center',
+  },
+  noResultsButton: {
+    alignSelf: 'stretch',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  noResultsButtonText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  noResultsSecondary: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  noResultsSecondaryText: {
+    fontSize: 14,
+    fontWeight: '500',
+  },
 });
 
 /**
@@ -1080,6 +1152,9 @@ const compactStyles = StyleSheet.create({
     height: SPACING_COMPACT.screenBottom,
   },
   searchContainer: {
+    marginTop: SPACING_COMPACT.tightGap,
+  },
+  noResultsActions: {
     marginTop: SPACING_COMPACT.tightGap,
   },
 });

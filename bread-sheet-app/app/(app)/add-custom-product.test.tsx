@@ -15,9 +15,11 @@ import { searchProducts } from '@/features/search/api';
 
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), setParams: jest.fn() };
 const mockUseSession = jest.fn();
+const mockUseLocalSearchParams = jest.fn(() => ({}) as { query?: string });
 
 jest.mock('expo-router', () => ({
   useRouter: () => mockRouter,
+  useLocalSearchParams: () => mockUseLocalSearchParams(),
 }));
 
 jest.mock('@/hooks/use-session', () => ({
@@ -110,6 +112,44 @@ describe('AddCustomProductScreen', () => {
     const { getByTestId, queryByTestId } = await render(<AddCustomProductScreen />);
     await typeAndSettle(getByTestId, 'n');
     expect(queryByTestId('custom-product-create')).toBeNull();
+  });
+
+  // TICKET-P9-015 — arriving from Home's "All products: no results" state
+  // with `?query=<text>` pre-fills the search box instead of making the user
+  // retype it, consumed once (same pattern as P6-007's `focusRating` and
+  // P6-008's `focusSearch`).
+  describe('the `query` param hand-off (TICKET-P9-015)', () => {
+    it('pre-fills the search box from the param and clears it, exactly once', async () => {
+      let params: { query?: string } = { query: 'negroni' };
+      mockUseLocalSearchParams.mockImplementation(() => params);
+      mockRouter.setParams.mockImplementation((updates: Record<string, string | undefined>) => {
+        params = { ...params, ...updates };
+      });
+
+      const { getByTestId, rerender } = await render(<AddCustomProductScreen />);
+      expect(getByTestId('custom-product-search-input').props.value).toBe('negroni');
+      expect(mockRouter.setParams).toHaveBeenCalledTimes(1);
+      expect(mockRouter.setParams).toHaveBeenCalledWith({ query: undefined });
+      expect(params.query).toBeUndefined();
+
+      await rerender(<AddCustomProductScreen />);
+      expect(mockRouter.setParams).toHaveBeenCalledTimes(1);
+    });
+
+    it('trims the param and clamps it to the 80-char custom-product name cap', async () => {
+      const raw = '  ' + 'x'.repeat(90) + '  ';
+      mockUseLocalSearchParams.mockReturnValue({ query: raw });
+
+      const { getByTestId } = await render(<AddCustomProductScreen />);
+      expect(getByTestId('custom-product-search-input').props.value).toBe('x'.repeat(80));
+    });
+
+    it('does not touch the search box when there is no query param', async () => {
+      mockUseLocalSearchParams.mockReturnValue({});
+      const { getByTestId } = await render(<AddCustomProductScreen />);
+      expect(getByTestId('custom-product-search-input').props.value).toBe('');
+      expect(mockRouter.setParams).not.toHaveBeenCalled();
+    });
   });
 
   it('offers "Create \'<query>\'" once the query is searchable and results have loaded', async () => {
