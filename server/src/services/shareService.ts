@@ -1,6 +1,7 @@
 import prisma from '../db.js';
 import { Prisma } from '../generated/prisma_client/client.js';
 import { assertActingMember, lockGroupMembership } from './groupService.js';
+import { resolveImageUrl } from './imageService.js';
 import { INVISIBLE_PRODUCT_STATUS } from './productVisibility.js';
 import { assertOwnCategoryIds } from './autoShareValidation.js';
 import { isValidUuid } from '../validators/idValidator.js';
@@ -20,12 +21,22 @@ export async function evaluateAutoShareOnCreate(
   userId: string,
   ratingId: string,
   categoryId: string | null,
+  shareGroupIds?: string[],
 ): Promise<void> {
+  if (shareGroupIds?.length === 0) return;
+
+  const candidateFilter = shareGroupIds
+    ? Prisma.sql`"groupId" IN (${Prisma.join(shareGroupIds)})`
+    : Prisma.sql`"autoShare" <> 'NONE'`;
+  const policyFilter = shareGroupIds ? Prisma.empty : Prisma.sql`
+    AND ("autoShare" = 'ALL'
+      OR ("autoShare" = 'CATEGORIES' AND ${categoryId} = ANY("autoShareCategories")))
+  `;
   // Match group deletion's lock order: group rows first, then memberships.
   const groups = await tx.$queryRaw<{ id: string }[]>`
     SELECT g.id FROM "Group" g
     WHERE g.id IN (
-      SELECT "groupId" FROM "GroupMember" WHERE "userId" = ${userId} AND "autoShare" <> 'NONE'
+      SELECT "groupId" FROM "GroupMember" WHERE "userId" = ${userId} AND ${candidateFilter}
     )
     ORDER BY g.id FOR KEY SHARE
   `;
@@ -35,8 +46,7 @@ export async function evaluateAutoShareOnCreate(
     WITH memberships AS (
       SELECT "groupId" FROM "GroupMember"
       WHERE "userId" = ${userId} AND "groupId" IN (${Prisma.join(groups.map(({ id }) => id))})
-        AND ("autoShare" = 'ALL'
-          OR ("autoShare" = 'CATEGORIES' AND ${categoryId} = ANY("autoShareCategories")))
+        ${policyFilter}
       FOR KEY SHARE
     )
     INSERT INTO "RatingShare" (id, "ratingId", "groupId")
@@ -246,7 +256,7 @@ export async function getGroupActivity(groupId: string, rawCursor: unknown): Pro
     taste: row.taste,
     comment: row.comment,
     username: row.username,
-    product: { id: row.productId, kind: row.kind, name: row.name, brand: row.brand, image: row.image },
+    product: { id: row.productId, kind: row.kind, name: row.name, brand: row.brand, image: resolveImageUrl(row.image) },
   }));
 
   let nextCursor: string | null = null;

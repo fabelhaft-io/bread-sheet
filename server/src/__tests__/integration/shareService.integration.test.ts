@@ -4,9 +4,10 @@ import { hasIntegrationDbEnv } from './dbTestEnv.js';
 import { loadIntegrationDb, fixtureToken } from './testHarness.js';
 import type { AuthRequest } from '../../middlewares/authMiddleware.js';
 
-describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — real Postgres', () => {
+describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002) — real Postgres', () => {
   let prisma: Awaited<ReturnType<typeof loadIntegrationDb>>;
   let createRating: typeof import('../../controllers/ratingController.js')['createRating'];
+  let getMyRatings: typeof import('../../controllers/ratingController.js')['getMyRatings'];
   let createGroup: typeof import('../../services/groupService.js')['createGroup'];
   let joinGroup: typeof import('../../services/groupService.js')['joinGroup'];
   let leaveGroup: typeof import('../../services/groupService.js')['leaveGroup'];
@@ -28,7 +29,7 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
 
   beforeAll(async () => {
     prisma = await loadIntegrationDb();
-    ({ createRating } = await import('../../controllers/ratingController.js'));
+    ({ createRating, getMyRatings } = await import('../../controllers/ratingController.js'));
     ({ createGroup, joinGroup, leaveGroup, kickMember } = await import('../../services/groupService.js'));
     ({
       updateShareSettings,
@@ -50,32 +51,37 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     return prisma.user.create({ data: { username } });
   }
 
-  async function makeProduct(name: string) {
+  async function makeProduct(name: string, image?: string) {
     return prisma.product.create({
-      data: { kind: ProductKind.PACKAGED, name, status: ProductStatus.VERIFIED },
+      data: { kind: ProductKind.PACKAGED, name, image, status: ProductStatus.VERIFIED },
     });
   }
 
-  function invokeCreateRating(
+  function invokeCreateRating(userId: string, body: Record<string, unknown>, isAnonymous = false) {
+    return invokeRatingHandler<Record<string, unknown>>(createRating, userId, body, isAnonymous);
+  }
+
+  function invokeRatingHandler<T>(
+    handler: (req: AuthRequest, res: Response, next: NextFunction) => Promise<unknown>,
     userId: string,
-    body: Record<string, unknown>,
+    body?: Record<string, unknown>,
     isAnonymous = false,
   ) {
     const req = { user: { id: userId, isAnonymous }, body } as unknown as AuthRequest;
-    const captured: { status?: number; body?: Record<string, unknown> } = {};
+    const captured: { status?: number; body?: T } = {};
     const res = {
       status: (code: number) => {
         captured.status = code;
         return res;
       },
       json: (body: unknown) => {
-        captured.body = body as Record<string, unknown>;
+        captured.body = body as T;
       },
     } as unknown as Response;
     const next: NextFunction = (err) => {
       if (err) throw err;
     };
-    return Promise.resolve(createRating(req, res, next)).then(() => captured);
+    return handler(req, res, next).then(() => captured);
   }
 
   async function sharedGroupIds(ratingId: string): Promise<string[]> {
@@ -97,9 +103,80 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
 
     const res = await invokeCreateRating(admin.id, { productId: product.id, taste: 7 });
     expect(res.status).toBe(201);
-    const ratingId = res.body!.id as string;
+    expect(res.body!.sharedGroupIds).toEqual([groupAll.id]);
+    expect(res.body).not.toHaveProperty('shares');
+    expect(await sharedGroupIds(res.body!.id as string)).toEqual([groupAll.id]);
+  }, 30_000);
 
-    expect(await sharedGroupIds(ratingId)).toEqual([groupAll.id]);
+  test('rating history returns current shares on each of the caller’s ratings', async () => {
+    const user = await makeUser(`${tok}HistoryUser`);
+    const other = await makeUser(`${tok}HistoryOther`);
+    const group = await createGroup(user.id, `${tok}HistoryGroup`);
+    const product = await makeProduct(`${tok}HistoryProduct`);
+    const plain = await makeProduct(`${tok}HistoryPlain`);
+    const kept = await invokeCreateRating(user.id, { productId: product.id, taste: 7 });
+    const ratingId = kept.body!.id as string;
+    const unshared = await invokeCreateRating(user.id, { productId: plain.id, taste: 6 });
+    await invokeCreateRating(other.id, { productId: product.id, taste: 8 });
+    await bulkShare(group.id, user.id, { mode: 'SELECTED', ratingIds: [ratingId] });
+
+    const { body } = await invokeRatingHandler<Record<string, unknown>[]>(getMyRatings, user.id);
+    expect(body).toEqual([
+      expect.objectContaining({ id: unshared.body!.id, sharedGroupIds: [] }),
+      expect.objectContaining({ id: ratingId, sharedGroupIds: [group.id] }),
+    ]);
+    expect(body?.some((rating) => 'shares' in rating)).toBe(false);
+  }, 30_000);
+
+  test('an explicit selection replaces auto-share and silently ignores stale memberships', async () => {
+    const user = await makeUser(`${tok}SelectUser`);
+    const other = await makeUser(`${tok}SelectOther`);
+    await createGroup(user.id, `${tok}SelectAuto`, { autoShare: GroupAutoShare.ALL, autoShareCategories: [] });
+    const selected = await createGroup(user.id, `${tok}Selected`);
+    const left = await createGroup(other.id, `${tok}SelectLeft`);
+    await joinGroup(user.id, left.code);
+    await leaveGroup(left.id, user.id);
+    const gone = await createGroup(user.id, `${tok}SelectGone`);
+    await leaveGroup(gone.id, user.id);
+    const product = await makeProduct(`${tok}SelectProduct`);
+
+    const res = await invokeCreateRating(user.id, {
+      productId: product.id,
+      taste: 7,
+      shareGroupIds: [selected.id, selected.id.toUpperCase(), left.id, gone.id],
+    });
+    expect(res.status).toBe(201);
+    expect(res.body!.sharedGroupIds).toEqual([selected.id]);
+    expect(await sharedGroupIds(res.body!.id as string)).toEqual([selected.id]);
+  }, 30_000);
+
+  test('an empty selection opts out of all sharing on creation', async () => {
+    const user = await makeUser(`${tok}OptOutUser`);
+    await createGroup(user.id, `${tok}OptOutGroup`, { autoShare: GroupAutoShare.ALL, autoShareCategories: [] });
+    const product = await makeProduct(`${tok}OptOutProduct`);
+
+    const res = await invokeCreateRating(user.id, { productId: product.id, taste: 7, shareGroupIds: [] });
+    expect(res.status).toBe(201);
+    expect(res.body!.sharedGroupIds).toEqual([]);
+    expect(await sharedGroupIds(res.body!.id as string)).toEqual([]);
+  }, 30_000);
+
+  test('only the insert winner applies its selection when first saves overlap', async () => {
+    const user = await makeUser(`${tok}FirstSaveUser`);
+    const groups = await Promise.all([
+      createGroup(user.id, `${tok}FirstSaveA`),
+      createGroup(user.id, `${tok}FirstSaveB`),
+    ]);
+    const product = await makeProduct(`${tok}FirstSaveProduct`);
+
+    const results = await Promise.all(groups.map(({ id }) =>
+      invokeCreateRating(user.id, { productId: product.id, taste: 7, shareGroupIds: [id] }),
+    ));
+    expect(results.map(({ status }) => status).sort()).toEqual([200, 201]);
+    const winner = results.findIndex(({ status }) => status === 201);
+    const expected = [groups[winner]!.id];
+    expect(results.map(({ body }) => body!.sharedGroupIds)).toEqual([expected, expected]);
+    expect(await sharedGroupIds(results[winner]!.body!.id as string)).toEqual(expected);
   }, 30_000);
 
   test('CATEGORIES mode shares only ratings whose FINAL category (after seedSlug/categoryId resolution) matches', async () => {
@@ -145,14 +222,14 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     expect(await sharedGroupIds(res.body!.id as string)).toEqual([group.id]);
   }, 30_000);
 
-  test('an anonymous caller\'s rating is never auto-shared, even into an ALL group somehow attached', async () => {
-
+  test('an anonymous caller’s rating is never shared, even with an explicit selection', async () => {
     const admin = await makeUser(`${tok}AnonAutoUser`);
-    await createGroup(admin.id, `${tok}AnonAutoGroup`, { autoShare: GroupAutoShare.ALL, autoShareCategories: [] });
+    const group = await createGroup(admin.id, `${tok}AnonAutoGroup`, { autoShare: GroupAutoShare.ALL, autoShareCategories: [] });
     const product = await makeProduct(`${tok}AnonAutoProduct`);
 
-    const res = await invokeCreateRating(admin.id, { productId: product.id, taste: 4 }, true);
+    const res = await invokeCreateRating(admin.id, { productId: product.id, taste: 4, shareGroupIds: [group.id] }, true);
     expect(res.status).toBe(201);
+    expect(res.body!.sharedGroupIds).toEqual([]);
     expect(await sharedGroupIds(res.body!.id as string)).toEqual([]);
   }, 30_000);
 
@@ -194,7 +271,7 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     expect(await sharedGroupIds(ratingId)).toEqual([]);
   }, 30_000);
 
-  test('updating a shared rating keeps it shared, with the new score', async () => {
+  test('updating a shared rating ignores an empty selection and returns the existing shares', async () => {
     const admin = await makeUser(`${tok}KeepsSharedUser`);
     const group = await createGroup(admin.id, `${tok}KeepsSharedGroup`, {
       autoShare: GroupAutoShare.ALL,
@@ -205,9 +282,10 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     const created = await invokeCreateRating(admin.id, { productId: product.id, taste: 4 });
     const ratingId = created.body!.id as string;
 
-    const updated = await invokeCreateRating(admin.id, { productId: product.id, taste: 9 });
+    const updated = await invokeCreateRating(admin.id, { productId: product.id, taste: 9, shareGroupIds: [] });
     expect(updated.status).toBe(200);
     expect(updated.body!.taste).toBe(9);
+    expect(updated.body!.sharedGroupIds).toEqual([group.id]);
     expect(await sharedGroupIds(ratingId)).toEqual([group.id]);
   }, 30_000);
 
@@ -380,6 +458,17 @@ describe.skipIf(!hasIntegrationDbEnv())('sharing (TICKET-P6-002 Slice C) — rea
     const product = await makeProduct(`${tok}CatMergeProduct`);
     const res = await invokeCreateRating(user.id, { productId: product.id, taste: 8, categoryId: target.id });
     expect(await sharedGroupIds(res.body!.id as string)).toEqual([group.id, both.id].sort());
+  }, 30_000);
+
+  test('activity resolves uploaded product image keys', async () => {
+    const user = await makeUser(`${tok}ActivityImageUser`);
+    const group = await createGroup(user.id, `${tok}ActivityImageGroup`);
+    const key = 'processed/example.jpg';
+    const product = await makeProduct(`${tok}ActivityImageProduct`, key);
+    await invokeCreateRating(user.id, { productId: product.id, taste: 7, shareGroupIds: [group.id] });
+
+    const page = await getGroupActivity(group.id, undefined);
+    expect(page.items[0]?.product.image).toBe(`${process.env.ASSET_BASE_URL}/${key}`);
   }, 30_000);
 
   test('activity is newest-share-first and keyset-paginates correctly past one page', async () => {

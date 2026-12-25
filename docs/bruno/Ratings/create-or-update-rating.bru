@@ -62,4 +62,8 @@ docs {
   `CATEGORIES` shares only if the final category is in that group's `autoShareCategories`. This
   never runs again on a later re-rate of the same product — see Groups > Update share settings for
   why. Sets the `ratingId` env var for Unshare rating.
+
+  Optional `shareGroupIds` (at most 20 group ids) replaces the auto-share rules for a brand-new rating;
+  `[]` shares with nobody. Groups the caller isn't in are skipped; re-rating and guests ignore it.
+  Both success responses carry `sharedGroupIds`.
 }

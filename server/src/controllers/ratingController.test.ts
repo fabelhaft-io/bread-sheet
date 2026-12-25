@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 
 const mockProductFindFirst = vi.hoisted(() => vi.fn());
-const mockRatingUpsert = vi.hoisted(() => vi.fn());
+const mockRatingCreate = vi.hoisted(() => vi.fn());
+const mockRatingUpdate = vi.hoisted(() => vi.fn());
 const mockRatingFindMany = vi.hoisted(() => vi.fn());
-const mockRatingFindUnique = vi.hoisted(() => vi.fn());
+const mockRatingRead = vi.hoisted(() => vi.fn());
 const mockResolveRatingCategory = vi.hoisted(() => vi.fn());
 const mockTransaction = vi.hoisted(() => vi.fn());
 const mockQueryRaw = vi.hoisted(() => vi.fn());
@@ -13,9 +14,7 @@ vi.mock('../db.js', () => ({
   default: {
     product: { findFirst: mockProductFindFirst },
     rating: {
-      upsert: mockRatingUpsert,
       findMany: mockRatingFindMany,
-      findUnique: mockRatingFindUnique,
     },
     $transaction: mockTransaction,
   },
@@ -53,6 +52,7 @@ vi.mock('../middlewares/rateLimit.js', () => ({
 }));
 
 import app from '../app.js';
+import { MAX_GROUPS_PER_USER } from '../constants/groupConfig.js';
 import { ProductKind, ProductStatus } from '../generated/prisma_client/enums.js';
 
 const PRODUCT_ID = '11111111-1111-4111-8111-111111111111';
@@ -61,8 +61,9 @@ const PRODUCT = { id: PRODUCT_ID, kind: ProductKind.PACKAGED, name: 'Rye Bread',
 describe('POST /api/ratings', () => {
   beforeEach(() => {
     mockProductFindFirst.mockReset();
-    mockRatingUpsert.mockReset();
-    mockRatingFindUnique.mockReset();
+    mockRatingCreate.mockReset().mockResolvedValue([{ id: 1 }]);
+    mockRatingUpdate.mockReset();
+    mockRatingRead.mockReset();
     mockResolveRatingCategory.mockReset();
     mockResolveRatingCategory.mockResolvedValue({ kind: 'unset' });
     mockQueryRaw.mockReset();
@@ -70,7 +71,7 @@ describe('POST /api/ratings', () => {
     mockTransaction.mockReset();
     mockTransaction.mockImplementation((fn: (tx: unknown) => unknown) =>
       fn({
-        rating: { findUnique: mockRatingFindUnique, upsert: mockRatingUpsert },
+        rating: { createManyAndReturn: mockRatingCreate, findUniqueOrThrow: mockRatingRead, update: mockRatingUpdate },
         $queryRaw: mockQueryRaw,
       }),
     );
@@ -126,6 +127,21 @@ describe('POST /api/ratings', () => {
     expect(res.status).toBe(400);
   });
 
+  it.each([
+    { shareGroupIds: null },
+    { shareGroupIds: PRODUCT_ID },
+    { shareGroupIds: ['invalid'] },
+    { shareGroupIds: Array(MAX_GROUPS_PER_USER + 1).fill(PRODUCT_ID) },
+  ])(
+    'rejects invalid shareGroupIds (case %#)',
+    async ({ shareGroupIds }) => {
+      const res = await request(app).post('/api/ratings').send({ productId: PRODUCT_ID, taste: 7, shareGroupIds });
+
+      expect(res.status).toBe(400);
+      expect(mockTransaction).not.toHaveBeenCalled();
+    },
+  );
+
   it('returns 404 when the product does not exist in the DB', async () => {
     mockProductFindFirst.mockResolvedValue(null);
     const res = await request(app)
@@ -160,8 +176,8 @@ describe('POST /api/ratings', () => {
       status: ProductStatus.PENDING_REVIEW,
     };
     mockProductFindFirst.mockResolvedValue(customProduct);
-    mockRatingFindUnique.mockResolvedValue(null);
-    mockRatingUpsert.mockResolvedValue({
+    mockRatingRead.mockResolvedValue({
+      shares: [],
       id: 1,
       userId: 'anon-1',
       productId: PRODUCT_ID,
@@ -183,8 +199,7 @@ describe('POST /api/ratings', () => {
   it('creates a new rating and returns 201 when none existed yet', async () => {
     const rating = { id: 1, userId: 'user-1', productId: PRODUCT_ID, taste: 7.5, score: 7.5, comment: null, product: PRODUCT };
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindUnique.mockResolvedValue(null);
-    mockRatingUpsert.mockResolvedValue(rating);
+    mockRatingRead.mockResolvedValue({ ...rating, shares: [] });
 
     const res = await request(app)
       .post('/api/ratings')
@@ -193,9 +208,9 @@ describe('POST /api/ratings', () => {
 
     expect(res.status).toBe(201);
     expect(res.body.id).toBe(1);
-    expect(mockRatingUpsert).toHaveBeenCalledWith(
+    expect(mockRatingCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { userId_productId: { userId: 'user-1', productId: PRODUCT_ID } },
+        data: expect.objectContaining({ userId: 'user-1', productId: PRODUCT_ID }),
       }),
     );
   });
@@ -203,8 +218,8 @@ describe('POST /api/ratings', () => {
   it('updates the existing rating in place and returns 200 on re-rating', async () => {
     const updated = { id: 1, userId: 'user-1', productId: PRODUCT_ID, taste: 9, score: 9, comment: 'Better than I thought', product: PRODUCT };
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindUnique.mockResolvedValue({ id: 1 });
-    mockRatingUpsert.mockResolvedValue(updated);
+    mockRatingCreate.mockResolvedValue([]);
+    mockRatingUpdate.mockResolvedValue({ ...updated, shares: [] });
 
     const res = await request(app)
       .post('/api/ratings')
@@ -213,65 +228,53 @@ describe('POST /api/ratings', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.taste).toBe(9);
-    // Same row updated — no second insert
-    expect(mockRatingUpsert).toHaveBeenCalledWith(
+    expect(mockRatingUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        update: expect.objectContaining({ taste: 9, score: 9, comment: 'Better than I thought' }),
+        where: { userId_productId: { userId: 'user-1', productId: PRODUCT_ID } },
+        data: expect.objectContaining({ taste: 9, score: 9, comment: 'Better than I thought' }),
       }),
     );
   });
 
   it('stores score equal to taste', async () => {
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindUnique.mockResolvedValue(null);
-    mockRatingUpsert.mockResolvedValue({ id: 2, score: 8.5, product: PRODUCT });
+    mockRatingRead.mockResolvedValue({ shares: [], id: 2, score: 8.5, product: PRODUCT });
 
     await request(app)
       .post('/api/ratings')
       .set('Authorization', 'Bearer token')
       .send({ productId: PRODUCT_ID, taste: 8.5 });
 
-    expect(mockRatingUpsert).toHaveBeenCalledWith(
+    expect(mockRatingCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ taste: 8.5, score: 8.5 }),
-        update: expect.objectContaining({ taste: 8.5, score: 8.5 }),
+        data: expect.objectContaining({ taste: 8.5, score: 8.5 }),
       })
     );
   });
 
-  it('accepts taste at the boundaries (0 and 10)', async () => {
+  it.each([0, 10])('accepts taste at the boundary %i', async (taste) => {
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindUnique.mockResolvedValue(null);
-    mockRatingUpsert.mockResolvedValue({ id: 3, taste: 0, score: 0, product: PRODUCT });
+    mockRatingRead.mockResolvedValue({ id: 1, taste, score: taste, product: PRODUCT, shares: [] });
 
-    const resMin = await request(app)
+    const res = await request(app)
       .post('/api/ratings')
       .set('Authorization', 'Bearer token')
-      .send({ productId: PRODUCT_ID, taste: 0 });
-    expect(resMin.status).toBe(201);
-
-    mockRatingUpsert.mockResolvedValue({ id: 4, taste: 10, score: 10, product: PRODUCT });
-    const resMax = await request(app)
-      .post('/api/ratings')
-      .set('Authorization', 'Bearer token')
-      .send({ productId: PRODUCT_ID, taste: 10 });
-    expect(resMax.status).toBe(201);
+      .send({ productId: PRODUCT_ID, taste });
+    expect(res.status).toBe(201);
   });
 
   it('includes an optional comment when provided', async () => {
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindUnique.mockResolvedValue(null);
-    mockRatingUpsert.mockResolvedValue({ id: 5, comment: 'Tasty!', product: PRODUCT });
+    mockRatingRead.mockResolvedValue({ shares: [], id: 5, comment: 'Tasty!', product: PRODUCT });
 
     await request(app)
       .post('/api/ratings')
       .set('Authorization', 'Bearer token')
       .send({ productId: PRODUCT_ID, taste: 9, comment: 'Tasty!' });
 
-    expect(mockRatingUpsert).toHaveBeenCalledWith(
+    expect(mockRatingCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ comment: 'Tasty!' }),
-        update: expect.objectContaining({ comment: 'Tasty!' }),
+        data: expect.objectContaining({ comment: 'Tasty!' }),
       })
     );
   });
@@ -280,69 +283,72 @@ describe('POST /api/ratings', () => {
 
   it('omitting categoryId/seedSlug leaves an existing category untouched (outbox-safe replay)', async () => {
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindUnique.mockResolvedValue({ id: 1 });
+    mockRatingCreate.mockResolvedValue([]);
     mockResolveRatingCategory.mockResolvedValue({ kind: 'unset' });
-    mockRatingUpsert.mockResolvedValue({ id: 1, taste: 8, score: 8, product: PRODUCT, category: null });
+    mockRatingUpdate.mockResolvedValue({ shares: [], id: 1, taste: 8, score: 8, product: PRODUCT, category: null });
 
     await request(app)
       .post('/api/ratings')
       .set('Authorization', 'Bearer token')
       .send({ productId: PRODUCT_ID, taste: 8 });
 
-    const call = mockRatingUpsert.mock.calls[0][0];
-    expect(call.create).not.toHaveProperty('categoryId');
-    expect(call.update).not.toHaveProperty('categoryId');
+    expect(mockRatingCreate.mock.calls[0][0].data).not.toHaveProperty('categoryId');
+    expect(mockRatingUpdate.mock.calls[0][0].data).not.toHaveProperty('categoryId');
   });
 
   it('categoryId: null explicitly clears the category', async () => {
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindUnique.mockResolvedValue({ id: 1 });
+    mockRatingCreate.mockResolvedValue([]);
     mockResolveRatingCategory.mockResolvedValue({ kind: 'set', categoryId: null });
-    mockRatingUpsert.mockResolvedValue({ id: 1, taste: 8, score: 8, product: PRODUCT, category: null });
+    mockRatingUpdate.mockResolvedValue({ shares: [], id: 1, taste: 8, score: 8, product: PRODUCT, category: null });
 
     await request(app)
       .post('/api/ratings')
       .set('Authorization', 'Bearer token')
       .send({ productId: PRODUCT_ID, taste: 8, categoryId: null });
 
-    const call = mockRatingUpsert.mock.calls[0][0];
-    expect(call.create.categoryId).toBeNull();
-    expect(call.update.categoryId).toBeNull();
+    expect(mockRatingCreate.mock.calls[0][0].data.categoryId).toBeNull();
+    expect(mockRatingUpdate.mock.calls[0][0].data.categoryId).toBeNull();
   });
 
-  it('a valid categoryId is applied to both create and update', async () => {
+  it.each([201, 200])('applies a valid categoryId on a %i save', async (status) => {
     const CATEGORY_ID = '33333333-3333-4333-8333-333333333333';
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindUnique.mockResolvedValue(null);
     mockResolveRatingCategory.mockResolvedValue({ kind: 'set', categoryId: CATEGORY_ID });
-    mockRatingUpsert.mockResolvedValue({
+    const rating = {
+      shares: [],
       id: 6,
       taste: 7,
       score: 7,
       product: PRODUCT,
       category: { id: CATEGORY_ID, name: 'Wine' },
-    });
+    };
+    if (status === 201) {
+      mockRatingRead.mockResolvedValue(rating);
+    } else {
+      mockRatingCreate.mockResolvedValue([]);
+      mockRatingUpdate.mockResolvedValue(rating);
+    }
 
     const res = await request(app)
       .post('/api/ratings')
       .set('Authorization', 'Bearer token')
       .send({ productId: PRODUCT_ID, taste: 7, categoryId: CATEGORY_ID });
 
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(status);
     expect(res.body.category).toEqual({ id: CATEGORY_ID, name: 'Wine' });
-    expect(mockRatingUpsert).toHaveBeenCalledWith(
+    expect(status === 201 ? mockRatingCreate : mockRatingUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ categoryId: CATEGORY_ID }),
-        update: expect.objectContaining({ categoryId: CATEGORY_ID }),
+        data: expect.objectContaining({ categoryId: CATEGORY_ID }),
       }),
     );
   });
 
   it('seedSlug find-or-creates the seed and assigns it in the same request', async () => {
     mockProductFindFirst.mockResolvedValue(PRODUCT);
-    mockRatingFindUnique.mockResolvedValue(null);
     mockResolveRatingCategory.mockResolvedValue({ kind: 'set', categoryId: 'cat-wine' });
-    mockRatingUpsert.mockResolvedValue({
+    mockRatingRead.mockResolvedValue({
+      shares: [],
       id: 7,
       taste: 9,
       score: 9,
@@ -360,9 +366,9 @@ describe('POST /api/ratings', () => {
       'user-1',
       expect.objectContaining({ kind: 'seed', seedSlug: 'wine' }),
     );
-    expect(mockRatingUpsert).toHaveBeenCalledWith(
+    expect(mockRatingCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({ categoryId: 'cat-wine' }),
+        data: expect.objectContaining({ categoryId: 'cat-wine' }),
       }),
     );
   });

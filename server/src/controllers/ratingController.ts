@@ -14,6 +14,7 @@ import {
   resolveRatingCategory,
 } from '../services/categoryService.js';
 import { evaluateAutoShareOnCreate } from '../services/shareService.js';
+import { ShareValidationError, validateRatingShareGroupIds } from '../validators/shareValidator.js';
 import logger from '../logger.js';
 
 // `{ id, name } | null` — TICKET-P6-003. A category is private to the rating's
@@ -31,18 +32,25 @@ const RATING_PRODUCT_SELECT = {
   image: true,
 } as const;
 
-/** Resolve the stored image key to a public URL on a rating's included product. */
-function withResolvedProductImage<T extends { product: { image: string | null } }>(
-  rating: T,
-): T {
+const RATING_INCLUDE = {
+  product: { select: RATING_PRODUCT_SELECT },
+  category: RATING_CATEGORY_SELECT,
+  shares: { select: { groupId: true } },
+} as const;
+
+function serializeOwnRating<T extends {
+  shares: { groupId: string }[];
+  product: { image: string | null };
+}>({ shares, ...rating }: T) {
   return {
     ...rating,
-    product: { ...rating.product, image: resolveImageUrl(rating.product?.image) },
+    product: { ...rating.product, image: resolveImageUrl(rating.product.image) },
+    sharedGroupIds: shares.map(({ groupId }) => groupId),
   };
 }
 
 // POST /api/ratings
-// Body: { productId, taste, comment?, categoryId?, seedSlug? }
+// Body: { productId, taste, comment?, categoryId?, seedSlug?, shareGroupIds? }
 // taste: Float 0–10 in 0.5 increments (e.g. 0, 0.5, 1, ..., 10)
 //
 // Upsert semantics: there is one rating per (user, product). Re-rating the
@@ -87,12 +95,16 @@ export const createRating = async (req: AuthRequest, res: Response, next: NextFu
       return res.status(400).json({ message: 'taste must be between 0 and 10 in 0.5 increments' });
     }
 
+    let shareGroupIds: string[] | undefined;
     let categoryResolution;
     try {
+      if (!req.user!.isAnonymous) {
+        shareGroupIds = validateRatingShareGroupIds(req.body.shareGroupIds);
+      }
       const categoryInput = validateRatingCategoryFields(req.body as Record<string, unknown>);
       categoryResolution = await resolveRatingCategory(userId, categoryInput);
     } catch (err) {
-      if (err instanceof CategoryValidationError) {
+      if (err instanceof CategoryValidationError || err instanceof ShareValidationError) {
         return res.status(400).json({ message: err.message, field: err.field });
       }
       if (err instanceof CategoryNotFoundError) {
@@ -122,43 +134,33 @@ export const createRating = async (req: AuthRequest, res: Response, next: NextFu
     const finalCategoryId = categoryResolution.kind === 'set' ? categoryResolution.categoryId : null;
 
     const { rating, created } = await prisma.$transaction(async (tx) => {
-      const existing = await tx.rating.findUnique({
-        where: { userId_productId: { userId, productId: product.id } },
+      const data = { taste: tasteNum, score: tasteNum, comment: commentValue, ...categoryData };
+      // Only the insert winner applies sharing, even if two first saves overlap.
+      const [inserted] = await tx.rating.createManyAndReturn({
+        data: { userId, productId: product.id, ...data },
+        skipDuplicates: true,
         select: { id: true },
       });
 
-      const upserted = await tx.rating.upsert({
-        where: { userId_productId: { userId, productId: product.id } },
-        create: {
-          userId,
-          productId: product.id,
-          taste: tasteNum,
-          score: tasteNum, // score mirrors taste (single dimension)
-          comment: commentValue,
-          ...categoryData,
-        },
-        update: {
-          taste: tasteNum,
-          score: tasteNum,
-          comment: commentValue,
-          ...categoryData,
-        },
-        include: {
-          product: { select: RATING_PRODUCT_SELECT },
-          category: RATING_CATEGORY_SELECT,
-        },
-      });
-
-      if (!existing && !req.user!.isAnonymous) {
-        await evaluateAutoShareOnCreate(tx, userId, upserted.id, finalCategoryId);
+      if (!inserted) {
+        const rating = await tx.rating.update({
+          where: { userId_productId: { userId, productId: product.id } },
+          data,
+          include: RATING_INCLUDE,
+        });
+        return { rating, created: false };
       }
 
-      return { rating: upserted, created: !existing };
+      if (!req.user!.isAnonymous) {
+        await evaluateAutoShareOnCreate(tx, userId, inserted.id, finalCategoryId, shareGroupIds);
+      }
+      const rating = await tx.rating.findUniqueOrThrow({ where: { id: inserted.id }, include: RATING_INCLUDE });
+      return { rating, created: true };
     });
 
     const action = created ? 'created' : 'updated';
     logger.info(`Rating ${action} by ${userId} for product ${productId}: taste=${tasteNum}`);
-    res.status(created ? 201 : 200).json(withResolvedProductImage(rating));
+    res.status(created ? 201 : 200).json(serializeOwnRating(rating));
   } catch (error) {
     logger.error(error);
     next(error);
@@ -177,13 +179,10 @@ export const getMyRatings = async (req: AuthRequest, res: Response, next: NextFu
     const ratings = await prisma.rating.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
-      include: {
-        product: { select: RATING_PRODUCT_SELECT },
-        category: RATING_CATEGORY_SELECT,
-      },
+      include: RATING_INCLUDE,
     });
 
-    res.json(ratings.map(withResolvedProductImage));
+    res.json(ratings.map(serializeOwnRating));
   } catch (error) {
     logger.error(error);
     next(error);
