@@ -1,6 +1,5 @@
 import { test, expect } from '@playwright/test';
 
-// Web resize checks React state; the Android plugin separately keeps the Activity alive.
 const COMPACT = { width: 412, height: 915 };
 const MEDIUM = { width: 673, height: 841 };
 

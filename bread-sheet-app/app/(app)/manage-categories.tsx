@@ -142,10 +142,7 @@ export default function ManageCategoriesScreen() {
         keyboardShouldPersistTaps="handled"
         {...scrollProps}
       >
-      {/* TICKET-P9-017: kept single-column (CenteredColumn, not ResponsiveGrid) —
-          rows here are interactive mini-forms (rename/merge sub-modes with
-          variable height), not browsable cards, so a multi-column grid would
-          reflow awkwardly mid-interaction. See docs/P9-017-findings.md. */}
+      {/* One column: rows turn into rename/merge forms of changing height. */}
       <CenteredColumn>
       <View style={[styles.header, compact && compactStyles.header]}>
         <ThemedText style={styles.headerText}>

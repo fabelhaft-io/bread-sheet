@@ -508,7 +508,7 @@ export default function GroupsScreen() {
               </Text>
             </View>
           ) : null}
-          <ResponsiveGrid testID="groups-list-grid" gap={SPACING.sectionGap}>
+          <ResponsiveGrid testID="groups-list-grid" gap={compact ? SPACING_COMPACT.tightGap : SPACING.sectionGap}>
             {groups.map((group) => (
               <TouchableOpacity
                 key={group.id}

@@ -2006,8 +2006,8 @@ postures are explicitly out of scope.
 **Acceptance Criteria:**
 - [ ] At <600dp window width every touched screen is pixel-identical to its pre-ticket layout (no new
       margins/padding from a no-op `CenteredColumn`/unselected grid column count).
-- [ ] At ≥600dp, Home/search-results/groups-list/custom-product-search-results lay out as a 2-column (3 at
-      ≥840dp) grid of cards, never narrower than `minCardWidth`, inside a width-capped centred column.
+- [ ] Home, search results, the groups list and custom-product search lay out as up to three columns when each
+      card gets at least 280dp, inside a width-capped centred column.
 - [ ] From 720dp the product screen shows photo+details and the rating form side by side.
 - [ ] At ≥840dp the group detail screen shows the members list and the admin panel (invite code,
       leave/delete) side by side.
