@@ -75,6 +75,8 @@ const mockApiPost = api.post as jest.Mock;
  */
 function mockProductAndNoExistingRating(product: unknown) {
   mockApiGet.mockImplementation((path: string) => {
+    if (path === '/api/groups') return Promise.resolve([]);
+    if (path.endsWith('/ratings/summary')) return Promise.resolve({ mine: null, global: null, groups: [] });
     if (path.startsWith('/api/users/me/ratings')) return Promise.resolve([]);
     if (path.startsWith('/api/users/me/categories')) return Promise.resolve([]);
     return Promise.resolve(product);
@@ -480,6 +482,8 @@ describe('ProductScreen — existing rating pre-fill', () => {
 
   it('pre-populates the slider and comment from the user’s existing rating and shows "Update Rating"', async () => {
     mockApiGet.mockImplementation((path: string) => {
+      if (path === '/api/groups') return Promise.resolve([]);
+      if (path.endsWith('/ratings/summary')) return Promise.resolve({ mine: null, global: null, groups: [] });
       if (path.startsWith('/api/users/me/ratings')) {
         return Promise.resolve([ratingEntry(PRODUCT, 8, 'Solid loaf')]);
       }
@@ -500,6 +504,8 @@ describe('ProductScreen — existing rating pre-fill', () => {
   it('never replaces a score or comment entered before the existing rating arrived', async () => {
     let answer: (value: unknown) => void = () => {};
     mockApiGet.mockImplementation((path: string) => {
+      if (path === '/api/groups') return Promise.resolve([]);
+      if (path.endsWith('/ratings/summary')) return Promise.resolve({ mine: null, global: null, groups: [] });
       if (path.startsWith('/api/users/me/ratings')) return new Promise((resolve) => (answer = resolve));
       if (path.startsWith('/api/users/me/categories')) return Promise.resolve([]);
       return Promise.resolve(PRODUCT);
@@ -527,6 +533,8 @@ describe('ProductScreen — existing rating pre-fill', () => {
 
   it('shows "Rating Updated!" on the success screen after re-rating', async () => {
     mockApiGet.mockImplementation((path: string) => {
+      if (path === '/api/groups') return Promise.resolve([]);
+      if (path.endsWith('/ratings/summary')) return Promise.resolve({ mine: null, global: null, groups: [] });
       if (path.startsWith('/api/users/me/ratings')) {
         return Promise.resolve([ratingEntry(PRODUCT, 6, null)]);
       }
@@ -558,6 +566,8 @@ describe('ProductScreen — existing rating pre-fill', () => {
       isLoading: false,
     });
     mockApiGet.mockImplementation((path: string) => {
+      if (path === '/api/groups') return Promise.resolve([]);
+      if (path.endsWith('/ratings/summary')) return Promise.resolve({ mine: null, global: null, groups: [] });
       if (path.startsWith('/api/users/me/ratings')) {
         return Promise.resolve([ratingEntry(PRODUCT, 7, null)]);
       }

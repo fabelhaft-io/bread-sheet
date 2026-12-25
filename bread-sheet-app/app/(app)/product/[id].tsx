@@ -14,6 +14,9 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { CenteredColumn } from '@/components/responsive/centered-column';
+import { ProductSharing } from '@/components/groups/product-sharing';
+import { ProductRatingsSummary } from '@/components/groups/product-ratings-summary';
+import { useProductSharing } from '@/hooks/use-product-sharing';
 import { TasteSlider } from '@/components/taste-slider';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
@@ -22,7 +25,7 @@ import { SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
 import { ApiError, NetworkError, api } from '@/lib/api';
 import { formatApiError } from '@/lib/format-error';
-import { upsertCachedRating, productCache } from '@/lib/offline/caches';
+import { upsertCachedRating, productCache, ratingsSummaryCache } from '@/lib/offline/caches';
 import { useCachedResource } from '@/hooks/use-cached-resource';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
 import { FORM_MAX_WIDTH, GRID_CONTENT_MAX_WIDTH, useWindowClass } from '@/hooks/use-window-class';
@@ -37,7 +40,7 @@ import type { CategorySeed } from '@/features/categories/seeds';
 import type { UserCategory, RatingCategory } from '@/features/categories/types';
 import { getPendingEdit } from '@/features/products/api';
 import type { PendingEdit, ProductDetail } from '@/features/products/types';
-import type { RatingEntry } from '@/features/ratings/types';
+import type { RatingEntry, RatingsSummary } from '@/features/ratings/types';
 
 type Product = ProductDetail;
 
@@ -64,7 +67,7 @@ export default function ProductScreen() {
 
   const { addRecentProduct } = useRecentProducts();
   const { isAnonymous, session } = useSession();
-  const { enqueue, isQueued, reportOffline } = useOutbox();
+  const { enqueue, isQueued, reportOffline, ratingsVersion } = useOutbox();
   const userId = session?.user.id ?? null;
 
   const { compact, scrollProps } = useFitToScreen();
@@ -112,7 +115,7 @@ export default function ProductScreen() {
   // change" banner and the hide-edit-button-with-notice state.
   const [pendingEdit, setPendingEdit] = useState<PendingEdit | null>(null);
 
-  const { rating: existingRating, applyLocalRating } = useMyRating(userId, id);
+  const { rating: existingRating, isResolved: isRatingResolved, applyLocalRating, reseedRating } = useMyRating(userId, id);
 
   // TICKET-P9-015: `null` means "not chosen yet" — a product nobody has
   // rated must never look already rated at the midpoint. 0 is a valid,
@@ -203,6 +206,23 @@ export default function ProductScreen() {
   // rating's category unchanged, while an untouched *new* rating simply has
   // none (see `buildRatingCategoryFields`).
   const [categoryTouched, setCategoryTouched] = useState(false);
+  const registeredUser = isAnonymous ? null : userId;
+  const { data: ratingsSummary, refresh: refreshSummary } = useCachedResource({
+    key: registeredUser && `${registeredUser}:${id}`,
+    cache: ratingsSummaryCache(id),
+    fetcher: () => api.get<RatingsSummary>(`/api/products/${id}/ratings/summary`, { expectedUserId: registeredUser ?? undefined }),
+  });
+  const sharing = useProductSharing({ userId: registeredUser, productId: id,
+    categoryId: categorySelection?.kind === 'existing' ? categorySelection.id : undefined,
+    rating: existingRating, applyLocalRating, refreshSummary });
+  const { refreshGroups, shareGroupIds, busy: sharingBusy } = sharing;
+  const seenRatingsVersion = useRef(ratingsVersion);
+  useEffect(() => {
+    if (seenRatingsVersion.current === ratingsVersion) return;
+    seenRatingsVersion.current = ratingsVersion;
+    void refreshSummary();
+  }, [ratingsVersion, refreshSummary]);
+
   const [categoryPickerVisible, setCategoryPickerVisible] = useState(false);
   const [categoryActionError, setCategoryActionError] = useState<string | null>(null);
 
@@ -358,13 +378,16 @@ export default function ProductScreen() {
         focusedBefore.current = true;
       } else {
         void refreshProduct();
+        void refreshSummary();
+        void refreshGroups();
+        reseedRating();
       }
       // Leaving retires the success card. It is a *state* of this screen, not a
       // route of its own, so without this a user who navigates away and comes
       // back to the same product is met by a stale "Rating Submitted!" instead
       // of the form — with no way to reach the form short of a cold start.
       return () => setSubmitted(false);
-    }, [refreshProduct])
+    }, [refreshProduct, refreshSummary, refreshGroups, reseedRating])
   );
 
   /**
@@ -385,7 +408,7 @@ export default function ProductScreen() {
     // TICKET-P9-015: `taste === null` means no score has been chosen yet —
     // the submit button is disabled in that state (defence in depth here,
     // since no request may ever carry a score the user didn't choose).
-    if (!product || submitting || taste === null) return;
+    if (!product || submitting || sharingBusy || taste === null) return;
     const score = taste;
     setSubmitError(null);
     setSubmitting(true);
@@ -396,17 +419,20 @@ export default function ProductScreen() {
     // (leaves an existing rating's category unchanged, per the backend
     // contract); `categoryId: null` when they explicitly cleared it.
     const categoryFields = buildRatingCategoryFields(categorySelection, categoryTouched);
+    const shareFields = shareGroupIds === undefined ? {} : { shareGroupIds };
     try {
       const saved = await api.post<RatingEntry>('/api/ratings', {
         productId: product.id,
         taste: score,
         comment: trimmed || undefined,
         ...categoryFields,
+        ...shareFields,
       });
       if (saved?.product?.id) {
         await upsertCachedRating(saved);
         applyLocalRating(saved);
       }
+      void refreshSummary();
       setQueuedOffline(false);
       setSubmitted(true);
     } catch (err: unknown) {
@@ -439,8 +465,9 @@ export default function ProductScreen() {
             image: product.image,
           },
           category: optimisticCategory,
+          sharedGroupIds: shareGroupIds ?? existingRating?.sharedGroupIds,
         };
-        await enqueue({ productId: product.id, taste: score, comment: trimmed || null, ...categoryFields });
+        await enqueue({ productId: product.id, taste: score, comment: trimmed || null, ...categoryFields, ...shareFields });
         await upsertCachedRating(optimistic);
         applyLocalRating(optimistic);
         setQueuedOffline(true);
@@ -461,6 +488,9 @@ export default function ProductScreen() {
     applyLocalRating,
     categorySelection,
     categoryTouched,
+    shareGroupIds,
+    sharingBusy,
+    refreshSummary,
   ]);
 
   const isUpdate = existingRating !== null;
@@ -866,6 +896,9 @@ export default function ProductScreen() {
           ) : null}
         </View>
 
+        {registeredUser && isRatingResolved && <ProductSharing sharing={sharing} submitting={submitting}
+          rowStyle={styles.categoryRow} labelStyle={styles.categoryLabel} textStyle={styles.categoryChipText} />}
+
         <TextInput
           testID="rating-comment-input"
           autoFocus={autoFocusRatingComment}
@@ -898,10 +931,10 @@ export default function ProductScreen() {
             styles.button,
             compact && compactStyles.button,
             { backgroundColor: colors.tint },
-            (submitting || taste === null) && styles.buttonDisabled,
+            (submitting || sharingBusy || taste === null) && styles.buttonDisabled,
           ]}
           onPress={handleSubmit}
-          disabled={submitting || taste === null}
+          disabled={submitting || sharingBusy || taste === null}
         >
           {submitting ? (
             <ActivityIndicator color={colors.background} size="small" />
@@ -916,6 +949,7 @@ export default function ProductScreen() {
             </Text>
           )}
         </TouchableOpacity>
+        {registeredUser && <ProductRatingsSummary summary={ratingsSummary} />}
       </View>
       </View>
       </View>

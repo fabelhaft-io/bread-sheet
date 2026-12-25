@@ -33,6 +33,7 @@ export interface RatingEntry {
   createdAt: string;
   product: RatedProduct;
   category: RatingCategory | null;
+  sharedGroupIds?: string[];
 }
 
 /** The caller's own rating for a single product. */
@@ -41,3 +42,10 @@ export interface UserRating {
   taste: number;
   comment: string | null;
 }
+
+export type RatingsSummary = {
+  mine: { taste: number; comment: string | null; updatedAt: string } | null;
+  global: { average: number | null; count?: number } | null;
+  groups: { id: string; name: string; average: number; count: number;
+    top?: { taste: number; userId: string; username: string | null } }[];
+};

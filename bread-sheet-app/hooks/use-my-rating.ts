@@ -73,6 +73,12 @@ export function useMyRating(userId: string | null, productId: string) {
     setRating(entry);
   }, []);
 
+  const reseedRating = useCallback(() => {
+    if (!userId) return;
+    const cached = ratingsCache.peek();
+    if (cached) setRating(findCachedRating(cached, productId));
+  }, [userId, productId]);
+
   // Resync with no network request once the outbox rewrites the cache (a
   // sync or a reverted drop) — mirrors the Home tab's `reseed` pattern. The
   // ref skips the very first render, since a version already nonzero at
@@ -82,11 +88,9 @@ export function useMyRating(userId: string | null, productId: string) {
   useEffect(() => {
     if (seenRatingsVersion.current === ratingsVersion) return;
     seenRatingsVersion.current = ratingsVersion;
-    if (!userId) return;
-    const cached = ratingsCache.peek();
-    if (cached) setRating(findCachedRating(cached, productId));
-  }, [ratingsVersion, userId, productId]);
+    reseedRating();
+  }, [ratingsVersion, reseedRating]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  return { rating, isResolved, applyLocalRating };
+  return { rating, isResolved, applyLocalRating, reseedRating };
 }

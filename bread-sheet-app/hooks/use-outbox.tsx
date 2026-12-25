@@ -105,6 +105,7 @@ interface OutboxContextValue {
     comment: string | null;
     categoryId?: string | null;
     seedSlug?: string;
+    shareGroupIds?: string[];
   }) => Promise<void>;
   flush: () => Promise<void>;
   dismissFailures: () => void;
@@ -316,6 +317,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
       comment: string | null;
       categoryId?: string | null;
       seedSlug?: string;
+      shareGroupIds?: string[];
     }) => {
       const next = await enqueueRating(input);
       // A stale completion would replace the incoming user's hydrated snapshot,

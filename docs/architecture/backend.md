@@ -192,7 +192,7 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 |--------|------|------|-------------|
 | `GET` | `/users/me` | Auth (not `requireRegistered`) | TICKET-P6-002 fix-cycle-1. The caller's own minimal profile: `{ id, username: string \| null, isAnonymous }` — never the email. Lets a client learn whether a display name is already set without guessing from a create/join `409 username_required`; harmless for a guest session |
 | `PATCH` | `/users/me` | Auth (not `requireRegistered`) | Set own display name — `{ username }`, 2–30 chars after trim and no control characters (`400` otherwise — fix-cycle-1 F4), any other body key `400`s. Returns `{ id, username }`, never the email. `requireAuth`-only since setting a display name is harmless for an anonymous session and is only ever consumed by the (separately `requireRegistered`-gated) group routes below (TICKET-P6-002 Slice A) |
-| `GET` | `/users/me/ratings` | Self | Fetch own rating history. Each entry includes `category: { id, name } \| null` (TICKET-P6-003) |
+| `GET` | `/users/me/ratings` | Self | Fetch own rating history. Each entry includes `category: { id, name } \| null` (TICKET-P6-003) and `sharedGroupIds: string[]` (TICKET-P6-002 Slice D) |
 | `GET` | `/users/me/categories` | Auth (not `requireRegistered`) | My categories + rating counts (TICKET-P6-003). See Categories below |
 | `POST` | `/users/me/categories` | Auth | Find-or-create `{ name }` or `{ seedSlug }` |
 | `PATCH` | `/users/me/categories/:id` | Auth, owner | Rename. `:id` validated as a UUID (`400 invalid_category_id`) |
@@ -307,6 +307,13 @@ manually removed share. Category rules use the rating's final category and accep
 member's own category IDs. Category deletion removes the ID from policies; merge replaces it
 and removes duplicates. Both update policies in the same transaction as the category change.
 
+**Slice D:** A registered caller can send `shareGroupIds` on `POST /ratings` to replace
+policy for the first save only. The array takes up to 20 UUIDs, normalized and deduplicated;
+`[]` shares with nobody, and IDs without a current membership are ignored. Omitting the
+field uses auto-share. Updates and anonymous saves do not apply the selection.
+`POST /ratings` and `GET /users/me/ratings` return `sharedGroupIds: string[]` on the caller's
+own ratings, loaded from `RatingShare` (after sharing on creation).
+
 Rating creation locks eligible groups in ID order with `FOR KEY SHARE`, then rechecks and
 locks matching memberships before inserting. Deleting a group takes the group row first
 and cascades its shares. A kick or leave that preserves the group deletes the membership
@@ -320,7 +327,8 @@ unknown rating ID gives the same `404 rating_not_found` in selected bulk share a
 Unsharing a rating that is not shared is a successful no-op.
 
 **Activity** uses a group-bound cursor over `(createdAt, id)` descending. It excludes invisible
-products and returns the sharer's username, not their user ID or email.
+products and returns the sharer's username, not their user ID or email. `product.image` is
+resolved with `resolveImageUrl` (a public URL or `null`, never a stored upload key).
 
 **Ratings summary** requires a registered caller. `mine` is the caller's rating or `null`;
 `global` is the anonymous average over all ratings, with `count` omitted below three. `groups`
@@ -331,7 +339,7 @@ includes only the caller's groups with shares for the product and counts only sh
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `POST` | `/ratings` | Auth | Upsert the caller's rating for a product. Body `{ productId, taste, comment?, categoryId?, seedSlug? }` (TICKET-P6-009, was `{ barcode, taste, comment? }`; `categoryId`/`seedSlug` added by TICKET-P6-003, see Categories below); `productId` must be a valid UUID (`400` otherwise). `201` on first submission, `200` on update of an existing `(userId, productId)` row. The pre-check, upsert and (TICKET-P6-002 Slice C, first-creation only) auto-share evaluation all run inside one `prisma.$transaction` — see Sharing above; a registered-only check skips the whole auto-share lookup for an anonymous caller, who can never be a group member anyway |
+| `POST` | `/ratings` | Auth | Upsert the caller's rating for a product. Body `{ productId, taste, comment?, categoryId?, seedSlug?, shareGroupIds? }` (TICKET-P6-009, was `{ barcode, taste, comment? }`; `categoryId`/`seedSlug` added by TICKET-P6-003, see Categories below); `productId` must be a valid UUID (`400` otherwise). `201` on first submission, `200` on update of an existing `(userId, productId)` row. The insert-or-update and first-creation sharing run in one transaction. Only the successful insert applies sharing, even when first saves overlap. See Sharing above |
 | `DELETE` | `/ratings/:id` | Owner | Delete own rating |
 | `GET` | `/products/:productId/ratings/summary` | Auth + Registered | **TICKET-P6-002 Slice C.** `mine`/`global`/per-group aggregates — see Sharing above |
 
@@ -484,7 +492,7 @@ Every mutating route 404s with `{ error: 'category_not_found' }` for an unknown 
 - `categoryId: "<uuid>"` — must be the caller's own category (`404` unknown id, `403` another user's).
 - `categoryId: null` — explicitly clears the rating's category.
 - `seedSlug: "<slug>"` — find-or-create that seed for the caller in the same request (one round trip to rate *and* categorise), then assign it.
-- **Both fields omitted** — the rating's `categoryId` is left **untouched**. This is the semantics that matters for the offline rating outbox (`bread-sheet-app/lib/offline/outbox.ts`, TICKET-P8-004): a stale queued replay of `POST /api/ratings` that predates a category assignment must not silently wipe it on last-write-wins delivery. The controller only ever includes a `categoryId` key in the Prisma `upsert`'s `create`/`update` objects when the request actually said something about it (`resolveRatingCategory` returns a `{ kind: 'unset' } | { kind: 'set'; categoryId: string | null }` discriminated union specifically so "don't know" and "clear it" can never be confused) — omitting the key from a Prisma update leaves the column as-is, by construction, rather than relying on an extra read-modify-write.
+- **Both fields omitted** — the rating's `categoryId` is left **untouched**. This is the semantics that matters for the offline rating outbox (`bread-sheet-app/lib/offline/outbox.ts`, TICKET-P8-004): a stale queued replay of `POST /api/ratings` that predates a category assignment must not silently wipe it on last-write-wins delivery. The controller only ever includes a `categoryId` key in the Prisma insert/update data when the request actually said something about it (`resolveRatingCategory` returns a `{ kind: 'unset' } | { kind: 'set'; categoryId: string | null }` discriminated union specifically so "don't know" and "clear it" can never be confused) — omitting the key from a Prisma update leaves the column as-is, by construction, rather than relying on an extra read-modify-write.
 - `categoryId` and `seedSlug` together is `400` (ambiguous).
 
 A category is private to its own author, so it is only ever returned with the caller's own ratings. No endpoint lists other users' ratings: `GET /api/ratings/product/:productId`, which did, was removed ahead of TICKET-P6-002.

@@ -1,3 +1,4 @@
+import { MAX_GROUPS_PER_USER } from '../constants/groupConfig.js';
 import { isValidUuid } from './idValidator.js';
 import { GroupAutoShare } from '../generated/prisma_client/enums.js';
 import {
@@ -25,14 +26,11 @@ function asBodyObject(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
-function dedupe(values: string[]): string[] {
-  return Array.from(new Set(values));
-}
-
 function validateUuidArray(
   value: unknown,
   field: string,
   max: number,
+  lowercase = false,
 ): string[] {
   if (!Array.isArray(value)) {
     throw new ShareValidationError(field, `${field} must be an array`);
@@ -40,12 +38,18 @@ function validateUuidArray(
   if (value.length > max) {
     throw new ShareValidationError(field, `${field} must have at most ${max} entries`);
   }
+  const ids = new Set<string>();
   for (const v of value) {
     if (!isValidUuid(v)) {
       throw new ShareValidationError(field, `${field} must contain only valid ids`);
     }
+    ids.add(lowercase ? v.toLowerCase() : v);
   }
-  return dedupe(value as string[]);
+  return [...ids];
+}
+
+export function validateRatingShareGroupIds(value: unknown): string[] | undefined {
+  return value === undefined ? undefined : validateUuidArray(value, 'shareGroupIds', MAX_GROUPS_PER_USER, true);
 }
 
 export interface ShareSettingsInput {

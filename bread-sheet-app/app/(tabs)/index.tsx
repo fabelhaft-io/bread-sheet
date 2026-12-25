@@ -12,11 +12,11 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Image } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { AddChoiceSheet } from '@/components/add-choice-sheet';
+import { CategoryChipButton } from '@/components/category-chip-button';
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { SegmentedControl, type SegmentedControlOption } from '@/components/segmented-control';
 import { CenteredColumn } from '@/components/responsive/centered-column';
@@ -47,87 +47,12 @@ import { api } from '@/lib/api';
 import { categoryFilterCache } from '@/lib/offline/caches';
 import { readRatingsWithOutbox, visibleRatingsCache } from '@/lib/offline/outbox';
 import { formatApiError, OFFLINE_MESSAGE } from '@/lib/format-error';
-import { scoreTextColor, type ScoreTheme } from '@/lib/score-color';
+import { cardStyles, ProductThumb, RatingCard, relativeTime } from '@/components/rating-card';
 
 /** TICKET-P6-008 — the search bar's scope toggle. Defaults to "Mine". */
 type SearchScope = 'mine' | 'all';
 
 // ─── Small helpers ────────────────────────────────────────────────────────────
-
-// Displays a compact taste score badge, e.g. "7.5". TICKET-P9-015: colour
-// comes from the shared `scoreTextColor` (the same function the product
-// screen's slider badge uses) so both places stay WCAG-safe against the
-// card background they actually sit on (`colors.background`).
-function ScoreBadge({ score, theme }: { score: number; theme: ScoreTheme }) {
-  const label = score % 1 === 0 ? score.toFixed(1) : score.toString();
-  const color = scoreTextColor(score, theme, 'small');
-  return (
-    <View style={[badgeStyles.pill, { borderColor: color }]}>
-      <Text style={[badgeStyles.text, { color }]}>{label}</Text>
-      <Text style={badgeStyles.outOf}>/10</Text>
-    </View>
-  );
-}
-
-const badgeStyles = StyleSheet.create({
-  pill: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    borderWidth: 1.5,
-    borderRadius: 8,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    gap: 1,
-  },
-  text: { fontSize: 14, fontWeight: '700', lineHeight: 18 },
-  outOf: { fontSize: 10, color: '#aaa', marginBottom: 1 },
-});
-
-function ProductThumb({ image }: { image: string | null }) {
-  if (image) {
-    // `expo-image` with a memory+disk policy is what makes thumbnails survive
-    // an offline launch — RN's own Image has no persistent cache (P8-002).
-    return (
-      <Image
-        source={{ uri: image }}
-        style={thumbStyles.image}
-        contentFit="cover"
-        cachePolicy="memory-disk"
-      />
-    );
-  }
-  return (
-    <View style={thumbStyles.placeholder}>
-      <Text style={thumbStyles.emoji}>🍞</Text>
-    </View>
-  );
-}
-
-const thumbStyles = StyleSheet.create({
-  image: { width: 56, height: 56, borderRadius: 10 },
-  placeholder: {
-    width: 56,
-    height: 56,
-    borderRadius: 10,
-    backgroundColor: '#f0ece4',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emoji: { fontSize: 26 },
-});
-
-function relativeTime(dateStr: string | Date): string {
-  const date = typeof dateStr === 'string' ? new Date(dateStr) : dateStr;
-  const diffMs = Date.now() - date.getTime();
-  const diffMins = Math.floor(diffMs / 60_000);
-  if (diffMins < 1) return 'just now';
-  if (diffMins < 60) return `${diffMins}m ago`;
-  const diffHours = Math.floor(diffMins / 60);
-  if (diffHours < 24) return `${diffHours}h ago`;
-  const diffDays = Math.floor(diffHours / 24);
-  if (diffDays < 7) return `${diffDays}d ago`;
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
 
 // ─── Section components ───────────────────────────────────────────────────────
 
@@ -154,55 +79,6 @@ const sectionStyles = StyleSheet.create({
     marginBottom: SPACING_COMPACT.tightGap,
   },
 });
-
-function RatingCard({
-  entry,
-  bg,
-  textColor,
-  iconColor,
-  pendingSync,
-  theme,
-  onPress,
-}: {
-  entry: RatingEntry;
-  bg: string;
-  textColor: string;
-  iconColor: string;
-  /** The rating is still sitting in the offline outbox (P8-004). */
-  pendingSync: boolean;
-  theme: ScoreTheme;
-  onPress: () => void;
-}) {
-  return (
-    <TouchableOpacity style={[cardStyles.card, { backgroundColor: bg }]} onPress={onPress} activeOpacity={0.7}>
-      <ProductThumb image={entry.product.image} />
-      <View style={cardStyles.info}>
-        <Text style={[cardStyles.name, { color: textColor }]} numberOfLines={1}>
-          {entry.product.name}
-        </Text>
-        {entry.product.brand ? (
-          <Text style={[cardStyles.brand, { color: iconColor }]} numberOfLines={1}>
-            {entry.product.brand}
-          </Text>
-        ) : null}
-        <View style={cardStyles.scoreRow}>
-          <ScoreBadge score={entry.score} theme={theme} />
-          <Text style={[cardStyles.time, { color: iconColor }]}>{relativeTime(entry.createdAt)}</Text>
-          {pendingSync ? (
-            <Text testID={`rating-pending-sync-${entry.product.id}`} style={cardStyles.pendingSync}>
-              ⏳ Not synced yet
-            </Text>
-          ) : null}
-        </View>
-        {entry.comment ? (
-          <Text style={[cardStyles.comment, { color: iconColor }]} numberOfLines={2}>
-            {'"'}{entry.comment}{'"'}
-          </Text>
-        ) : null}
-      </View>
-    </TouchableOpacity>
-  );
-}
 
 function RecentCard({
   item,
@@ -237,23 +113,7 @@ function RecentCard({
 
 const CARD_GAP = 8;
 
-const cardStyles = StyleSheet.create({
-  card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 12,
-    borderRadius: 12,
-    gap: 12,
-  },
-  info: { flex: 1, gap: 3 },
-  name: { fontSize: 15, fontWeight: '600' },
-  brand: { fontSize: 13 },
-  scoreRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2, flexWrap: 'wrap' },
-  time: { fontSize: 12 },
-  pendingSync: { fontSize: 12, color: '#c98a1a', fontWeight: '600' },
-  comment: { fontSize: 13, fontStyle: 'italic', marginTop: 2 },
-  unverifiedBadge: { fontSize: 12, fontWeight: '600', marginTop: 2 },
-});
+
 
 function EmptyState({
   icon,
@@ -431,13 +291,11 @@ function CategoryChipRow({
   chips,
   selection,
   onSelect,
-  colors,
   compact,
 }: {
   chips: CategoryChip[];
   selection: CategoryFilterSelection;
   onSelect: (next: CategoryFilterSelection) => void;
-  colors: typeof Colors.light;
   compact: boolean;
 }) {
   return (
@@ -448,22 +306,9 @@ function CategoryChipRow({
       style={[chipRowStyles.container, compact && compactStyles.chipRow]}
       contentContainerStyle={chipRowStyles.content}
     >
-      <TouchableOpacity
-        testID="category-chip-all"
-        accessibilityRole="button"
-        accessibilityState={{ selected: selection.kind === 'all' }}
-        style={[
-          chipRowStyles.chip,
-          selection.kind === 'all' && { backgroundColor: colors.tint + '22', borderColor: colors.tint },
-        ]}
-        onPress={() => onSelect(ALL_FILTER)}
-      >
-        <Text
-          style={[chipRowStyles.chipText, { color: selection.kind === 'all' ? colors.tint : colors.icon }]}
-        >
-          All
-        </Text>
-      </TouchableOpacity>
+      <CategoryChipButton testID="category-chip-all" selected={selection.kind === 'all'} onPress={() => onSelect(ALL_FILTER)}>
+        All
+      </CategoryChipButton>
       {chips.map((chip) => {
         const isUncategorized = chip.id === UNCATEGORIZED_CHIP_ID;
         const next: CategoryFilterSelection = isUncategorized
@@ -473,21 +318,11 @@ function CategoryChipRow({
           (isUncategorized && selection.kind === 'uncategorized') ||
           (selection.kind === 'category' && selection.id === chip.id);
         return (
-          <TouchableOpacity
-            key={chip.id}
+          <CategoryChipButton key={chip.id}
             testID={isUncategorized ? 'category-chip-uncategorized' : `category-chip-${chip.id}`}
-            accessibilityRole="button"
-            accessibilityState={{ selected }}
-            style={[
-              chipRowStyles.chip,
-              selected && { backgroundColor: colors.tint + '22', borderColor: colors.tint },
-            ]}
-            onPress={() => onSelect(next)}
-          >
-            <Text style={[chipRowStyles.chipText, { color: selected ? colors.tint : colors.icon }]}>
-              {chip.name} ({chip.count})
-            </Text>
-          </TouchableOpacity>
+            selected={selected} onPress={() => onSelect(next)}>
+            {`${chip.name} (${chip.count})`}
+          </CategoryChipButton>
         );
       })}
     </ScrollView>
@@ -503,17 +338,6 @@ const chipRowStyles = StyleSheet.create({
     paddingHorizontal: 16,
     gap: 8,
     flexDirection: 'row',
-  },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  chipText: {
-    fontSize: 13,
-    fontWeight: '600',
   },
 });
 
@@ -817,7 +641,6 @@ export default function HomeScreen() {
               chips={categoryChips}
               selection={categoryFilter}
               onSelect={setCategoryFilter}
-              colors={colors}
               compact={compact}
             />
           ) : null}

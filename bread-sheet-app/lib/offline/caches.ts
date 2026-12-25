@@ -1,10 +1,10 @@
-import type { RatingEntry } from '@/features/ratings/types';
+import type { RatingEntry, RatingsSummary } from '@/features/ratings/types';
 import type { ProductDetail } from '@/features/products/types';
 import type { RatingCategory, UserCategory } from '@/features/categories/types';
 import type { CategoryFilterSelection } from '@/features/categories/filter';
-import type { GroupDetail, GroupSummary } from '@/features/groups/types';
+import type { GroupActivity, GroupDetail, GroupSummary } from '@/features/groups/types';
 
-import { getActiveCacheUser, peekCache, readCache, writeCache } from './store';
+import { getActiveCacheUser, peekCache, readCache, removeCache, writeCache } from './store';
 
 /**
  * The three read caches Phase 8 keeps on disk (P8-002), expressed as
@@ -165,6 +165,7 @@ export interface QueuedRatingIntent {
   comment: string | null;
   categoryId?: string | null;
   seedSlug?: string;
+  shareGroupIds?: string[];
 }
 
 /**
@@ -173,7 +174,7 @@ export interface QueuedRatingIntent {
  * still pending never overwrites the user's latest intent — whether that's
  * a rating the server has never seen, or a *change* to one it already has.
  *
- * While a product is queued, its taste/comment/category decision always
+ * While a product is queued, its taste/comment/category/sharing decision always
  * wins over whatever the server currently reports for it; the server only
  * supplies the fields the queued item has no opinion on (product metadata,
  * and a category it never touched). Once nothing is queued for a product,
@@ -240,7 +241,7 @@ function fallbackRatingBase(product?: ProductDetail): RatingEntry | null {
   };
 }
 
-/** Applies a queued intent's taste/comment/category decision onto a base entry. */
+/** Applies the queued intent onto a base entry. */
 function overlayQueuedIntent(
   base: RatingEntry,
   queued: QueuedRatingIntent,
@@ -251,6 +252,7 @@ function overlayQueuedIntent(
     score: queued.taste,
     taste: queued.taste,
     comment: queued.comment,
+    sharedGroupIds: queued.shareGroupIds ?? base.sharedGroupIds,
     category: resolveQueuedCategory(queued, base.category, cachedCategory),
   };
 }
@@ -394,6 +396,7 @@ export function groupDetailCache(id: string): ResourceCache<GroupDetail> {
  * caller can no longer open.
  */
 export async function dropGroupFromCaches(id: string): Promise<void> {
+  await removeCache(activityKey(id));
   const detailDoc = (await readCache<GroupDetailDoc>(GROUP_DETAIL_DOC)) ?? EMPTY_GROUP_DETAIL_DOC;
   if (id in detailDoc.byId) {
     const rest = { ...detailDoc.byId };
@@ -405,3 +408,15 @@ export async function dropGroupFromCaches(id: string): Promise<void> {
     await writeCache(GROUPS_DOC, list.filter((g) => g.id !== id));
   }
 }
+
+const activityKey = (id: string) => `group-activity-${id}`;
+const summaryKey = (id: string) => `ratings-summary-${id}`;
+
+function sharingCache<T>(name: string): ResourceCache<T> {
+  return { peek: () => peekCache<T>(name), read: () => readCache<T>(name),
+    write: (data) => writeCache(name, data) };
+}
+
+export const groupActivityCache = (id: string) => sharingCache<GroupActivity>(activityKey(id));
+export const ratingsSummaryCache = (id: string) => sharingCache<RatingsSummary>(summaryKey(id));
+export const dropRatingsSummary = (id: string) => removeCache(summaryKey(id));

@@ -1,18 +1,13 @@
-/**
- * Wire shapes for `/api/groups` and the display-name endpoints (TICKET-P6-002
- * Slice B — the server half, Slice A, is already merged; see
- * `groupController.ts#serializeSummary`/`serializeMember`/`serializeDetail`
- * and `userController.ts#getMe`/`updateMe`, which are the actual source of
- * truth this file mirrors).
- *
- * Sharing (`autoShare`, `RatingShare`, activity, "My sharing") is Slice C/D
- * and does not exist on the wire yet — nothing here mentions it.
- */
+import type { RatedProduct } from '@/features/ratings/types';
+
+export type AutoShare = 'NONE' | 'ALL' | 'CATEGORIES';
+
+export type ShareSettings = { autoShare: AutoShare; autoShareCategories: string[] };
 
 export type GroupRole = 'ADMIN' | 'MEMBER';
 
 /** One row of `GET /api/groups` — also the shape embedded in create/join responses. */
-export interface GroupSummary {
+export interface GroupSummary extends Partial<ShareSettings> {
   id: string;
   name: string;
   createdAt: string;
@@ -62,3 +57,9 @@ export interface MyProfile {
   username: string | null;
   isAnonymous: boolean;
 }
+
+export type GroupActivity = {
+  items: { ratingId: string; sharedAt: string; taste: number; comment: string | null;
+    username: string | null; product: RatedProduct }[];
+  nextCursor: string | null;
+};

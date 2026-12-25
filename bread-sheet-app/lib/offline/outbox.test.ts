@@ -132,6 +132,17 @@ describe('rating outbox', () => {
     expect(queue[0].seedSlug).toBeUndefined();
   });
 
+  it.each([[['household']], [[]]])('retains an explicit sharing choice when a queued edit omits it', async (groupIds) => {
+    await enqueueRating({ productId: '111', taste: 4, comment: null, shareGroupIds: groupIds });
+    await enqueueRating({ productId: '111', taste: 8, comment: 'edited' });
+    mockPost.mockResolvedValue(savedRating('111', 8));
+    await flushOutbox();
+    expect(mockPost).toHaveBeenCalledWith('/api/ratings', expect.objectContaining({
+      taste: 8, comment: 'edited', shareGroupIds: groupIds,
+    }), { expectedUserId: 'u1' });
+    expect(await readOutbox()).toEqual([]);
+  });
+
   it('includes categoryId/seedSlug on the POST when flushed', async () => {
     mockPost.mockImplementation((_path: string, body: { productId: string; taste: number }) =>
       Promise.resolve(savedRating(body.productId, body.taste)),

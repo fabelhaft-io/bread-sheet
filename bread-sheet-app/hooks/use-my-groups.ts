@@ -35,5 +35,5 @@ export function useMyGroups(userId: string | null) {
     fetcher: fetchMyGroups,
   });
 
-  return { groups: data ?? [], isLoading, isOffline, error, refresh, reseed };
+  return { groups: data ?? [], groupsKnown: data !== null, isLoading, isOffline, error, refresh, reseed };
 }

@@ -143,18 +143,24 @@ describe('GET /api/users/me/ratings', () => {
       { id: 2, taste: 9, product: { name: 'Baguette', image: null }, createdAt: '2026-04-05' },
       { id: 1, taste: 7, product: { name: 'Rye Bread', image: null }, createdAt: '2026-04-01' },
     ];
-    mockRatingFindMany.mockResolvedValue(ratings);
+    mockRatingFindMany.mockResolvedValue([
+      { ...ratings[0], shares: [{ groupId: 'group-1' }] },
+      { ...ratings[1], shares: [] },
+    ]);
 
     const res = await request(app)
       .get('/api/users/me/ratings')
       .set('Authorization', 'Bearer token');
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual(ratings);
+    expect(res.body).toEqual([
+      { ...ratings[0], sharedGroupIds: ['group-1'] },
+      { ...ratings[1], sharedGroupIds: [] },
+    ]);
 
     // Stored S3 keys on the included product resolve to public URLs
     mockRatingFindMany.mockResolvedValue([
-      { id: 3, taste: 8, product: { name: 'Ciabatta', image: 'processed/abc.jpg' }, createdAt: '2026-04-06' },
+      { id: 3, taste: 8, product: { name: 'Ciabatta', image: 'processed/abc.jpg' }, createdAt: '2026-04-06', shares: [] },
     ]);
     const res2 = await request(app)
       .get('/api/users/me/ratings')
@@ -164,6 +170,7 @@ describe('GET /api/users/me/ratings', () => {
       expect.objectContaining({
         where: { userId: 'user-1' },
         orderBy: { createdAt: 'desc' },
+        include: expect.objectContaining({ shares: { select: { groupId: true } } }),
       })
     );
   });
@@ -177,6 +184,7 @@ describe('GET /api/users/me/ratings', () => {
         product: { name: 'Chianti', image: null },
         createdAt: '2026-04-07',
         category: { id: 'cat-1', name: 'Wine' },
+        shares: [],
       },
       {
         id: 5,
@@ -184,6 +192,7 @@ describe('GET /api/users/me/ratings', () => {
         product: { name: 'Water', image: null },
         createdAt: '2026-04-06',
         category: null,
+        shares: [],
       },
     ]);
 

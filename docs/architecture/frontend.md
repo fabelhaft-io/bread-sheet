@@ -760,9 +760,17 @@ the client: the Explore tab (the Expo sample screen — `explore.tsx`, `collapsi
 unused elsewhere first) becomes the **Groups** tab, `app/(tabs)/groups.tsx`, icon
 `person.3.fill` → MaterialIcons `groups`.
 
-**Sharing does not exist yet.** `RatingShare`, `autoShare`, an Activity feed, "My sharing" — all
-Slice C/D. Nothing in this screen or the detail screen claims a group member can see another
-member's ratings, and none of the copy announces it: it only says what a group is.
+**Sharing (Slice D).** A group sees a rating only if it was shared there. Group detail opens on
+Activity, or on My sharing after creating or joining. Activity caches its first page and uses the
+server cursor for later pages. My sharing changes future defaults separately from existing ratings.
+Individual and bulk shares are online-only and update the cached ratings after success.
+
+Registered users with groups can review sharing on a product; registered users see cached group
+and Everyone aggregates when available. Counts and highest ratings are displayed only as returned
+by the API, below the rating form. Once groups have loaded from cache or network, a new rating
+sends the displayed selection (`shareGroupIds`, including an empty list). The outbox preserves that
+choice across queued edits, and My sharing shows it on the queued rating. Existing shares change only via group
+share endpoints. Optional sharing fields keep older caches readable without a version bump.
 
 **Business logic lives in `features/groups/`**, mirroring `features/categories/`'s split:
 - `types.ts` — wire types (`GroupSummary`, `GroupMemberView`, `GroupDetail`, …) mirroring
@@ -887,8 +895,8 @@ group that's still sitting in the on-disk cache from before. Continuing to rende
 list after the server has said "you're not a member any more" would be a worse failure than losing
 the stale-while-revalidate benefit for this one terminal case, so the check runs ahead of the
 loading/offline/generic-error branches rather than only covering the "nothing cached" path. The
-first time this fires, `dropGroupFromCaches(id)` removes the group from both caches (a `useRef`
-guard stops it from re-running on every re-render) — a later visit should not resurrect a group
+first time this fires, `dropGroupFromCaches(id)` removes cached group detail, Activity and the list
+entry — a later visit should not resurrect a group
 you've confirmed you're no longer in.
 
 ### Offline caches — `lib/offline/caches.ts`

@@ -3,7 +3,7 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { ApiError, NetworkError } from '@/lib/api';
-import { productCache, ratingsCache } from '@/lib/offline/caches';
+import { groupsCache, productCache, ratingsCache, ratingsSummaryCache } from '@/lib/offline/caches';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
 
 import ProductScreen from './[id]';
@@ -175,7 +175,11 @@ describe('ProductScreen — offline (P8-002)', () => {
     // This is what the self-healing poll (hooks/use-outbox.tsx) calls once a
     // probe confirms connectivity is back — unlike a ratings reseed, this
     // must actually re-run the product's own fetch.
-    mockApiGet.mockResolvedValue(PRODUCT);
+    mockApiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/groups' || path.startsWith('/api/users/me/')) return [];
+      if (path.endsWith('/ratings/summary')) return { mine: null, global: null, groups: [] };
+      return PRODUCT;
+    });
     await act(async () => {
       onReconnect?.();
     });
@@ -192,7 +196,11 @@ describe('ProductScreen — offline (P8-002)', () => {
     const onReconnect = latestOnReconnect('product-p1');
     expect(onReconnect).toBeDefined();
 
-    mockApiGet.mockResolvedValue(PRODUCT);
+    mockApiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/groups' || path.startsWith('/api/users/me/')) return [];
+      if (path.endsWith('/ratings/summary')) return { mine: null, global: null, groups: [] };
+      return PRODUCT;
+    });
     await act(async () => {
       onReconnect?.();
     });
@@ -244,7 +252,11 @@ describe('ProductScreen — offline rating submission (P8-004)', () => {
       isAnonymous: false,
       isLoading: false,
     });
-    mockApiGet.mockResolvedValue(PRODUCT);
+    mockApiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/groups' || path.startsWith('/api/users/me/')) return [];
+      if (path.endsWith('/ratings/summary')) return { mine: null, global: null, groups: [] };
+      return PRODUCT;
+    });
     await ratingsCache.write([]);
   });
 
@@ -263,6 +275,7 @@ describe('ProductScreen — offline rating submission (P8-004)', () => {
       productId: PRODUCT.id,
       taste: 5,
       comment: null,
+      shareGroupIds: [],
     });
   });
 
@@ -318,5 +331,141 @@ describe('ProductScreen — offline rating submission (P8-004)', () => {
     const { findByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
 
     await findByTestId('product-pending-sync');
+  });
+});
+
+const household = { id: 'g1', name: 'Household', memberCount: 2, myRole: 'MEMBER' as const,
+  createdAt: '2026-12-01', autoShare: 'ALL' as const };
+const office = { ...household, id: 'g2', name: 'Office', autoShare: 'CATEGORIES' as const, autoShareCategories: ['c1'] };
+const rating = { id: 'r1', score: 5, taste: 5, comment: null, createdAt: '2026-12-01', product: PRODUCT, category: null };
+const summary = {
+  mine: null, global: { average: 7.5 },
+  groups: [{ id: 'g1', name: 'Household', average: 8, count: 2, top: { taste: 9, username: 'Jano', userId: 'u2' } }],
+};
+
+describe('ProductScreen — sharing', () => {
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    files.clear();
+    __resetOfflineStoreForTests();
+    setActiveCacheUser('u1');
+    mockUseSession.mockReturnValue({ session: { user: { id: 'u1' } }, isAnonymous: false });
+    await ratingsCache.write([]);
+    const category = { id: 'c1', name: 'Bread', slug: 'bread-bakery', isSeed: true, ratingCount: 1 };
+    mockApiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/groups') return [household, office];
+      if (path.endsWith('/categories')) return [category];
+      if (path.endsWith('/ratings/summary')) return summary;
+      return { ...PRODUCT, suggestedCategory: 'bread-bakery' };
+    });
+  });
+
+  it('submits the sharing preview for the current category', async () => {
+    mockApiPost.mockResolvedValue(rating);
+    const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await screen.findByText('Will be shared with: Household, Office');
+    await fireEvent.press(screen.getByLabelText('Remove category'));
+    await screen.findByText('Will be shared with: Household');
+    await fireEvent.press(screen.getByTestId('taste-step-plus'));
+    await fireEvent.press(screen.getByText('Submit Rating'));
+    const [, body] = mockApiPost.mock.calls[0];
+    expect(body.shareGroupIds).toEqual(['g1']);
+    await waitFor(() => expect(mockApiGet.mock.calls.filter(([path]) => path.endsWith('/ratings/summary'))).toHaveLength(2));
+  });
+
+  it('queues an explicit empty choice rather than using policy offline', async () => {
+    mockApiPost.mockRejectedValue(new NetworkError());
+    const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await fireEvent.press(await screen.findByText('Will be shared with: Household, Office'));
+    await fireEvent.press(await screen.findByLabelText('Share with Household'));
+    await fireEvent.press(screen.getByLabelText('Share with Office'));
+    await fireEvent.press(screen.getByText('Done'));
+    await screen.findByText('Not shared with a group');
+    await fireEvent.press(screen.getByTestId('taste-step-plus'));
+    await fireEvent.press(screen.getByText('Submit Rating'));
+    await screen.findByTestId('rating-queued-offline');
+    expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', expect.objectContaining({ shareGroupIds: [] }));
+    expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ shareGroupIds: [] }));
+  });
+
+  it.each([['cached policies', [household], ['g1']], ['cached empty list', [], []], ['unknown groups', null, undefined]] as const)(
+    'queues the displayed sharing choice with %s', async (_name, cachedGroups, expected) => {
+      await productCache('p1').write(PRODUCT);
+      if (cachedGroups) await groupsCache.write([...cachedGroups]);
+      mockApiGet.mockRejectedValue(new NetworkError());
+      mockApiPost.mockRejectedValue(new NetworkError());
+      const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+      if (cachedGroups?.length) await screen.findByText('Will be shared with: Household');
+      await fireEvent.press(await screen.findByTestId('taste-step-plus'));
+      await fireEvent.press(screen.getByText('Submit Rating'));
+      await screen.findByTestId('rating-queued-offline');
+      for (const body of [mockApiPost.mock.calls[0][1], mockEnqueue.mock.calls[0][0]]) {
+        if (expected === undefined) expect(body).not.toHaveProperty('shareGroupIds');
+        else expect(body.shareGroupIds).toEqual(expected);
+      }
+    },
+  );
+
+  it.each([false, true])('hides unavailable global averages (has group rows: %s)', async (hasGroups) => {
+    await productCache('p1').write(PRODUCT);
+    await ratingsSummaryCache('p1').write({ ...summary, global: { average: null }, groups: hasGroups ? summary.groups : [] });
+    mockApiGet.mockRejectedValue(new NetworkError());
+    const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await screen.findByTestId('rating-submit-button');
+    expect(screen.queryByText('Everyone')).toBeNull();
+    if (hasGroups) {
+      expect(await screen.findByText('8.0/10')).toBeTruthy();
+      expect(screen.getByText('Ratings')).toBeTruthy();
+    } else expect(screen.queryByTestId('product-ratings-summary')).toBeNull();
+  });
+
+  it('updates shares on an existing rating immediately and refreshes the summary', async () => {
+    await ratingsCache.write([rating]);
+    let isShared = false;
+    const put = api.put as jest.Mock;
+    const remove = api.delete as jest.Mock;
+    put.mockImplementation(async () => { isShared = true; return { sharedCount: 1 }; });
+    remove.mockRejectedValueOnce(new NetworkError()).mockImplementation(async () => { isShared = false; });
+    mockApiGet.mockImplementation(async (path: string) => path === '/api/groups' ? [household]
+      : path.endsWith('/ratings/summary') ? isShared ? summary : { ...summary, groups: [] }
+        : path.endsWith('/categories') ? [] : PRODUCT);
+    const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await fireEvent.press(await screen.findByText('Not shared with a group'));
+    const toggle = () => screen.getByLabelText('Share with Household');
+    await fireEvent.press(toggle());
+    expect(put).toHaveBeenCalledWith('/api/groups/g1/shares', { mode: 'SELECTED', ratingIds: ['r1'] });
+    await screen.findByText('Highest: 9 · Jano');
+    expect((await ratingsCache.read())?.[0].sharedGroupIds).toEqual(['g1']);
+    await fireEvent.press(toggle());
+    await screen.findByText(/appear to be offline/);
+    expect(toggle().props.accessibilityState.checked).toBe(true);
+    await fireEvent.press(toggle());
+    expect(remove).toHaveBeenLastCalledWith('/api/groups/g1/shares/r1');
+    await waitFor(() => expect(screen.queryByText('Highest: 9 · Jano')).toBeNull());
+    expect(mockEnqueue).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByText('Done'));
+    await screen.findByText('Not shared with a group');
+  });
+
+  it('reads the cached summary offline and opens its group without inventing a global count', async () => {
+    await productCache('p1').write(PRODUCT);
+    await ratingsSummaryCache('p1').write(summary);
+    await groupsCache.write([household]);
+    mockApiGet.mockRejectedValue(new NetworkError());
+    const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await screen.findByText('Highest: 9 · Jano');
+    expect(screen.getByText('Everyone')).toBeTruthy();
+    expect(screen.queryByText(/7.5\/10 ·/)).toBeNull();
+    await fireEvent.press(screen.getByText('Household'));
+    expect(mockRouter.push).toHaveBeenCalledWith({ pathname: '/(app)/group/[id]', params: { id: 'g1' } });
+  });
+
+  it('does not request sharing or summary data for a guest', async () => {
+    mockUseSession.mockReturnValue({ session: { user: { id: 'u1' } }, isAnonymous: true });
+    const screen = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await screen.findByText(PRODUCT.name);
+    expect(screen.queryByTestId('product-ratings-summary')).toBeNull();
+    expect(screen.queryByText(/shared with/)).toBeNull();
+    expect(mockApiGet.mock.calls.some(([path]) => path.endsWith('/ratings/summary') || path === '/api/groups')).toBe(false);
   });
 });
