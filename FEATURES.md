@@ -1887,15 +1887,15 @@ found on the same pass and are tracked together.
 - [ ] A device that goes offline with the app open and later regains connectivity sees the rating outbox
       drain and every visible offline indicator (Home tab, product screen, gtin resolver) clear within
       ~30 s, with no user action and no extra requests while nothing is queued or offline.
-- [ ] A struggling backend (429/5xx) still backs off per `backoffFor`; a plain loss of signal never grows
+- [x] A struggling backend (429/5xx) still backs off per `backoffFor`; a plain loss of signal never grows
       past the base ~30 s cadence.
-- [ ] Denying camera permission until Android stops offering its own dialog shows a "turned off in
+- [x] Denying camera permission until Android stops offering its own dialog shows a "turned off in
       settings" message and opens the system Settings screen; granting it there and returning to the app
       (with or without switching tabs) lets the scan tab work with no restart.
-- [ ] Neither permission recheck mechanism re-triggers a scan or a permission prompt by itself.
-- [ ] The torch button and manual-entry dock never overlap, verified structurally (shared flow-laid-out
+- [x] Neither permission recheck mechanism re-triggers a scan or a permission prompt by itself.
+- [x] The torch button and manual-entry dock never overlap, verified structurally (shared flow-laid-out
       parent, neither independently absolute-positioned) since unit tests cannot measure real pixel layout.
-- [ ] `npm run lint`, `npx tsc --noEmit` and `npm test` all pass in `bread-sheet-app/`.
+- [x] `npm run lint`, `npx tsc --noEmit` and `npm test` all pass in `bread-sheet-app/`.
 - [ ] The visual result of all four fixes is still confirmed on a real device/emulator — unit tests prove
       the logic, not the pixels.
 
