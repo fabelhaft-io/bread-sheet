@@ -2,8 +2,6 @@ import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
-  KeyboardAvoidingView,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +11,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { SPACING_COMPACT } from '@/constants/spacing';
@@ -281,9 +280,9 @@ export default function AddCustomProductScreen() {
   if (mode === 'create') {
     const photoShown = photoUri;
     return (
-      <KeyboardAvoidingView
+      <KeyboardAvoidingScreen
         style={{ flex: 1, backgroundColor: colors.background }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        headerShown
       >
         <ScrollView
           contentContainerStyle={[styles.scrollContent, compact && compactStyles.scrollContent]}
@@ -393,7 +392,7 @@ export default function AddCustomProductScreen() {
             </TouchableOpacity>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoidingScreen>
     );
   }
 

@@ -715,6 +715,7 @@ export default function HomeScreen() {
     <ScrollView
       testID="home-screen"
       style={[styles.container, { backgroundColor: containerBg }]}
+      keyboardShouldPersistTaps="handled"
       {...scrollProps}
       onScroll={handleScroll}
       scrollEventThrottle={200}

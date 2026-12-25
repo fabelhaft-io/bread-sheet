@@ -64,7 +64,7 @@ export interface FlushResult {
 }
 
 /** Delay before retry number `attemptsSoFar + 1`: 30s, 1m, 2m … capped. */
-function backoffFor(attemptsSoFar: number): number {
+export function backoffFor(attemptsSoFar: number): number {
   return Math.min(BASE_BACKOFF_MS * 2 ** attemptsSoFar, MAX_BACKOFF_MS);
 }
 
@@ -241,22 +241,14 @@ async function runFlush(): Promise<FlushResult> {
  * Re-fetches the ratings list once and reconciles it against whatever is
  * still queued — replacing a synced rating's made-up local id with the
  * server's real one, and reverting a dropped rating to the server's actual
- * state (no longer queued, so nothing re-injects it).
+ * state (no longer queued, so nothing re-injects it). Throws on failure; see
+ * the two callers below for why each handles that differently.
  */
-async function revalidateRatingsAfterFlush(
+async function fetchAndReconcileRatings(
   remaining: OutboxRating[],
-  flushUserId: string | null,
+  flushUserId: string,
 ): Promise<void> {
-  if (!flushUserId) return;
-  let fresh: RatingEntry[];
-  try {
-    fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
-  } catch {
-    // The next natural revalidation (a mount, a foreground, a pull-to-refresh)
-    // will retry this; must not throw, or it would take down a flush that
-    // already succeeded.
-    return;
-  }
+  const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
   // The active user may have changed while the request was in flight — never
   // let one user's ratings land in another's cache.
   if (getActiveCacheUser() !== flushUserId) return;
@@ -268,6 +260,56 @@ async function revalidateRatingsAfterFlush(
   const previousCached = await ratingsCache.read();
   const merged = reconcileRatingsWithOutbox(fresh, remaining, previousCached);
   await ratingsCache.write(merged);
+}
+
+async function revalidateRatingsAfterFlush(
+  remaining: OutboxRating[],
+  flushUserId: string | null,
+): Promise<void> {
+  if (!flushUserId) return;
+  try {
+    await fetchAndReconcileRatings(remaining, flushUserId);
+  } catch {
+    // The next natural revalidation (a mount, a foreground, a pull-to-refresh,
+    // or the P9-013 connectivity poll below) will retry this; must not throw,
+    // or it would take down a flush that already succeeded.
+  }
+}
+
+/**
+ * Whether a probe failure should back off (the server itself is unwell —
+ * respect the same 5xx/429 caution the per-item outbox retry already does)
+ * or should not (plain `NetworkError`/anything else — this is exactly the
+ * "regained a signal" moment the probe exists for, and a 30-minute cap would
+ * make that invisible for half an hour after a tunnel ride).
+ */
+export function isProbeBackoffError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 429 || err.status >= 500);
+}
+
+export interface ConnectivityProbeResult {
+  ok: boolean;
+  /** Set when `ok` is false and the failure means "wait before trying again". */
+  backoff: boolean;
+}
+
+/**
+ * Re-checks connectivity for a screen that is showing "offline" with nothing
+ * left to flush — `flushOutbox()` alone no-ops against an empty queue, so
+ * this is what lets e.g. the Home tab's ratings list notice connectivity
+ * actually returning, instead of waiting for a pull-to-refresh or a
+ * background/foreground cycle (P9-013). Reuses the same reconciliation as a
+ * post-flush revalidation, just without a flush of its own having happened.
+ */
+export async function probeConnectivity(userId: string | null): Promise<ConnectivityProbeResult> {
+  if (!userId) return { ok: true, backoff: false };
+  try {
+    const queue = await readOutbox();
+    await fetchAndReconcileRatings(queue, userId);
+    return { ok: true, backoff: false };
+  } catch (err) {
+    return { ok: false, backoff: isProbeBackoffError(err) };
+  }
 }
 
 /** Reset the shared flush guard. Tests only. */

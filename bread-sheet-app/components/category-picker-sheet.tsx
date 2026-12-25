@@ -1,9 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,6 +11,7 @@ import {
   View,
 } from 'react-native';
 
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { findNearMatch } from '@/features/categories/match';
@@ -284,7 +283,7 @@ function SheetBody({
 
   // ─── List: own categories, then unused seeds, then "+ New category" ──
   return (
-    <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingScreen style={styles.backdrop} headerShown={false}>
       <Pressable testID="category-picker-backdrop" style={StyleSheet.absoluteFill} onPress={onClose} />
       <View style={[styles.sheet, { backgroundColor: colors.background }]}>
         <View style={styles.grabber} />
@@ -356,7 +355,7 @@ function SheetBody({
           <Text style={[styles.secondaryText, { color: colors.icon }]}>Cancel</Text>
         </TouchableOpacity>
       </View>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingScreen>
   );
 }
 
@@ -371,13 +370,13 @@ function Backdrop({
   children: ReactNode;
 }) {
   return (
-    <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingScreen style={styles.backdrop} headerShown={false}>
       <Pressable testID="category-picker-backdrop" style={StyleSheet.absoluteFill} onPress={onClose} />
       <View style={[styles.sheet, { backgroundColor: colors.background }]}>
         <View style={styles.grabber} />
         {children}
       </View>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingScreen>
   );
 }
 

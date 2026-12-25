@@ -1,3 +1,4 @@
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
@@ -7,8 +8,6 @@ import { Link, useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Platform,
   StyleSheet,
   TextInput,
   TouchableOpacity,
@@ -49,10 +48,7 @@ export default function LoginScreen() {
   }
 
   return (
-    <KeyboardAvoidingView
-      style={styles.keyboardView}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
+    <KeyboardAvoidingScreen style={styles.keyboardView} headerShown={false}>
       <ThemedView style={styles.container}>
         <ThemedText type="title" style={styles.title}>Welcome back</ThemedText>
         <ThemedText style={styles.subtitle}>Sign in to your account</ThemedText>
@@ -102,7 +98,7 @@ export default function LoginScreen() {
           Don&lsquo;t have an account? Sign up
         </Link>
       </ThemedView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingScreen>
   );
 }
 

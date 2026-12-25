@@ -20,6 +20,7 @@ import Animated, {
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { CategoryPickerSheet, type PickerActionResult } from '@/components/category-picker-sheet';
@@ -815,12 +816,14 @@ export default function ProductScreen() {
   }
 
   return (
-    <ScrollView
-      testID="product-screen"
-      style={{ flex: 1, backgroundColor: colors.background }}
-      contentContainerStyle={[styles.scrollContent, compact && compactStyles.scrollContent]}
-      {...scrollProps}
-    >
+    <KeyboardAvoidingScreen style={{ flex: 1, backgroundColor: colors.background }} headerShown>
+      <ScrollView
+        testID="product-screen"
+        style={{ flex: 1, backgroundColor: colors.background }}
+        contentContainerStyle={[styles.scrollContent, compact && compactStyles.scrollContent]}
+        keyboardShouldPersistTaps="handled"
+        {...scrollProps}
+      >
       {product?.image && !imageError ? (
         // `memory-disk` is what makes the hero shot render on an offline
         // launch — RN's own Image keeps nothing across restarts (P8-002).
@@ -1147,7 +1150,8 @@ export default function ProductScreen() {
         onCreate={handleCreateCategory}
         onClear={handleClearCategory}
       />
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingScreen>
   );
 }
 
