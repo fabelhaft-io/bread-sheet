@@ -101,7 +101,12 @@ export default function ProfileScreen() {
             {isAnonymous ? 'Guest' : (session?.user.email ?? 'Unknown')}
           </Text>
           <Text style={[styles.accountSubtitle, { color: iconColor }]}>
-            {isAnonymous ? 'Guest account — data is local only' : 'Registered account'}
+            {isAnonymous
+              // TICKET-P9-015: "data is local only" was untrue — ratings are
+              // stored on the server, just under a device-only account with
+              // no way to sign back in from elsewhere.
+              ? 'Guest account. Your ratings can only be reached from this phone.'
+              : 'Registered account'}
           </Text>
         </View>
       </View>

@@ -776,7 +776,10 @@ export default function HomeScreen() {
             onPress={() => router.push('/(account)/upgrade')}
           >
             <Text style={[styles.guestBannerText, { color: colors.tint }]}>
-              Create an account so these ratings don&apos;t stay tied to this device →
+              {/* TICKET-P9-015: consistent with the profile tab's guest copy —
+                  ratings are already on the server, just reachable only from
+                  this phone until there's an account to sign into elsewhere. */}
+              Create an account so your ratings can be reached from more than this phone →
             </Text>
           </TouchableOpacity>
         )}
