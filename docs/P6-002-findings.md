@@ -1568,3 +1568,46 @@ ADR 0006 did not already make.
 - Per-member accessibility labels; member actions wrap below the name on narrow screens and sit further apart;
   Android's back button closes an open form.
 - Left as they are: F-L1 to F-L7 and the other design notes. Sharing arrives with slices C and D.
+
+## Slice B — reviewer re-check of the follow-up — 2026-12-25
+
+**Verdict: `PASS`.** Range re-checked: `b77723c..d28be07` (one commit). Matrix at `d28be07`:
+`typecheck` 0 · `npx eslint .` 0 errors (same single pre-existing warning) · `npm test`
+**62 suites / 780 tests, all pass** · `npm run test:e2e` against a reviewer-built web server on
+`:8098` **13/13 pass**.
+
+- **F-M1 — fixed, and the fix is load-bearing.** The fixture now keeps `code` on the `MEMBER`
+  payload, and re-running the original mutation (delete `isAdmin &&`) turns the suite red:
+  `CAUGHT | M4 invite code shown to a member | 1 failed, 23 passed`. It was green before.
+- **F-M2 — fixed; measured in a browser, not just unit-tested.** 8 idle Home↔Groups round-trips
+  now cost **0** extra `GET /api/groups` (was 8). A kick invalidates and the next visit to the tab
+  reloads (`1 → 2`). Leaving drops the group and the stale "4 members" row does not come back.
+  Switching users still loads the new user's list and never shows the previous one — the
+  module-level `loadedAt` is not a leak, because a changed `userId` re-keys `useCachedResource`
+  and refetches on mount regardless of freshness. A failed fetch does not mark the list fresh.
+  Both directions of the gate are covered by new tests (mutations N1 "always refetch" and N2
+  "never stale" both caught).
+- **Android back — fixed for native, correctly inert elsewhere.** The listener is registered only
+  while a form is open (asserted: not called in list mode) and only while the tab is focused, and
+  it is removed on cleanup; both mutations caught (N5 remove the handler, N6 return `false`
+  instead of swallowing). Native could not be exercised here — on web `BackHandler` is a no-op, so
+  browser back still leaves the tab, and no console error surfaced when a form opened.
+- **Member rows at 320 and 412 px — fixed.** `flexWrap` + `flexBasis: 150` puts the actions on
+  their own line at 320 px, so "Bartholomew Maximilian" no longer hyphenates mid-word; at 412 px
+  names wrap at word boundaries with the actions still inline. The gap between "Remove admin" and
+  "Remove" is 24 px (was 14). Screenshots: `f3-members-320x568.png`, `f3-members-412x915.png`.
+- **Per-member accessibility labels — present** on make-admin, remove-admin and kick, each naming
+  the member and falling back to "this member" for a null username.
+
+Residual, all Low and none blocking (no fix requested):
+
+- The `invalidateMyGroups()` **call sites** are untested — removing it from `runAction` (N3) or
+  from `closeGoneGroup` (N4) leaves 47 tests green. Both were verified behaviourally in a browser.
+  Same family as F-L1.
+- The new accessibility labels have no assertion (N7 — flattening the kick label back to "Remove"
+  stays green).
+- An offline user whose list was fetched less than a minute ago no longer re-attempts on a tab
+  return, so the stale list shows with no offline indicator for up to 60 s. That is the intended
+  trade and the 30 s reconnect poll still covers the case once a revalidation has failed.
+
+F-L1 to F-L7 and the other design notes are untouched by this commit, as the follow-up says.
