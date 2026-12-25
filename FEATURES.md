@@ -1767,6 +1767,59 @@ same gap, and P6-007's `custom_product_name_unique` index will too. Follow-up 1 
       never reproduced live.
 - [x] Locally, `npm test` without the guard var still needs no database.
 
+### [TICKET-P9-014] Fix Unreliable Product Lookups (`GET /api/products/gtin/:gtin`)
+**Goal:** A barcode scan or manual entry for a product not yet cached locally resolves reliably, instead
+of intermittently telling the user "Could not look up this product. Please try again." for a product
+that in fact exists.
+**Context:** Hands-on testing against the real AWS dev server found `GET /api/products/gtin/:gtin`
+failing on 5 of 11 lookups of uncached GTINs — including the same code failing, then succeeding, on a
+later attempt. Each failure came back in about 2.5 s or less, so this is unlikely to be the previous 5 s
+per-request timeout. The *exact* upstream (Open Food Facts) status behind these failures was never
+confirmed — this ticket does not claim to know it. `services/productService.ts#fetchFromOpenFoodFacts`
+had three structural gaps regardless of the exact cause: it sent no custom `User-Agent`, although Open
+Food Facts requires one of the form `AppName/Version (contact)`; it made a single attempt with no retry;
+and a non-ok response became a plain `Error`, which `errorHandler` turned into a generic `500` with no
+`code` and no server-side record of what the upstream actually said (CLAUDE.md: a dependency failing
+should be a `502`/`503` with a `code`, never a generic `500` — see `services/geminiDeadline.ts`). On the
+app side, the GTIN resolver's `400`/`404`/offline states are already specific, but its generic `error`
+state showed the same copy for every non-400/404/offline failure, including a 5xx that hides the "add
+this product" path for an unknown barcode.
+**Implementation:**
+- Send a custom `User-Agent` on every Open Food Facts request: `BreadSheet/<package version>
+  (https://github.com/fabelhaft-io/bread-sheet)` — a fixed constant, never an email address.
+- One short, bounded retry: at most 2 attempts total inside a budget well inside the app's and API
+  Gateway's own limits (30 s at the gateway; aim for at most ~8 s total). Retry only on a network
+  error/timeout or a 5xx — never on `404` (OFF's legitimate "not in catalogue" answer) or `403`. A `429`
+  must never be hammered: honour a small `Retry-After` only if it still fits the remaining budget,
+  otherwise fail without a second attempt.
+- On final failure, answer `503 { code: 'upstream_unavailable' }` (or `502`, consistent with the existing
+  `services/geminiDeadline.ts` convention) instead of a generic `500`.
+- Log a structured warning per failed attempt (upstream status, attempt number, duration, gtin — no
+  secrets) so a recurrence is diagnosable from CloudWatch.
+- `app/(app)/product/gtin/[gtin].tsx`'s generic error state shows plain, specific copy for this failure
+  (e.g. "The product database isn't answering right now. Please try again in a moment.") through the
+  existing `formatApiError` chokepoint (5xx never shows the raw server message), with the existing "Try
+  again" button unchanged. The screen's title also moves off `_layout.tsx`'s static "Looking up…" once
+  it lands on an error/not-found state.
+- No other UI changes, and no change to the existing "empty OFF product name → persisted as `Unknown
+  Product`" behaviour — that's a known, documented open question, not something this ticket fixes.
+**Acceptance Criteria:**
+- [x] `fetchFromOpenFoodFacts` sends the `BreadSheet/<version> (https://github.com/fabelhaft-io/bread-sheet)`
+      User-Agent on every request.
+- [x] A network error/timeout or 5xx triggers exactly one retry, then succeeds if the retried request
+      succeeds (verified with a test using fake timers).
+- [x] A `404` or `403` from Open Food Facts is never retried.
+- [x] A `429`'s `Retry-After` is honoured only when small and within the remaining budget; otherwise the
+      lookup fails without hammering OFF again. The total retry budget never exceeds ~8 s end to end.
+- [x] Exhausting the retry answers `503 { code: 'upstream_unavailable' }` (or `502`, matching the
+      existing convention) — never a generic `500` and never the raw upstream message.
+- [x] A structured warning is logged for each failed attempt, naming the upstream status, attempt number,
+      duration and gtin, with no secrets.
+- [x] The GTIN resolver's error state shows the new plain copy for this failure (verified via
+      `lib/format-error.ts`'s existing 5xx rule — the raw server message is never rendered) and the
+      screen's title is no longer "Looking up…" once on that state.
+- [x] `npm run typecheck`, `npm test` pass in both `server/` and `bread-sheet-app/`.
+
 ### [TICKET-P9-012] Prove the Rate Limiters Actually Throttle
 **Goal:** "Rate-limited" in an acceptance criterion means a test saw a `429`, not that a middleware is
 mounted.
