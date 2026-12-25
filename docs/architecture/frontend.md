@@ -350,6 +350,10 @@ The product itself is read through `useCachedResource` (see *Offline & Performan
 
 When a rating is found, the slider and comment field are pre-populated, the section title flips from "How does it taste?" to "Your rating", and the submit button reads "Update Rating". This applies to anonymous users too (P8-003) — their ratings are stored server-side under their anonymous user id, which now survives a restart.
 
+**No accidental 5.0 (TICKET-P9-015).** The taste state is `number | null`, never defaulted to a midpoint — a product nobody on this device has rated must never render as if it already has a score of 5. The slider (`components/taste-slider.tsx`) shows the unset state as a grey `"–/10"` badge with no filled track at all (the fill and thumb are `opacity: 0`, not just dim, so there is genuinely nothing to misread as a chosen value), and the Submit button is disabled with a visible `"Choose a score first"` hint (`rating-score-hint`) until a value exists. Dragging, tapping the track, or the `taste-step-minus`/`taste-step-plus` buttons set a value; the stepper buttons specifically jump straight to `5.0` from the unset state (rather than stepping by 0.5 from an invisible starting point) so − / + still behave predictably on first touch. **`0.0` is a valid, chosen score** — every check in this flow (including the stepper's disabled state and the Submit gate) tests `=== null`, never truthiness, so a rating of zero is indistinguishable from any other chosen value once set. Accessibility: the slider is one `accessibilityRole="adjustable"` element with `accessibilityValue={{ min: 0, max: 10, now, text }}` (`text` is `"Not chosen"` while unset, `"<n> out of 10"` once set) and `accessibilityActions` wired to the same increment/decrement step logic, so a screen reader announces the unset state explicitly rather than a sighted user's assumption that a mid-track thumb means "5". Offline submission is unaffected — the Submit gate is purely "has a score been chosen", independent of network state. The hero photo is also smaller here (140 px tall, was 260) and uses `contentFit="contain"` instead of `"cover"` so the whole pack is visible rather than cropped, at the cost of some letterboxing (masked by a tinted `heroImageWrap` background) — on a 1080×2400 @420dpi device at the default font scale this is usually enough for name, score and Submit to fit without scrolling; on a product that also has a description and an "already rated" subtitle, it can still need a scroll, which the ticket explicitly accepts ("or as near as possible") rather than adding a floating/sticky submit bar that would change the screen's natural reading order.
+
+**Score colour, readable on white (TICKET-P9-015).** `lib/score-color.ts` exports two functions from one source of truth: `scoreFillColor(score)` is the original decorative amber→green gradient, unchanged, used only for the slider's track fill and thumb (the ticket explicitly allows the fill to keep its existing colours). `scoreTextColor(score, theme, size)` is the function used everywhere a score is rendered as **text** — this screen's badge and the Home tab's `ScoreBadge` both call it — and is derived from the same gradient by converting to HSL and searching for the nearest lightness that clears a WCAG contrast ratio against the real screen background (`#fff` light / `#151718` dark, matching `constants/theme.ts`): 4.5:1 for small text, 3:1 for the large badge. This is checked numerically, not by eye, in `lib/score-color.test.ts` for every 0.5-step score from 0 to 10, both themes and both sizes.
+
 Submission always calls `POST /api/ratings` with `{ productId, taste, comment? }`, which the backend upserts on `(userId, productId)` — there is no separate `PUT` endpoint. The screen does not differentiate between the create (`201`) and update (`200`) status codes; the wording switch is driven off whether a rating was found before submitting. A `NetworkError` on submit queues the rating in the outbox and reports success ("Saved on this device") rather than an error.
 
 **The success card is a state of this screen, not a route, and its exit has to be an explicit destination.** It offers **Done** → `router.navigate('/(tabs)')`, which pops the root stack back to the tab navigator and lands on Home where the new rating is already listed, plus **Back to product**, which just clears the state and returns the form. `router.back()` was wrong for both: the product screen sits on the root stack above the tabs, so back returns the user wherever they entered from — after a scan that is the camera, still pointed at the barcode they just rated (now via the GTIN resolver), which scanned it again and put them straight back on the rating form. (The scanner's re-scan suppression, above, closes the other half of that loop, including for the header back button.) Leaving the screen also retires the card via the focus-effect cleanup, so a later visit to the same product opens the form rather than a stale "Rating Submitted!".
@@ -385,6 +389,16 @@ One search bar in the Home tab header (`app/(tabs)/index.tsx`), with a scope tog
 state drives both scopes — switching scope re-interprets what's already typed rather than
 clearing it, and the query itself is plain component state, so it does **not** survive a cold
 start (unlike the P6-003 category-chip selection below, which is persisted).
+
+**Segmented control, not a pill pair (TICKET-P9-015).** The scope toggle is rendered with
+`components/segmented-control.tsx`, a small reusable two-option control (44px-tall segments,
+`accessibilityRole="button"` + `accessibilityState={{ selected }}` per segment), replacing two
+free-floating `TouchableOpacity` "pills" that read as near-identical to the P6-003 category chip
+row directly below them. The `home-search-scope-mine`/`home-search-scope-all` testIDs are
+unchanged, so this is a visual-only change for every Playwright/Maestro flow. The category chip
+row itself also moved — it now sits *under* the "My Ratings" heading rather than above it (see the
+Categories section below), so the segmented control reads as belonging to the search field and the
+chips read as filtering the list they sit next to.
 
 **Slice A — Mine.** Filters the ratings list already loaded by
 `useCachedResource` in memory: no endpoint, no request, works offline for free because it
@@ -457,6 +471,22 @@ for the **current** `query` value; it goes `false` again the instant `query` cha
 against the query a prior success actually settled, not a separate "is it loading" flag), and a
 failed or offline request never sets it at all.
 
+**No results in All products → next steps (TICKET-P9-015).** A zero-result All-products search
+offers two actions instead of leaving a dead end: `home-search-add-custom` (`Add "<query>"`,
+routes to `/(app)/add-custom-product` with `params: { query: trimmedQuery }`) and
+`home-search-scan-barcode` (`Scan or enter a barcode`, opens the existing manual-entry sheet
+in place — no navigation). Both are gated on `hasSettled` for the **current** query — not
+`!isLoading` alone, which is also true for the whole debounce window before the request for a
+*new* query has even fired, which would otherwise flash the CTA against the previous query's
+stale empty results. A not-yet-settled query renders the same loading state as a search in
+flight; offline (`home-search-offline`) and a failed search (`home-search-error`) never show the
+CTA regardless of result count. `add-custom-product.tsx` consumes `query` once (same
+consumed-once pattern as `focusRating`/`focusSearch`: a ref tracks the last-consumed value,
+`router.setParams({ query: undefined })` clears it after pre-filling its own search box) and
+re-trims/re-caps it to `CUSTOM_PRODUCT_NAME_MAX_RAW_CHARS` — the screen's own duplicate-name
+"Did you mean…?" gate and the P5-001 guest sign-up gate are otherwise untouched, so a guest still
+has to sign up before create actually succeeds.
+
 **"Can't scan this?" → search by name.** The scan tab's manual-entry dock (P6-006) gained a
 second button, `scan-search-by-name`, alongside `scan-manual-entry`. There is no route for
 "Home, All-products scope, focused", so it navigates to `/(tabs)` with a `focusSearch: 'all'`
@@ -522,12 +552,16 @@ carries both fields straight through `OutboxRating` — each `enqueueRating` cal
 the complete current intent (not a partial patch), so collapsing repeated offline edits of the
 same product already keeps the latest category decision for free, with no extra merge logic.
 
-**Home tab (`app/(tabs)/index.tsx`) — the chip row.** `CategoryChipRow`, rendered above "My
-Ratings" whenever there is at least one rating, shows "All", one chip per category actually
-present in the already-cached ratings list with its count (`buildCategoryChips`, most-used
-first), then "Uncategorised" last when any rating lacks one — purely derived from the list
-`useCachedResource` already painted, so this costs **no request** and works offline exactly like
-Mine-scope search. The selected chip (`categoryFilter` state) is persisted across restarts in a
+**Home tab (`app/(tabs)/index.tsx`) — the chip row.** `CategoryChipRow`, rendered **under** the
+"My Ratings" heading whenever there is at least one rating, shows "All", one chip per category
+actually present in the already-cached ratings list with its count (`buildCategoryChips`,
+most-used first), then "Uncategorised" last when any rating lacks one — purely derived from the
+list `useCachedResource` already painted, so this costs **no request** and works offline exactly
+like Mine-scope search. **Moved below the heading (TICKET-P9-015):** it used to render above "My
+Ratings", directly under the Mine/All scope toggle, where the two rows looked like a matching
+pair of tab-like controls even though only one of them (the scope toggle) changes what's being
+searched — the chip row has always only ever filtered the Mine-scope list it now visually sits
+next to. The selected chip (`categoryFilter` state) is persisted across restarts in a
 new `categoryFilterCache` document (`lib/offline/caches.ts`, user-namespaced like every other
 offline document) and composes with the search query via `categoryPredicateFor`, passed as
 `filterRatingsByQuery`'s `categoryPredicate` (see *Search*, above — the two AND together). If the
@@ -802,6 +836,8 @@ Anonymous ratings were never a storage problem — `POST /api/ratings` is guarde
 What was broken was durability (fixed by P8-001) and visibility. The gates that hid a guest's own ratings from them are gone: the Home tab lists them, with the sign-up prompt sitting *above* the list rather than replacing it, and the product screen pre-fills a guest's previous score. Every contribution gate is unchanged — `requireRegistered` still guards submissions, edits, verification votes and label extraction.
 
 Upgrading to an email that already has an account fails at `updateUser` and leaves the ratings on the anonymous id; the upgrade screen surfaces `EMAIL_ALREADY_REGISTERED_MESSAGE` inline rather than Supabase's raw copy. Merging two existing accounts is explicitly out of scope.
+
+**Guest wording correction (TICKET-P9-015).** The profile tab's guest subtitle used to read "Guest account — data is local only", and the Home tab's banner read "…so these ratings don't stay tied to this device →" — both false, since (as above) a guest's ratings are stored server-side the whole time. They now read "Guest account. Your ratings can only be reached from this phone." and "…so your ratings can be reached from more than this phone →" respectively: the real limitation is *access* (no credential to sign back in with elsewhere), not storage. The sign-out confirmation ("You will lose all your guest data. This cannot be undone.") is unchanged — that one is accurate, since signing out of an anonymous session with no linked email is unrecoverable from this device.
 
 > Testing note: `lib/__mocks__/api.ts` is the manual mock behind a bare `jest.mock('@/lib/api')`. It keeps `ApiError` and `NetworkError` as real classes, because screens and `formatApiError` branch on `instanceof`. Tests that exercise the caches mock `expo-file-system/legacy` with an in-memory `Map` and call `setActiveCacheUser` / `__resetOfflineStoreForTests` in `beforeEach`.
 
