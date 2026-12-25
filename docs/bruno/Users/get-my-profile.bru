@@ -1,0 +1,24 @@
+meta {
+  name: Get my profile
+  type: http
+  seq: 9
+}
+
+get {
+  url: {{baseUrl}}/api/users/me
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+docs {
+  TICKET-P6-002 fix-cycle-1 — the caller's own minimal profile. `requireAuth` only (harmless for a
+  guest); lets a client learn whether a display name is already set without guessing from a
+  create/join `409 username_required`.
+
+  Response:
+  - 200 `{ id, username: string | null, isAnonymous }` — never the email.
+}

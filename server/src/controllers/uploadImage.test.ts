@@ -89,6 +89,7 @@ vi.mock('../middlewares/rateLimit.js', () => ({
   apiLimiter: (_req: any, _res: any, next: any) => next(),
   userLimiter: (_req: any, _res: any, next: any) => next(),
   syncLimiter: (_req: any, _res: any, next: any) => next(),
+  joinLimiter: (_req: any, _res: any, next: any) => next(),
 }));
 
 // ── Prisma stub (needed because app.ts loads all routes) ─────────────────────

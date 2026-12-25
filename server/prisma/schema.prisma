@@ -290,22 +290,42 @@ model GeminiDailyUsage {
   calls Int      @default(0)
 }
 
+// Membership only — sharing (`RatingShare`, `autoShare`, share-settings, bulk
+// shares, activity, the ratings-summary endpoint) is deliberately not part of
+// this schema yet. `Group.code` is the 8-character invite code
+// (`services/groupService.ts#generateInviteCode`, a 30-symbol unambiguous
+// alphabet, crypto-random, unbiased) — unique, retried on collision, replaced
+// wholesale (never edited in place) by regeneration so the old value stops
+// resolving immediately.
 model Group {
-  id        String   @id @default(uuid())
-  name      String
-  code      String   @unique // For sharing
+  id              String   @id @default(uuid())
+  name            String
+  code            String   @unique // 8-char invite code; regeneration overwrites this column
+  createdByUserId String?
+  createdAt       DateTime @default(now())
 
-  members   GroupMember[]
+  members         GroupMember[]
+}
+
+enum GroupRole {
+  ADMIN
+  MEMBER
 }
 
 model GroupMember {
-  id      String @id @default(uuid())
-  userId  String
-  groupId String
-  role    String @default("MEMBER") // ADMIN, MEMBER
+  id       String    @id @default(uuid())
+  userId   String
+  groupId  String
+  role     GroupRole @default(MEMBER)
+  joinedAt DateTime  @default(now())
 
-  user    User   @relation(fields: [userId], references: [id])
-  group   Group  @relation(fields: [groupId], references: [id])
+  // Deleting a group removes its memberships (cascade) but a `Rating` has no
+  // FK to `Group`/`GroupMember` at all in this slice, so ratings are
+  // untouched by construction, not by a cascade rule. Deleting a user also
+  // cascades their memberships — a departed user leaves no orphaned rows in
+  // groups they belonged to.
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  group    Group     @relation(fields: [groupId], references: [id], onDelete: Cascade)
 
   @@unique([userId, groupId])
 }

@@ -1,0 +1,43 @@
+meta {
+  name: Update my display name
+  type: http
+  seq: 8
+}
+
+patch {
+  url: {{baseUrl}}/api/users/me
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "username": "Jano"
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice A — set the caller's own display name. `requireAuth` only (not
+  `requireRegistered`): harmless for an anonymous session, and only ever consumed by the
+  (separately `requireRegistered`-gated) group endpoints, which require a non-empty
+  `User.username` before creating or joining a group.
+
+  Body: `{ username }` only — any other key is 400.
+  - `username` — 2–30 characters after trimming (the cap is measured on the raw, untrimmed
+    string, same convention as the custom-product name), and must not contain a NUL byte or any
+    other C0 control character (fix-cycle-1 F4 — previously reached Postgres unvalidated and came
+    back as an unexplained `500`).
+
+  Response:
+  - 200 `{ id, username }` — never the email.
+  - 400 `{ code: 'invalid_field', field, message }` — missing/too-short/too-long username, or an
+    unrecognised extra key.
+}
