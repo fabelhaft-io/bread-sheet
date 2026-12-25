@@ -1,7 +1,7 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { isValidBarcode, sanitizeBarcodeInput } from '@/features/products/barcode';
@@ -30,7 +30,11 @@ const BARCODE_TYPES = ['ean13', 'ean8', 'upc_a', 'upc_e', 'code128', 'itf14'] as
 const RESCAN_GAP_MS = 1500;
 
 export default function ScanScreen() {
-  const [permission, requestPermission] = useCameraPermissions();
+  // The third element (`recheckPermission`) only *reads* the current OS
+  // status, with no prompt — `useCameraPermissions` fetches it once on mount,
+  // but never again, so a grant made from the Settings app (see below) would
+  // otherwise stay invisible to this screen until a full app restart.
+  const [permission, requestPermission, recheckPermission] = useCameraPermissions();
   const router = useRouter();
   const scanLock = useRef(false);
   // The code we last acted on and when we last saw it. Refreshed by the camera
@@ -44,19 +48,50 @@ export default function ScanScreen() {
   const [manualSeed, setManualSeed] = useState('');
   const [manualSubtitle, setManualSubtitle] = useState<string | undefined>(undefined);
 
+  // Whether this tab is the one currently focused. Needed by the AppState
+  // listener below, which fires regardless of which tab is focused — it must
+  // not re-check permission (or risk stepping on a screen that is not this
+  // one) while the user has navigated elsewhere.
+  const isFocusedRef = useRef(false);
+
   useFocusEffect(
     useCallback(() => {
+      isFocusedRef.current = true;
       setScanningActive(true);
       scanLock.current = false;
       // Returning counts as a sighting: the code we just navigated to is still
       // in frame, and must not fire again the moment the camera wakes up.
       if (spentScan.current) spentScan.current.seenAt = Date.now();
+      // BUG 3 (P9-013): a grant flipped on from the system Settings screen
+      // (the only way out once Android stops offering the in-app dialog, see
+      // the permission-denied branch below) must be noticed the moment the
+      // user comes back to this tab — not only on a cold app restart.
+      void recheckPermission();
       return () => {
+        isFocusedRef.current = false;
         setScanningActive(false);
         scanLock.current = false;
       };
-    }, [])
+    }, [recheckPermission])
   );
+
+  // BUG 3 (P9-013) — the gap `useFocusEffect` above cannot cover: returning
+  // from the Settings app is an app-foreground event, not a navigation-focus
+  // event. If this tab was already the focused one when the user backgrounded
+  // the app to grant the permission, no blur/focus transition ever happens —
+  // React Navigation never knew the app left — so the focus effect does not
+  // re-run and the grant stays unnoticed until a cold restart. `recheckPermission`
+  // only reads the current OS status (see the hook above); it cannot itself
+  // open a prompt or feed the camera a frame, so re-running it here can
+  // neither re-trigger a scan nor pop a permission dialog.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && isFocusedRef.current) {
+        void recheckPermission();
+      }
+    });
+    return () => subscription.remove();
+  }, [recheckPermission]);
 
   const openManualEntry = useCallback(() => {
     setManualSeed('');
@@ -214,13 +249,25 @@ export default function ScanScreen() {
   }
 
   if (!permission.granted) {
+    // BUG 3 (P9-013): once the user has denied the in-app prompt enough times,
+    // Android stops showing it at all — `canAskAgain` goes false, and calling
+    // `requestPermission()` again just silently re-resolves to the same denied
+    // status with no dialog, so "Allow Camera" looked like a dead button. The
+    // only way back in at that point is the system Settings screen.
+    const canAskAgain = permission.canAskAgain !== false;
     return (
       <View style={styles.container}>
-        <Text style={styles.message}>
-          Camera access is needed to scan barcodes.
+        <Text style={styles.message} testID="scan-permission-message">
+          {canAskAgain
+            ? 'Camera access is needed to scan barcodes.'
+            : "Camera access is turned off. You can allow it in your phone's settings."}
         </Text>
-        <TouchableOpacity style={styles.button} onPress={requestPermission}>
-          <Text style={styles.buttonText}>Allow Camera</Text>
+        <TouchableOpacity
+          testID="scan-permission-action"
+          style={styles.button}
+          onPress={canAskAgain ? requestPermission : () => void Linking.openSettings()}
+        >
+          <Text style={styles.buttonText}>{canAskAgain ? 'Allow Camera' : 'Open settings'}</Text>
         </TouchableOpacity>
         <View style={styles.manualDock}>{manualEntry}</View>
       </View>
@@ -259,15 +306,28 @@ export default function ScanScreen() {
 
       <Text style={styles.hint}>Align barcode within the frame</Text>
 
-      <TouchableOpacity
-        testID="scan-torch"
-        style={styles.torchButton}
-        onPress={() => setTorchOn(v => !v)}
-      >
-        <Text style={styles.torchText}>{torchOn ? '🔦 Off' : '🔦 On'}</Text>
-      </TouchableOpacity>
+      {/*
+        BUG 4 (P9-013): the torch button and the manual-entry dock used to be
+        two independently `position: 'absolute'`-ed views, each pinned by a
+        guessed `bottom` offset — correct only as long as neither view's real
+        height (which grows with the font scale, and the dock's with how many
+        buttons it holds) exceeded the gap the two guesses happened to leave
+        between them. One `bottomControls` column puts both in the same
+        layout flow instead, so Yoga stacks them by their actual measured
+        height and they structurally cannot overlap, at any font scale or
+        screen size.
+      */}
+      <View style={styles.bottomControls}>
+        <TouchableOpacity
+          testID="scan-torch"
+          style={styles.torchButton}
+          onPress={() => setTorchOn(v => !v)}
+        >
+          <Text style={styles.torchText}>{torchOn ? '🔦 Off' : '🔦 On'}</Text>
+        </TouchableOpacity>
 
-      <View style={styles.manualDock}>{manualEntry}</View>
+        {manualEntry}
+      </View>
     </View>
   );
 }
@@ -371,9 +431,22 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.7)',
     fontSize: 13,
   },
-  torchButton: {
+  // BUG 4 (P9-013): the torch button and the manual-entry dock used to be
+  // two separately `position: 'absolute'`-ed views, each pinned by its own
+  // guessed `bottom` offset — the camera-permission-granted branch now
+  // stacks both inside one `bottomControls` column instead (see scan.tsx),
+  // so neither guesses at the other's height and they structurally cannot
+  // overlap, at any font scale or screen size. `torchButton` itself is no
+  // longer separately positioned; it is laid out in the normal flow of that
+  // column, same as the manual-entry buttons it sits above.
+  bottomControls: {
     position: 'absolute',
-    bottom: 60,
+    bottom: 14,
+    alignSelf: 'center',
+    alignItems: 'center',
+    gap: 8,
+  },
+  torchButton: {
     backgroundColor: 'rgba(255,255,255,0.15)',
     paddingHorizontal: 20,
     paddingVertical: 10,
@@ -385,7 +458,9 @@ const styles = StyleSheet.create({
   },
 
   // Manual entry (P6-006). Sits below the torch so it is present in every
-  // permission state, including the ones with no viewfinder at all.
+  // permission state, including the ones with no viewfinder at all. Still
+  // used by itself (no torch button alongside it, so no overlap risk) in
+  // the two permission states that never render the camera.
   manualDock: {
     position: 'absolute',
     bottom: 14,

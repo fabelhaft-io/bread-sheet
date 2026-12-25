@@ -3,8 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   Image,
-  KeyboardAvoidingView,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,6 +12,7 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { SPACING_COMPACT } from '@/constants/spacing';
@@ -263,12 +262,13 @@ export default function EditProductScreen() {
   const photoShown = newPhotoUri ?? product.image;
 
   return (
-    <KeyboardAvoidingView
+    <KeyboardAvoidingScreen
       style={{ flex: 1, backgroundColor: colors.background }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      headerShown
     >
       <ScrollView
         contentContainerStyle={[styles.scrollContent, compact && compactStyles.scrollContent]}
+        keyboardShouldPersistTaps="handled"
         testID="edit-product-screen"
         {...scrollProps}
       >
@@ -484,7 +484,7 @@ export default function EditProductScreen() {
           ) : null}
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingScreen>
   );
 }
 

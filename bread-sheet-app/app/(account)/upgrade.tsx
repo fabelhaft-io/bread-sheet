@@ -1,3 +1,4 @@
+import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
@@ -12,8 +13,6 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
-  Platform,
   StyleSheet,
   TextInput,
   TouchableOpacity,
@@ -52,10 +51,7 @@ export default function UpgradeScreen() {
   }
 
   return (
-    <KeyboardAvoidingView
-      style={styles.keyboardView}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
+    <KeyboardAvoidingScreen style={styles.keyboardView} headerShown>
       <ThemedView style={styles.container}>
         <ThemedText type="title" style={styles.title}>Save your account</ThemedText>
         <ThemedText style={styles.subtitle}>
@@ -100,7 +96,7 @@ export default function UpgradeScreen() {
           </ThemedText>
         </TouchableOpacity>
       </ThemedView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidingScreen>
   );
 }
 

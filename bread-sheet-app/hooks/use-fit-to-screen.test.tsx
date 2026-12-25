@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react-native';
-import { LayoutChangeEvent, PixelRatio } from 'react-native';
+import { Keyboard, LayoutChangeEvent, PixelRatio } from 'react-native';
 
 import {
   COMPACT_MAX_FONT_SCALE,
@@ -7,6 +7,18 @@ import {
   COMPACT_RELEASE_SLACK,
   useFitToScreen,
 } from './use-fit-to-screen';
+
+/** Captures the listeners `useFitToScreen` registers so a test can fire them. */
+function captureKeyboardListeners() {
+  const listeners: Partial<Record<'keyboardDidShow' | 'keyboardDidHide', () => void>> = {};
+  const addListenerSpy = jest
+    .spyOn(Keyboard, 'addListener')
+    .mockImplementation((eventName: string, callback: (...args: never[]) => unknown) => {
+      listeners[eventName as 'keyboardDidShow' | 'keyboardDidHide'] = () => callback();
+      return { remove: jest.fn() } as never;
+    });
+  return { listeners, addListenerSpy };
+}
 
 const layoutEvent = (height: number) =>
   ({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } }) as LayoutChangeEvent;
@@ -171,5 +183,58 @@ describe('useFitToScreen', () => {
     await measure(result, { viewport: 800, content: 820 });
     expect(result.current.compact).toBe(true);
     expect(result.current.scrollProps).toBe(before);
+  });
+
+  describe('keyboard-driven resizes (P9-013)', () => {
+    it('ignores a viewport shrink that happens while the keyboard is visible', async () => {
+      const { listeners } = captureKeyboardListeners();
+      const { result } = await renderHook(() => useFitToScreen());
+
+      // A screen that fits comfortably with the keyboard down.
+      await measure(result, { viewport: 800, content: 780 });
+      expect(result.current.compact).toBe(false);
+
+      await act(() => { listeners.keyboardDidShow?.(); });
+      // KeyboardAvoidingView's 'height'/'padding' behavior shrinks the
+      // ScrollView's own box by the keyboard's height — here, conveniently,
+      // into the compaction window. Must NOT compact while typing.
+      await measure(result, { viewport: 800 - (COMPACT_MAX_OVERFLOW - 2) });
+      expect(result.current.compact).toBe(false);
+    });
+
+    it('resumes reacting to layout once the keyboard hides', async () => {
+      const { listeners } = captureKeyboardListeners();
+      const { result } = await renderHook(() => useFitToScreen());
+
+      await measure(result, { viewport: 800, content: 780 });
+      await act(() => { listeners.keyboardDidShow?.(); });
+      await measure(result, { viewport: 500 }); // ignored
+      expect(result.current.compact).toBe(false);
+
+      await act(() => { listeners.keyboardDidHide?.(); });
+      // The keyboard closing restores the ScrollView's real height, which
+      // fires a fresh onLayout the hook must now honour again. A viewport
+      // that puts the (unchanged) relaxed content back inside the
+      // compaction window must compact.
+      await measure(result, { viewport: 780 - COMPACT_MAX_OVERFLOW + 1 });
+      expect(result.current.compact).toBe(true);
+    });
+
+    it('does not let an in-between keyboard shrink corrupt the latch once it hides', async () => {
+      const { listeners } = captureKeyboardListeners();
+      const { result } = await renderHook(() => useFitToScreen());
+
+      await measure(result, { viewport: 800, content: 800 + COMPACT_MAX_OVERFLOW });
+      expect(result.current.compact).toBe(true);
+
+      await act(() => { listeners.keyboardDidShow?.(); });
+      await measure(result, { viewport: 400 }); // ignored while typing
+      await act(() => { listeners.keyboardDidHide?.(); });
+
+      // Keyboard closed, viewport genuinely back to 800: latch holds exactly
+      // as it would have if the keyboard had never shown up.
+      await measure(result, { viewport: 800 });
+      expect(result.current.compact).toBe(true);
+    });
   });
 });

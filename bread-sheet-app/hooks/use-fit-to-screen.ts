@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { LayoutChangeEvent, PixelRatio, ScrollViewProps } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Keyboard, LayoutChangeEvent, PixelRatio, ScrollViewProps } from 'react-native';
 
 /**
  * Overflow (content height − viewport height, in px) at or below which a
@@ -55,6 +55,19 @@ export type FitToScreen = {
  * to the compacted height (a section appears, text rewraps, the device
  * rotates) are carried over to the baseline as a delta. Spacing savings are
  * constant, so the two heights move together.
+ *
+ * ## The keyboard is not a rotation
+ *
+ * A screen-level `ScrollView` wrapped in a `KeyboardAvoidingView` (P9-013)
+ * gets a genuine `onLayout` with a *smaller* height while the keyboard is up
+ * — `'height'`/`'padding'` both shrink the flex box the ScrollView lives in.
+ * That is not the device getting smaller, so it must not feed the latch:
+ * typing could otherwise compact the whole screen's spacing out from under
+ * the user's fingers, then flip it back when they dismiss the keyboard. Any
+ * `onLayout` while `Keyboard` reports itself visible is ignored outright; the
+ * genuine height is re-measured once the keyboard hides, because hiding it
+ * restores the ScrollView's real height and that itself fires a fresh
+ * `onLayout` — just after `keyboardDidHide` has already cleared the flag.
  */
 export function useFitToScreen(): FitToScreen {
   const [compact, setCompact] = useState(false);
@@ -65,6 +78,21 @@ export function useFitToScreen(): FitToScreen {
   const viewportRef = useRef(0);
   const relaxedContentRef = useRef<number | null>(null);
   const compactContentRef = useRef<number | null>(null);
+  const keyboardVisibleRef = useRef(false);
+
+  useEffect(() => {
+    const subscriptions = [
+      Keyboard.addListener('keyboardDidShow', () => {
+        keyboardVisibleRef.current = true;
+      }),
+      Keyboard.addListener('keyboardDidHide', () => {
+        keyboardVisibleRef.current = false;
+      }),
+    ];
+    return () => {
+      subscriptions.forEach((subscription) => subscription.remove());
+    };
+  }, []);
 
   const evaluate = useCallback(() => {
     const viewport = viewportRef.current;
@@ -91,6 +119,9 @@ export function useFitToScreen(): FitToScreen {
 
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => {
+      // See "The keyboard is not a rotation" above: a resize while the
+      // keyboard is visible is the keyboard, not the viewport.
+      if (keyboardVisibleRef.current) return;
       const height = event.nativeEvent.layout.height;
       if (height === viewportRef.current) return;
       viewportRef.current = height;

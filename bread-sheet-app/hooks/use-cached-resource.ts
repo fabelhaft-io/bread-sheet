@@ -105,6 +105,8 @@ export function useCachedResource<T>({
         setIsOffline(true);
         setIsStale(true);
       } else {
+        // The server answered, so whatever is wrong, it is not the connection.
+        setIsOffline(false);
         setError(err);
       }
     } finally {
@@ -170,6 +172,16 @@ export function useCachedResource<T>({
     if (seeded !== null) {
       setData(seeded);
       setIsLoading(false);
+      // Whatever rewrote the cache for us to notice here (the outbox's
+      // post-flush revalidation, or the P9-013 connectivity poll's own
+      // probe) only ever does so after a request that actually reached the
+      // server — so this is exactly the "offline" state clearing (P9-013):
+      // without this, a screen that had raised `isOffline` kept showing it
+      // for as long as it stayed mounted, since only a full `run()`/`refresh()`
+      // ever cleared those flags before.
+      setIsOffline(false);
+      setIsStale(false);
+      setError(null);
     }
   }, [active]);
 

@@ -3,7 +3,7 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 
 import { NetworkError } from '@/lib/api';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
-import { categoryFilterCache, ratingsCache } from '@/lib/offline/caches';
+import { categoryFilterCache, ratingsCache, upsertCachedRating } from '@/lib/offline/caches';
 import type { RatingEntry } from '@/features/ratings/types';
 
 import HomeScreen from './index';
@@ -98,6 +98,7 @@ function outbox(queuedIds: string[] = [], failures: { productId: string; message
     flush: jest.fn().mockResolvedValue(undefined),
     dismissFailures: jest.fn(),
     ratingsVersion: 0,
+    reportOffline: jest.fn(),
   };
 }
 
@@ -138,6 +139,33 @@ describe('HomeScreen — offline ratings list (P8-002/P8-003)', () => {
     const { findByTestId, getByText } = await render(<HomeScreen />);
     await findByTestId('offline-indicator');
     expect(getByText('Sourdough Loaf')).toBeTruthy();
+  });
+
+  it('does not clear the offline indicator from a purely local cache write that never bumped ratingsVersion (P9-013)', async () => {
+    // `reseed()` (hooks/use-cached-resource.ts) clears `isOffline` on the
+    // theory that whatever rewrote the cache for the screen to notice only
+    // ever does so after a request that actually reached the server. Home
+    // only calls it when `ratingsVersion` changes (below), and that value
+    // only bumps from a flush's `synced`/`dropped` outcome — both of which
+    // require a real server round trip (lib/offline/outbox.ts#runFlush). The
+    // product screen's own optimistic write on a *failed* (NetworkError)
+    // submission — exactly the write a still-offline device makes — goes
+    // straight to the cache via `upsertCachedRating` with no such round trip,
+    // so it must not be able to clear this screen's offline banner.
+    await ratingsCache.write([rating('111', 'Sourdough Loaf', 8)]);
+    mockApiGet.mockRejectedValue(new NetworkError());
+
+    const { findByTestId } = await render(<HomeScreen />);
+    await findByTestId('offline-indicator');
+
+    await act(async () => {
+      await upsertCachedRating(rating('222', 'Negroni', 7));
+    });
+
+    // `ratingsVersion` never moved (it is still mocked at 0, as it would be
+    // in production for a write that never touched the outbox's flush
+    // path) — the banner must still be showing.
+    await findByTestId('offline-indicator');
   });
 
   it('shows an offline empty state, not "you haven’t rated anything", with no cache', async () => {

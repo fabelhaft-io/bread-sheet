@@ -1835,6 +1835,70 @@ no test in the repo has ever driven one to `429`. P6-008 could only prove that `
 - [x] Each limiter is driven to `429` in a test.
 - [x] Every route that should be rate-limited is listed, and removing a limiter from one fails the suite.
 
+### [TICKET-P9-013] Fix Four Bugs Found in Hands-On Testing of the Real Release APK
+**Goal:** Four bugs found by hand against the real release APK (Android, API 37 emulator, Expo SDK 58,
+edge-to-edge) are fixed: the keyboard no longer covers an input field, a device that regains connectivity
+while the app stays open self-heals its offline indicators and the rating outbox within ~30 s, denying
+camera permission does not dead-end the scan tab, and the torch button no longer overlaps the manual-entry
+dock.
+**Context:** Hands-on testing surfaced these independently; none share a root cause, but all four were
+found on the same pass and are tracked together.
+**Implementation:**
+- **Bug 1 (keyboard covers input):** several screens' `KeyboardAvoidingView` used `behavior={ios ?
+  'padding' : undefined}` — an `undefined` `behavior` is a documented no-op on Android, and this app's
+  edge-to-edge build no longer resizes the window around the keyboard the way `adjustResize` used to, so
+  `KeyboardAvoidingView` is the only thing left raising the content. Two screens (`product/[id].tsx`,
+  `manage-categories.tsx`) had no `KeyboardAvoidingView` at all. A new shared `components/
+  keyboard-avoiding-screen.tsx` (`KeyboardAvoidingScreen` + `computeKeyboardAvoidingBehavior`/
+  `computeKeyboardVerticalOffset`) is the one wrapper for every screen/sheet with a `TextInput`, applied
+  across all affected screens and sheets; `hooks/use-fit-to-screen.ts` was updated to ignore
+  keyboard-driven viewport shrinkage when deciding whether to compact.
+- **Bug 2 (offline recovery doesn't self-heal):** after connectivity returns while the app stays open, the
+  rating outbox must drain and every offline indicator must clear within ~30 s, without reintroducing the
+  bugs PR #249 fixed, staying within the 100 req/15 min per-IP budget, and distinguishing `NetworkError`
+  (must notice reconnection within ~30 s, never a long back-off) from 5xx/429 (must still back off).
+  `hooks/use-outbox.tsx` grew a self-rescheduling `setTimeout` poll loop, gated on the app being active, a
+  signed-in user, and either something queued or a screen reporting offline via a new `reportOffline(id,
+  isOffline, onReconnect?)`; a successful `probeConnectivity()` also calls `clearOutboxBackoff()` (resets
+  every queued item's `nextAttemptAt` so a stale 5xx/429 back-off doesn't outlive a confirmed
+  reconnection) and every currently-registered screen's `onReconnect` callback. The Home tab, the product
+  screen, and the gtin resolver each register their own id; the Home tab's resource (the ratings list) is
+  covered by the existing `ratingsVersion`/`reseed()` mechanism, while the product screen's `onReconnect`
+  re-runs its own cached-resource fetch and the resolver's re-runs its lookup (there is no stale value to
+  reveal there, only a lookup that never ran). A `mountedRef` guard fixes a real timer-leak bug found while
+  testing this: a consumer's `reportOffline(id, false)` unmount cleanup is not guaranteed to run before the
+  provider's own unmount cleanup, and the late call could otherwise schedule a real timer with nothing left
+  mounted to ever clear it.
+- **Bug 3 (camera permission dead end):** `app/(tabs)/scan.tsx` now reads `canAskAgain` off
+  `useCameraPermissions()`'s status: while true, unchanged ("Allow Camera" → `requestPermission()`); once
+  Android stops offering its own dialog, the copy changes and the button opens the system Settings screen
+  instead (`Linking.openSettings()`). The status is re-checked on every navigation focus (`useFocusEffect`)
+  and now also on every `AppState` 'active' transition while the tab is focused — returning from Settings
+  is an app-foreground event, not a navigation-focus event, so the focus-only recheck missed the case where
+  the tab was already the focused one when the user backgrounded the app to grant the permission. Neither
+  recheck mechanism can itself open a prompt or re-trigger a scan; both only read the current OS status.
+- **Bug 4 (torch/manual-entry overlap):** the torch button and the manual-entry dock were two
+  independently `position: 'absolute'`-ed views, each pinned by a guessed `bottom` offset sized against the
+  other's assumed height. Merged into one flow-laid-out `bottomControls` container so Yoga stacks them by
+  real measured height — they cannot overlap regardless of font scale or screen size.
+**Acceptance Criteria:**
+- [ ] On Android, every screen/sheet with a `TextInput` keeps the field (and, where relevant, the submit
+      button) visible above the keyboard.
+- [x] A device that goes offline with the app open and later regains connectivity sees the rating outbox
+      drain and every visible offline indicator (Home tab, product screen, gtin resolver) clear within
+      ~30 s, with no user action and no extra requests while nothing is queued or offline.
+- [x] A struggling backend (429/5xx) still backs off per `backoffFor`; a plain loss of signal never grows
+      past the base ~30 s cadence.
+- [x] Denying camera permission until Android stops offering its own dialog shows a "turned off in
+      settings" message and opens the system Settings screen; granting it there and returning to the app
+      (with or without switching tabs) lets the scan tab work with no restart.
+- [x] Neither permission recheck mechanism re-triggers a scan or a permission prompt by itself.
+- [x] The torch button and manual-entry dock never overlap, verified structurally (shared flow-laid-out
+      parent, neither independently absolute-positioned) since unit tests cannot measure real pixel layout.
+- [x] `npm run lint`, `npx tsc --noEmit` and `npm test` all pass in `bread-sheet-app/`.
+- [ ] The visual result of all four fixes is still confirmed on a real device/emulator — unit tests prove
+      the logic, not the pixels.
+
 # Future Plans and Ideas
 
 ## ADR 003 - Improve operations cost!!!
