@@ -1,8 +1,10 @@
 import prisma from '../db.js';
 import { Prisma } from '../generated/prisma_client/client.js';
-import { GroupRole } from '../generated/prisma_client/enums.js';
+import { GroupAutoShare, GroupRole } from '../generated/prisma_client/enums.js';
 import { MAX_GROUPS_PER_USER, MAX_MEMBERS_PER_GROUP } from '../constants/groupConfig.js';
 import { generateInviteCode, normalizeInviteCode } from './inviteCode.js';
+import { assertOwnCategoryIds } from './autoShareValidation.js';
+import type { ShareSettingsInput } from '../validators/shareValidator.js';
 
 /**
  * TICKET-P6-002 Slice A — group membership. Sharing (`RatingShare`,
@@ -147,12 +149,18 @@ export class NotGroupMemberError extends Error {
   }
 }
 
+// TICKET-P6-002 Slice C — every group summary/detail now carries the
+// CALLER's OWN share settings for that group ("my groups + memberCount,
+// myRole, my share settings" per the endpoint table). This is always the
+// caller's own `GroupMember` row, never another member's.
 export interface GroupSummary {
   id: string;
   name: string;
   createdAt: Date;
   memberCount: number;
   myRole: GroupRole;
+  autoShare: GroupAutoShare;
+  autoShareCategories: string[];
 }
 
 export interface GroupMemberView {
@@ -187,8 +195,16 @@ async function lockUserGroupQuota(tx: Prisma.TransactionClient, userId: string):
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(1, hashtext(${userId}))`;
 }
 
-/** Domain 2 — serialises every membership mutation on one group. */
-async function lockGroupMembership(tx: Prisma.TransactionClient, groupId: string): Promise<void> {
+/**
+ * Domain 2 — serialises every membership mutation on one group. Exported
+ * (Slice A kept it private) so `shareService.ts`'s own writes
+ * (share-settings, bulk share, unshare) can join the SAME lock domain as
+ * every membership mutation above — a kick/leave racing one of those writes
+ * is then fully serialised against it, which is what makes
+ * `assertActingMember` below race-safe for the same fix-cycle-1-F1 reason
+ * `assertActingAdmin` already is.
+ */
+export async function lockGroupMembership(tx: Prisma.TransactionClient, groupId: string): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(2, hashtext(${groupId}))`;
 }
 
@@ -217,6 +233,31 @@ async function assertActingAdmin(
   });
   if (!actor || actor.role !== GroupRole.ADMIN) {
     throw new NotGroupAdminError();
+  }
+}
+
+/**
+ * TICKET-P6-002 Slice C — the plain-member analogue of `assertActingAdmin`,
+ * for the three sharing writes (`updateShareSettings`, `bulkShare`,
+ * `unshareRating`) that the ticket requires to "recheck membership inside
+ * the group's advisory lock, so a member who is kicked or leaves during a
+ * request can't leave shares behind": the router's `requireGroupMember`
+ * guard runs BEFORE this module's transaction opens, so a kick/leave that
+ * commits in the gap is invisible to a write that only trusts the guard —
+ * same race `assertActingAdmin` closes for admin-only writes. Must run
+ * after `lockGroupMembership`, for the same reason.
+ */
+export async function assertActingMember(
+  tx: Prisma.TransactionClient,
+  groupId: string,
+  actingUserId: string,
+): Promise<void> {
+  const actor = await tx.groupMember.findUnique({
+    where: { userId_groupId: { userId: actingUserId, groupId } },
+    select: { id: true },
+  });
+  if (!actor) {
+    throw new NotGroupMemberError();
   }
 }
 
@@ -256,8 +297,22 @@ async function runWithFreshCodePerAttempt<T>(
  * `runWithFreshCodePerAttempt`), including the cap check, which is cheap and
  * correct to redo.
  */
-export async function createGroup(userId: string, name: string): Promise<CreatedGroup> {
+const DEFAULT_SHARE_SETTINGS: ShareSettingsInput = {
+  autoShare: GroupAutoShare.NONE,
+  autoShareCategories: [],
+};
+
+export async function createGroup(
+  userId: string,
+  name: string,
+  shareSettings: ShareSettingsInput = DEFAULT_SHARE_SETTINGS,
+): Promise<CreatedGroup> {
   await assertHasUsername(prisma, userId);
+  // TICKET-P6-002 Slice C — the founder picks their OWN share settings for
+  // the group they are about to create. Checked fresh on every retry attempt
+  // below (cheap, and correct to redo — a category deleted between attempts
+  // must still be caught).
+  await assertOwnCategoryIds(prisma, userId, shareSettings.autoShareCategories);
 
   return runWithFreshCodePerAttempt(async (tx, code) => {
     await lockUserGroupQuota(tx, userId);
@@ -268,7 +323,15 @@ export async function createGroup(userId: string, name: string): Promise<Created
     }
 
     const group = await tx.group.create({ data: { name, code, createdByUserId: userId } });
-    await tx.groupMember.create({ data: { userId, groupId: group.id, role: GroupRole.ADMIN } });
+    await tx.groupMember.create({
+      data: {
+        userId,
+        groupId: group.id,
+        role: GroupRole.ADMIN,
+        autoShare: shareSettings.autoShare,
+        autoShareCategories: shareSettings.autoShareCategories,
+      },
+    });
 
     return {
       id: group.id,
@@ -276,12 +339,14 @@ export async function createGroup(userId: string, name: string): Promise<Created
       createdAt: group.createdAt,
       memberCount: 1,
       myRole: GroupRole.ADMIN,
+      autoShare: shareSettings.autoShare,
+      autoShareCategories: shareSettings.autoShareCategories,
       code: group.code,
     };
   });
 }
 
-/** GET /api/groups — every group the caller belongs to, with member count and own role. */
+/** GET /api/groups — every group the caller belongs to, with member count, own role and own share settings. */
 export async function listMyGroups(userId: string): Promise<GroupSummary[]> {
   const memberships = await prisma.groupMember.findMany({
     where: { userId },
@@ -295,17 +360,23 @@ export async function listMyGroups(userId: string): Promise<GroupSummary[]> {
     createdAt: m.group.createdAt,
     memberCount: m.group._count.members,
     myRole: m.role,
+    autoShare: m.autoShare,
+    autoShareCategories: m.autoShareCategories,
   }));
 }
 
 /**
  * GET /api/groups/:id. Caller must already be a confirmed member (the
- * `requireGroupMember` router guard runs first) — `callerRole` is what that
- * guard looked up, reused here rather than re-queried. `code` is included
- * only for an ADMIN caller; member names are returned because this is
- * already a fellow-member-only read.
+ * `requireGroupMember` router guard runs first) — `callerMembership` is the
+ * exact row that guard looked up (TICKET-P6-002 Slice C: now including the
+ * caller's own `autoShare`/`autoShareCategories`), reused here rather than
+ * re-queried. `code` is included only for an ADMIN caller; member names are
+ * returned because this is already a fellow-member-only read.
  */
-export async function getGroupDetail(groupId: string, callerRole: GroupRole): Promise<GroupDetail> {
+export async function getGroupDetail(
+  groupId: string,
+  callerMembership: Pick<GroupMembershipRowForDetail, 'role' | 'autoShare' | 'autoShareCategories'>,
+): Promise<GroupDetail> {
   const group = await prisma.group.findUnique({
     where: { id: groupId },
     include: {
@@ -330,8 +401,10 @@ export async function getGroupDetail(groupId: string, callerRole: GroupRole): Pr
     name: group.name,
     createdAt: group.createdAt,
     memberCount: group.members.length,
-    myRole: callerRole,
-    code: callerRole === GroupRole.ADMIN ? group.code : null,
+    myRole: callerMembership.role,
+    autoShare: callerMembership.autoShare,
+    autoShareCategories: callerMembership.autoShareCategories,
+    code: callerMembership.role === GroupRole.ADMIN ? group.code : null,
     members: group.members.map((m) => ({
       userId: m.userId,
       username: m.user.username,
@@ -339,6 +412,13 @@ export async function getGroupDetail(groupId: string, callerRole: GroupRole): Pr
       joinedAt: m.joinedAt,
     })),
   };
+}
+
+/** The subset of `GroupMembershipRow` (`middlewares/groupAuth.ts`) `getGroupDetail` needs. */
+export interface GroupMembershipRowForDetail {
+  role: GroupRole;
+  autoShare: GroupAutoShare;
+  autoShareCategories: string[];
 }
 
 /**
@@ -352,6 +432,15 @@ export async function renameGroup(groupId: string, actingUserId: string, name: s
     await lockGroupMembership(tx, groupId);
     await assertActingAdmin(tx, groupId, actingUserId);
 
+    // TICKET-P6-002 Slice C — `GroupSummary` now carries the caller's own
+    // share settings; `assertActingAdmin` confirms the row exists and is
+    // ADMIN but doesn't return it, so re-read it here (same lock, so no new
+    // race) purely for these two fields, which renaming never touches.
+    const actor = await tx.groupMember.findUniqueOrThrow({
+      where: { userId_groupId: { userId: actingUserId, groupId } },
+      select: { autoShare: true, autoShareCategories: true },
+    });
+
     const group = await tx.group.update({
       where: { id: groupId },
       data: { name },
@@ -363,6 +452,8 @@ export async function renameGroup(groupId: string, actingUserId: string, name: s
       createdAt: group.createdAt,
       memberCount: group._count.members,
       myRole: GroupRole.ADMIN,
+      autoShare: actor.autoShare,
+      autoShareCategories: actor.autoShareCategories,
     };
   });
 }
@@ -428,6 +519,12 @@ export async function joinGroup(userId: string, rawCode: string): Promise<GroupS
       createdAt: group.createdAt,
       memberCount: memberCount + 1,
       myRole: GroupRole.MEMBER,
+      // Joining never accepts share settings in the request body (see the
+      // endpoint table) — a new member always starts at the schema default
+      // (NONE, no categories) and sets their own policy afterwards via
+      // `PATCH /:id/share-settings`.
+      autoShare: GroupAutoShare.NONE,
+      autoShareCategories: [],
     };
   });
 }
@@ -458,6 +555,15 @@ export async function leaveGroup(groupId: string, userId: string): Promise<{ gro
     if (!membership) {
       throw new MemberNotFoundError();
     }
+
+    // TICKET-P6-002 Slice C — "leaving a group deletes the caller's
+    // RatingShare rows for it; rejoining starts with nothing shared." Run
+    // unconditionally, before the group-deletion branches below: when the
+    // group itself is deleted (sole admin/sole member, or the last member
+    // leaving) the schema's `onDelete: Cascade` on `Group.shares` would
+    // remove these anyway, so this is never wrong to do first, only
+    // sometimes redundant with what happens a few lines later.
+    await tx.ratingShare.deleteMany({ where: { groupId, rating: { userId } } });
 
     if (membership.role === GroupRole.ADMIN) {
       const adminIds = await lockedAdminIds(tx, groupId);
@@ -508,6 +614,9 @@ export async function kickMember(groupId: string, actingAdminUserId: string, tar
     if (!target) {
       throw new MemberNotFoundError();
     }
+    // TICKET-P6-002 Slice C — "kick deletes that member's shares for the
+    // group", same as leaving.
+    await tx.ratingShare.deleteMany({ where: { groupId, rating: { userId: targetUserId } } });
     await tx.groupMember.delete({ where: { id: target.id } });
   });
 }

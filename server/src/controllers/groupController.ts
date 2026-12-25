@@ -8,6 +8,8 @@ import {
   validateGroupRename,
   validateGroupRoleChange,
 } from '../validators/groupValidator.js';
+import { ShareValidationError } from '../validators/shareValidator.js';
+import { ForeignAutoShareCategoryError } from '../services/autoShareValidation.js';
 import {
   AlreadyMemberError,
   CannotKickSelfError,
@@ -50,6 +52,8 @@ function serializeSummary(group: GroupSummary) {
     createdAt: group.createdAt,
     memberCount: group.memberCount,
     myRole: group.myRole,
+    autoShare: group.autoShare,
+    autoShareCategories: group.autoShareCategories,
   };
 }
 
@@ -81,6 +85,14 @@ function handleGroupServiceError(
 ): void {
   if (err instanceof GroupValidationError) {
     res.status(400).json({ code: 'invalid_field', field: err.field, message: err.message });
+    return;
+  }
+  if (err instanceof ShareValidationError) {
+    res.status(400).json({ code: 'invalid_field', field: err.field, message: err.message });
+    return;
+  }
+  if (err instanceof ForeignAutoShareCategoryError) {
+    res.status(400).json({ code: err.code, message: err.message });
     return;
   }
   if (err instanceof UsernameRequiredError) {
@@ -135,11 +147,11 @@ function handleGroupServiceError(
   next(err);
 }
 
-// POST /api/groups — body `{ name }`.
+// POST /api/groups — body `{ name, autoShare?, autoShareCategories? }`.
 export const createGroupHandler = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { name } = validateGroupCreate(req.body);
-    const group: CreatedGroup = await createGroup(req.user!.id, name);
+    const { name, autoShare, autoShareCategories } = validateGroupCreate(req.body);
+    const group: CreatedGroup = await createGroup(req.user!.id, name, { autoShare, autoShareCategories });
     res.status(201).json({ group: serializeSummary(group), code: group.code });
   } catch (err) {
     handleGroupServiceError(err, res, next);
@@ -159,7 +171,7 @@ export const listMyGroupsHandler = async (req: AuthRequest, res: Response, next:
 // GET /api/groups/:id — requireGroupMember has already run.
 export const getGroupHandler = async (req: GroupScopedRequest, res: Response, next: NextFunction) => {
   try {
-    const detail = await getGroupDetail(req.params.id as string, req.groupMembership!.role);
+    const detail = await getGroupDetail(req.params.id as string, req.groupMembership!);
     res.json(serializeDetail(detail));
   } catch (err) {
     handleGroupServiceError(err, res, next);

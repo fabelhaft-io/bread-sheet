@@ -25,6 +25,7 @@ import {
   retractVoteOnProductEdit,
   dismissProductEdit,
 } from '../controllers/productEditController.js';
+import { getProductRatingsSummaryHandler } from '../controllers/ratingsSummaryController.js';
 
 const router = Router();
 
@@ -120,5 +121,18 @@ router.get('/:productId/edits/pending', requireAuth, userLimiter, getPendingProd
 router.post('/edits/:editId/votes', requireAuth, requireRegistered, voteOnProductEdit);
 router.delete('/edits/:editId/votes', requireAuth, requireRegistered, retractVoteOnProductEdit);
 router.post('/edits/:editId/dismissals', requireAuth, requireRegistered, dismissProductEdit);
+
+// TICKET-P6-002 Slice C — the single read path for "how is this product
+// rated". `requireRegistered` per the ticket (unlike every other
+// product-reading route, which is `requireAuth` only) — an anonymous
+// session cannot read any group aggregate (it can never be a group member
+// anyway) nor the global one via this endpoint.
+router.get(
+  '/:productId/ratings/summary',
+  requireAuth,
+  requireRegistered,
+  userLimiter,
+  getProductRatingsSummaryHandler,
+);
 
 export default router;
