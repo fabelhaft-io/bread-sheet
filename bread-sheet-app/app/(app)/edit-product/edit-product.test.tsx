@@ -86,6 +86,33 @@ const VERIFIED_PRODUCT = {
   },
 };
 
+const CUSTOM_PRODUCT = {
+  id: 'p2',
+  kind: 'CUSTOM',
+  name: 'Negroni',
+  brand: null,
+  image: null,
+  description: null,
+  status: 'PENDING_REVIEW',
+  unverified: true,
+  packaged: null,
+};
+
+const PACKAGED_ONLY_FIELD_TEST_IDS = [
+  'field-barcode',
+  'field-brand',
+  'field-genericName',
+  'field-energyKcal',
+  'field-fat',
+  'field-saturatedFat',
+  'field-carbohydrates',
+  'field-sugars',
+  'field-protein',
+  'field-salt',
+  'field-servingSize',
+  'field-ingredients',
+];
+
 function signIn(anonymous = false) {
   mockUseSession.mockReturnValue({
     session: { user: { id: 'u1', is_anonymous: anonymous } },
@@ -215,5 +242,29 @@ describe('EditProductScreen — PENDING_REVIEW correction path', () => {
     // Photo untouched -> no productImageKey in the payload.
     expect('productImageKey' in payload).toBe(false);
     expect(mockProposeEdit).not.toHaveBeenCalled();
+  });
+});
+
+describe('EditProductScreen — CUSTOM products hide packaged-only fields', () => {
+  it('renders no packaged-only field for a CUSTOM product', async () => {
+    mockGetProduct.mockResolvedValue(CUSTOM_PRODUCT);
+    const { findByTestId, queryByTestId } = await render(<EditProductScreen />);
+
+    // Absence only means something once the form has loaded.
+    expect((await findByTestId('field-name')).props.value).toBe('Negroni');
+
+    for (const testId of PACKAGED_ONLY_FIELD_TEST_IDS) {
+      expect(queryByTestId(testId)).toBeNull();
+    }
+  });
+
+  it('control: renders every packaged-only field for a PACKAGED product', async () => {
+    // `VERIFIED_PRODUCT` (the top-level beforeEach default) is PACKAGED.
+    const { findByTestId } = await render(<EditProductScreen />);
+    await findByTestId('field-name');
+
+    for (const testId of PACKAGED_ONLY_FIELD_TEST_IDS) {
+      await findByTestId(testId);
+    }
   });
 });
