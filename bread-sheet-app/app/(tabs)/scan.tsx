@@ -5,6 +5,7 @@ import { AppState, Linking, StyleSheet, Text, TouchableOpacity, View } from 'rea
 
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { isValidBarcode, sanitizeBarcodeInput } from '@/features/products/barcode';
+import { useWindowClass } from '@/hooks/use-window-class';
 
 /**
  * Symbologies the scanner accepts. The four retail codes were always here;
@@ -36,6 +37,23 @@ export default function ScanScreen() {
   // otherwise stay invisible to this screen until a full app restart.
   const [permission, requestPermission, recheckPermission] = useCameraPermissions();
   const router = useRouter();
+
+  // TICKET-P9-017 — the viewfinder used to be a hardcoded 260px square, and
+  // the torch/manual-entry controls always sat below it. At `compact` both
+  // stay exactly as before (the literal `VIEWFINDER_DEFAULT`, controls below
+  // the frame) — a resize must not be observable there. From `medium` up the
+  // frame is sized off the window's own shorter side (clamped so it never
+  // reads as a postage stamp or an oversized banner), and when the window is
+  // wider than it is tall the controls move beside the frame — into the dim
+  // strip `overlayMiddle`'s row layout already leaves to its right — instead
+  // of below it, where landscape leaves comparatively little vertical room.
+  const { width, height, windowClass, isLandscape } = useWindowClass();
+  const isCompact = windowClass === 'compact';
+  const shorterSide = Math.min(width, height);
+  const viewfinderSize = isCompact
+    ? VIEWFINDER_DEFAULT
+    : Math.max(VIEWFINDER_MIN, Math.min(VIEWFINDER_MAX, Math.round(shorterSide * 0.6)));
+  const controlsBesideFrame = !isCompact && isLandscape;
   const scanLock = useRef(false);
   // The code we last acted on and when we last saw it. Refreshed by the camera
   // (which re-reports a visible code every frame) and by re-entering the screen.
@@ -291,9 +309,9 @@ export default function ScanScreen() {
       {/* Dimmed overlay with viewfinder cutout */}
       <View style={[styles.overlay, { pointerEvents: 'none' }]}>
         <View style={styles.overlayTop} />
-        <View style={styles.overlayMiddle}>
+        <View style={[styles.overlayMiddle, { height: viewfinderSize }]}>
           <View style={styles.overlaySide} />
-          <View style={styles.viewfinder}>
+          <View testID="scan-viewfinder" style={[styles.viewfinder, { width: viewfinderSize, height: viewfinderSize }]}>
             <View style={[styles.corner, styles.cornerTL]} />
             <View style={[styles.corner, styles.cornerTR]} />
             <View style={[styles.corner, styles.cornerBL]} />
@@ -317,7 +335,10 @@ export default function ScanScreen() {
         height and they structurally cannot overlap, at any font scale or
         screen size.
       */}
-      <View style={styles.bottomControls}>
+      <View
+        testID="scan-bottom-controls"
+        style={[styles.bottomControls, controlsBesideFrame && styles.controlsBesideFrame]}
+      >
         <TouchableOpacity
           testID="scan-torch"
           style={styles.torchButton}
@@ -332,7 +353,14 @@ export default function ScanScreen() {
   );
 }
 
-const VIEWFINDER = 260;
+// TICKET-P9-017: `VIEWFINDER_DEFAULT` is the literal, pre-ticket value — kept
+// exactly as-is at `compact`. `VIEWFINDER_MIN`/`MAX` bound the shorter-side-
+// derived size from `medium` up (see `viewfinderSize` above) so the frame
+// never reads as too small to usefully aim at, or so large it crowds out
+// the dim margin the corner markers need to read against.
+const VIEWFINDER_DEFAULT = 260;
+const VIEWFINDER_MIN = 200;
+const VIEWFINDER_MAX = 340;
 const OVERLAY_COLOR = 'rgba(0,0,0,0.55)';
 const CORNER_SIZE = 24;
 const CORNER_THICKNESS = 3;
@@ -374,7 +402,7 @@ const styles = StyleSheet.create({
     backgroundColor: OVERLAY_COLOR,
   },
   overlayMiddle: {
-    height: VIEWFINDER,
+    // height is overridden inline with the computed `viewfinderSize`.
     flexDirection: 'row',
   },
   overlaySide: {
@@ -382,8 +410,7 @@ const styles = StyleSheet.create({
     backgroundColor: OVERLAY_COLOR,
   },
   viewfinder: {
-    width: VIEWFINDER,
-    height: VIEWFINDER,
+    // width/height are overridden inline with the computed `viewfinderSize`.
   },
   overlayBottom: {
     flex: 1,
@@ -445,6 +472,21 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     alignItems: 'center',
     gap: 8,
+  },
+  // TICKET-P9-017 — medium/expanded + landscape only. `overlayMiddle` is
+  // already a row (`overlaySide | viewfinder | overlaySide`) at every size,
+  // so the dim strip to the right of the frame already exists; this just
+  // docks the controls into it instead of below the frame, where landscape
+  // leaves little vertical room. `bottom`/`alignSelf` are cleared (not
+  // merely left set) so this genuinely replaces the bottom-center anchor
+  // rather than fighting it.
+  controlsBesideFrame: {
+    bottom: undefined,
+    alignSelf: undefined,
+    top: 0,
+    right: 14,
+    height: '100%',
+    justifyContent: 'center',
   },
   torchButton: {
     backgroundColor: 'rgba(255,255,255,0.15)',

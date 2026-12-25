@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { AppState, Linking, StyleSheet } from 'react-native';
+import { AppState, Dimensions, Linking, StyleSheet } from 'react-native';
 
 import ScanScreen from './scan';
 
@@ -501,5 +501,67 @@ describe('ScanScreen', () => {
 
     expect(mockRouter.setParams).not.toHaveBeenCalled();
     expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  // TICKET-P9-017 — the viewfinder is sized off the window's shorter side
+  // from `medium` up, and the controls move beside the frame instead of
+  // below it once the window is wider than it is tall. `compact` must stay
+  // the literal pre-ticket 260px square regardless of shape.
+  describe('viewfinder/controls layout (TICKET-P9-017)', () => {
+    function setWindow(width: number, height: number) {
+      Dimensions.set({
+        window: { width, height, scale: 1, fontScale: 1 },
+        screen: { width, height, scale: 1, fontScale: 1 },
+      });
+    }
+
+    const originalWindow = Dimensions.get('window');
+    const originalScreen = Dimensions.get('screen');
+
+    afterEach(async () => {
+      await act(async () => {
+        Dimensions.set({ window: originalWindow, screen: originalScreen });
+      });
+    });
+
+    it('keeps the controls below the frame at compact, even in a landscape shape', async () => {
+      setWindow(568, 320); // compact (<600) but wider than tall
+      await render(<ScanScreen />);
+      const controlsStyle = StyleSheet.flatten(screen.getByTestId('scan-bottom-controls').props.style);
+      expect(controlsStyle.bottom).toBe(14);
+      expect(controlsStyle.right).toBeUndefined();
+    });
+
+    it('stays the literal 260px square at compact regardless of shape', async () => {
+      setWindow(568, 320);
+      await render(<ScanScreen />);
+      const viewfinderStyle = StyleSheet.flatten(screen.getByTestId('scan-viewfinder').props.style);
+      expect(viewfinderStyle.width).toBe(260);
+      expect(viewfinderStyle.height).toBe(260);
+    });
+
+    it('sizes the viewfinder off the shorter side from medium up', async () => {
+      setWindow(841, 673); // shorter side 673 -> round(673 * 0.6) = 404, clamped to MAX (340)
+      await render(<ScanScreen />);
+      const viewfinderStyle = StyleSheet.flatten(screen.getByTestId('scan-viewfinder').props.style);
+      expect(viewfinderStyle.width).toBe(340);
+      expect(viewfinderStyle.height).toBe(340);
+    });
+
+    it('moves the controls beside the frame at medium+ when the window is wider than tall', async () => {
+      setWindow(841, 673); // expanded, landscape
+      await render(<ScanScreen />);
+      const controlsStyle = StyleSheet.flatten(screen.getByTestId('scan-bottom-controls').props.style);
+      expect(controlsStyle.right).toBe(14);
+      expect(controlsStyle.bottom).toBeUndefined();
+    });
+
+    it('keeps the controls below the frame at medium+ when the window is taller than wide', async () => {
+      setWindow(673, 841); // medium, portrait
+      await render(<ScanScreen />);
+      const controlsStyle = StyleSheet.flatten(screen.getByTestId('scan-bottom-controls').props.style);
+      expect(controlsStyle.bottom).toBe(14);
+      expect(controlsStyle.right).toBeUndefined();
+    });
   });
 });
