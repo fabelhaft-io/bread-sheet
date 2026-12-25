@@ -2002,44 +2002,7 @@ position, a search query) when the window crosses a size boundary mid-session (t
 can't be queried reliably): compact <600dp, medium 600–839dp, expanded ≥840dp. `app.json` keeps
 `"orientation": "portrait"` — this ticket is about layout at a given size, not rotation. Table-top/hinge
 postures are explicitly out of scope.
-**Implementation:**
-- `hooks/use-window-class.ts` — `useWindowClass()` off `useWindowDimensions()` (never device sniffing),
-  exporting the three breakpoints, `FORM_MAX_WIDTH` (560), `DIALOG_MAX_WIDTH` (480),
-  `GRID_CONTENT_MAX_WIDTH` (900), `gridColumns(containerWidth, minCardWidth, maxColumns)`, and
-  `useSideRail`/`useDialogPresentation` flags.
-- `components/responsive/centered-column.tsx` (`CenteredColumn`) and `components/responsive/
-  responsive-grid.tsx` (`ResponsiveGrid`) — pure style/layout wrappers, never swapping which component
-  tree renders, so a resize restyles in place rather than remounting. `ResponsiveGrid` measures its own
-  `onLayout` width (not the raw window width), since a grid beside a side rail or in a two-column screen
-  is narrower than the window.
-- Side rail (medium+): `app/(tabs)/_layout.tsx` sets `tabBarPosition: 'left'`. The bundled
-  `expo-router`/`@react-navigation/bottom-tabs` fork's `getDefaultSidebarWidth()` hardcodes a 360dp
-  Material "permanent drawer" width whenever the rail's labels are horizontal (the `uikit` variant's
-  default) — found by measuring the Home grid's actual container width in a live browser render, not
-  inferred. Fixed by setting `tabBarVariant: 'material'` + `tabBarLabelPosition: 'below-icon'` **only**
-  while `useSideRail` is true (both throw if set unconditionally, in different direction-specific ways),
-  which shrinks the rail to its intrinsic icon+short-label width (~80dp), matching the Material
-  "navigation rail" spec and leaving the rest of the window for content.
-- Home, groups list, custom-product search results: `ResponsiveGrid` (2 columns at medium, 3 at expanded,
-  never below `minCardWidth`), wrapped in `CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}`.
-- Product screen: photo+details left, rating form right from medium (`twoColRow`/`twoColRowWide`), so the
-  form is visible without scrolling at medium+.
-- Group detail: members list and the admin panel (invite code + leave/delete) render side by side only at
-  `expanded` (≥840dp) — extracted once per render into two local JSX blocks, rendered either inside the
-  `FlatList`'s header/footer (compact/medium, unchanged) or in a sibling `View` beside it (expanded). This
-- Forms (login, signup, both verify-email screens, change-email, change-password, upgrade, add-product,
-  edit-product, add-custom-product's create mode, manage-categories, groups' create/join/display-name
-  modes) wrapped in `CenteredColumn` (max 560dp) — a no-op below the cap, so compact stays
-  pixel-identical.
-- Sheets (manual-barcode, add-choice, category-picker) — `components/responsive/sheet-dialog.ts`
-  (`useSheetDialogStyle()`) renders them as a centred dialog (max 480dp) from medium up instead of a
-  full-width bottom sheet.
-- Scan tab: the viewfinder sizes off the window's shorter side (clamped, never below the existing default
-  at compact); the torch/manual-entry controls move beside the frame (not below it) once the window is
-  wider than it is tall and not compact.
-- `app/(app)/group/[id].tsx`'s `FlatList` gained `keyboardShouldPersistTaps="handled"` (every other form
-  already had it) — found on a real Android emulator: the first tap on "Save" while renaming only closed
-  the keyboard.
+**Implementation:** see `docs/architecture/frontend.md` § Responsive Layouts.
 **Acceptance Criteria:**
 - [ ] At <600dp window width every touched screen is pixel-identical to its pre-ticket layout (no new
       margins/padding from a no-op `CenteredColumn`/unselected grid column count).
