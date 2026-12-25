@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
-import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { LayoutChangeEvent, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { scheduleOnRN } from 'react-native-worklets';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 
 import { scoreFillColor, scoreTextColor, type ScoreTheme } from '@/lib/score-color';
+import { useWindowClass } from '@/hooks/use-window-class';
 
 // ─── TasteSlider ──────────────────────────────────────────────────────────────
 //
@@ -32,33 +33,65 @@ export interface TasteSliderProps {
   theme: ScoreTheme;
 }
 
+// TICKET-P9-017: the track used to be a hardcoded 280 px, which on a wide
+// medium/expanded form column either looked stranded in a sea of empty
+// space or — on a narrow split-screen window — never had the chance to
+// shrink to fit. `DEFAULT_TRACK_WIDTH` is both the literal width kept at
+// `compact` (pixel-identical to pre-ticket, never measured — a resize at
+// this class must not be observable) and the guess rendered before the
+// container's first `onLayout` at medium/expanded; every layout after that
+// measures the real available width and clamps it between `MIN_TRACK_WIDTH`
+// (still comfortably draggable) and `MAX_TRACK_WIDTH` (a slider wider than
+// this reads as oversized, not more precise).
+const DEFAULT_TRACK_WIDTH = 280;
+const MIN_TRACK_WIDTH = 220;
+const MAX_TRACK_WIDTH = 420;
+// Stepper buttons (40 px each) + the row's two 12 px gaps either side of the
+// track — subtracted from the measured row width to get the space actually
+// left for the track itself.
+const STEPPER_CHROME_WIDTH = 40 + 40 + 12 + 12;
+
 export function TasteSlider({ value, onChange, theme }: TasteSliderProps) {
-  const TRACK_WIDTH = 280;
   const MIN = 0;
   const MAX = 10;
   const STEP = 0.5;
   const isUnset = value === null;
+
+  // Measuring is skipped entirely at `compact` — the slider must stay
+  // pixel-identical to pre-ticket there, never a function of layout.
+  const { windowClass } = useWindowClass();
+  const isCompact = windowClass === 'compact';
+
+  const [measuredTrackWidth, setMeasuredTrackWidth] = useState(DEFAULT_TRACK_WIDTH);
+  const onStepperRowLayout = useCallback((event: LayoutChangeEvent) => {
+    const rowWidth = event.nativeEvent.layout.width;
+    const available = rowWidth - STEPPER_CHROME_WIDTH;
+    if (available <= 0) return;
+    const clamped = Math.max(MIN_TRACK_WIDTH, Math.min(MAX_TRACK_WIDTH, available));
+    setMeasuredTrackWidth((current) => (Math.abs(current - clamped) < 1 ? current : clamped));
+  }, []);
+  const trackWidth = isCompact ? DEFAULT_TRACK_WIDTH : measuredTrackWidth;
 
   // Thumb pixel position drives both the fill width and thumb left offset.
   // Centred at the unset state purely so a first drag/tap starts the spring
   // from the middle rather than snapping in from an arbitrary edge — the fill
   // and thumb themselves are hidden (not merely transparent-looking) while
   // `isUnset`, via the plain (non-animated) opacity below.
-  const thumbX = useSharedValue(((value ?? 5) / MAX) * TRACK_WIDTH);
+  const thumbX = useSharedValue(((value ?? 5) / MAX) * trackWidth);
   // Captured at gesture start so onUpdate can add translationX to the
   // original position rather than accumulating deltas frame-by-frame.
   const startThumbX = useSharedValue(0);
 
-  // Keep thumb in sync when value changes from the stepper buttons.
-  // The 0.5 px guard skips redundant springs while the user is dragging
-  // (drag already positions thumbX; the onChange → re-render → effect cycle
-  // would otherwise fire a spring to the exact position it's already at).
+  // Keep thumb in sync when value changes from the stepper buttons, AND when
+  // `trackWidth` itself changes (a fold/unfold or window resize) — the
+  // thumb's pixel position is a function of both, so either changing means
+  // the old pixel position no longer represents the same score.
   useEffect(() => {
-    const target = ((value ?? 5) / MAX) * TRACK_WIDTH;
+    const target = ((value ?? 5) / MAX) * trackWidth;
     if (Math.abs(thumbX.value - target) > 0.5) {
       thumbX.value = withSpring(target, { damping: 15, stiffness: 180 });
     }
-  }, [value, thumbX]);
+  }, [value, trackWidth, thumbX]);
 
   const snap = (raw: number) => {
     const clamped = Math.max(MIN, Math.min(MAX, raw));
@@ -84,22 +117,22 @@ export function TasteSlider({ value, onChange, theme }: TasteSliderProps) {
       startThumbX.value = thumbX.value;
     })
     .onUpdate((e) => {
-      const px = Math.max(0, Math.min(TRACK_WIDTH, startThumbX.value + e.translationX));
+      const px = Math.max(0, Math.min(trackWidth, startThumbX.value + e.translationX));
       // Writing a Reanimated shared value inside a worklet is the intended API;
       // react-hooks/immutability doesn't model shared values and false-positives here.
       // eslint-disable-next-line react-hooks/immutability
       thumbX.value = px;
-      const snapped = Math.round(Math.max(MIN, Math.min(MAX, (px / TRACK_WIDTH) * MAX)) / STEP) * STEP;
+      const snapped = Math.round(Math.max(MIN, Math.min(MAX, (px / trackWidth) * MAX)) / STEP) * STEP;
       scheduleOnRN(onChange, snapped);
     });
 
   // Tap: jumps to the tapped position with a snappy spring.
   const tapGesture = Gesture.Tap()
     .onEnd((e) => {
-      const px = Math.max(0, Math.min(TRACK_WIDTH, e.x));
+      const px = Math.max(0, Math.min(trackWidth, e.x));
       // eslint-disable-next-line react-hooks/immutability -- Reanimated shared-value write in a worklet
       thumbX.value = withSpring(px, { damping: 25, stiffness: 300 });
-      const snapped = Math.round(Math.max(MIN, Math.min(MAX, (px / TRACK_WIDTH) * MAX)) / STEP) * STEP;
+      const snapped = Math.round(Math.max(MIN, Math.min(MAX, (px / trackWidth) * MAX)) / STEP) * STEP;
       scheduleOnRN(onChange, snapped);
     });
 
@@ -117,7 +150,7 @@ export function TasteSlider({ value, onChange, theme }: TasteSliderProps) {
 
   return (
     <View
-      style={sliderStyles.container}
+      style={[sliderStyles.container, !isCompact && sliderStyles.containerStretch]}
       // Slider accessibility (TICKET-P9-015): one adjustable control exposing
       // its own label/value text, including the "not chosen" state, rather
       // than relying on the badge's visible text alone (screen readers don't
@@ -140,8 +173,16 @@ export function TasteSlider({ value, onChange, theme }: TasteSliderProps) {
         <Text style={sliderStyles.outOfText}>/10</Text>
       </View>
 
-      {/* Stepper row */}
-      <View style={sliderStyles.stepperRow}>
+      {/* Stepper row — measured (medium/expanded only) so the track can be
+          sized against the real available width rather than a hardcoded
+          280. onLayout is only wired up when it can change anything; at
+          compact the row never stretches, so its measured width would
+          just echo the already-fixed track back. */}
+      <View
+        testID="taste-stepper-row"
+        style={sliderStyles.stepperRow}
+        onLayout={isCompact ? undefined : onStepperRowLayout}
+      >
         <TouchableOpacity
           testID="taste-step-minus"
           accessibilityLabel="Decrease score"
@@ -163,8 +204,8 @@ export function TasteSlider({ value, onChange, theme }: TasteSliderProps) {
         {/* Track — wrapped in a taller hit-area view so the thumb's visual
             overflow is also touchable (track itself is only 8 px tall). */}
         <GestureDetector gesture={gesture}>
-          <View style={sliderStyles.trackHitArea}>
-            <View style={sliderStyles.track}>
+          <View style={[sliderStyles.trackHitArea, { width: trackWidth }]}>
+            <View testID="taste-track" style={[sliderStyles.track, { width: trackWidth }]}>
               {/* Fill — hidden (not just dim) while unset, per the brief's
                   "neutral slider without a filled track". */}
               <Animated.View
@@ -181,7 +222,7 @@ export function TasteSlider({ value, onChange, theme }: TasteSliderProps) {
                   key={n}
                   style={[
                     sliderStyles.tick,
-                    { left: (n / MAX) * TRACK_WIDTH - 1 },
+                    { left: (n / MAX) * trackWidth - 1 },
                     !isUnset && n <= value && sliderStyles.tickFilled,
                   ]}
                 />
@@ -219,7 +260,7 @@ export function TasteSlider({ value, onChange, theme }: TasteSliderProps) {
       </View>
 
       {/* Scale labels */}
-      <View style={sliderStyles.labelsRow}>
+      <View style={[sliderStyles.labelsRow, { width: trackWidth }]}>
         <Text style={sliderStyles.labelText}>0</Text>
         <Text style={sliderStyles.labelText}>5</Text>
         <Text style={sliderStyles.labelText}>10</Text>
@@ -236,6 +277,16 @@ const sliderStyles = StyleSheet.create({
     alignItems: 'center',
     gap: 20,
     paddingVertical: 8,
+  },
+  // Applied only at medium/expanded (TICKET-P9-017) — stretches the slider to
+  // the full width of whatever column it's in so `stepperRow`'s `onLayout`
+  // reports real available space instead of its own shrink-to-fit size.
+  // `container`'s own `alignItems: 'center'` still centres every child
+  // within that stretched width, so this is a no-op on the actual centred
+  // position of the badge/track/labels — only compact skips it entirely.
+  containerStretch: {
+    alignSelf: 'stretch',
+    width: '100%',
   },
   badge: {
     flexDirection: 'row',
