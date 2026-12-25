@@ -1,7 +1,7 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { isValidBarcode, sanitizeBarcodeInput } from '@/features/products/barcode';
@@ -30,7 +30,11 @@ const BARCODE_TYPES = ['ean13', 'ean8', 'upc_a', 'upc_e', 'code128', 'itf14'] as
 const RESCAN_GAP_MS = 1500;
 
 export default function ScanScreen() {
-  const [permission, requestPermission] = useCameraPermissions();
+  // The third element (`recheckPermission`) only *reads* the current OS
+  // status, with no prompt — `useCameraPermissions` fetches it once on mount,
+  // but never again, so a grant made from the Settings app (see below) would
+  // otherwise stay invisible to this screen until a full app restart.
+  const [permission, requestPermission, recheckPermission] = useCameraPermissions();
   const router = useRouter();
   const scanLock = useRef(false);
   // The code we last acted on and when we last saw it. Refreshed by the camera
@@ -51,11 +55,16 @@ export default function ScanScreen() {
       // Returning counts as a sighting: the code we just navigated to is still
       // in frame, and must not fire again the moment the camera wakes up.
       if (spentScan.current) spentScan.current.seenAt = Date.now();
+      // BUG 3 (P9-013): a grant flipped on from the system Settings screen
+      // (the only way out once Android stops offering the in-app dialog, see
+      // the permission-denied branch below) must be noticed the moment the
+      // user comes back to this tab — not only on a cold app restart.
+      void recheckPermission();
       return () => {
         setScanningActive(false);
         scanLock.current = false;
       };
-    }, [])
+    }, [recheckPermission])
   );
 
   const openManualEntry = useCallback(() => {
@@ -214,13 +223,25 @@ export default function ScanScreen() {
   }
 
   if (!permission.granted) {
+    // BUG 3 (P9-013): once the user has denied the in-app prompt enough times,
+    // Android stops showing it at all — `canAskAgain` goes false, and calling
+    // `requestPermission()` again just silently re-resolves to the same denied
+    // status with no dialog, so "Allow Camera" looked like a dead button. The
+    // only way back in at that point is the system Settings screen.
+    const canAskAgain = permission.canAskAgain !== false;
     return (
       <View style={styles.container}>
-        <Text style={styles.message}>
-          Camera access is needed to scan barcodes.
+        <Text style={styles.message} testID="scan-permission-message">
+          {canAskAgain
+            ? 'Camera access is needed to scan barcodes.'
+            : "Camera access is turned off. You can allow it in your phone's settings."}
         </Text>
-        <TouchableOpacity style={styles.button} onPress={requestPermission}>
-          <Text style={styles.buttonText}>Allow Camera</Text>
+        <TouchableOpacity
+          testID="scan-permission-action"
+          style={styles.button}
+          onPress={canAskAgain ? requestPermission : () => void Linking.openSettings()}
+        >
+          <Text style={styles.buttonText}>{canAskAgain ? 'Allow Camera' : 'Open settings'}</Text>
         </TouchableOpacity>
         <View style={styles.manualDock}>{manualEntry}</View>
       </View>

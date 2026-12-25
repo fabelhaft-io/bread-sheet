@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { Linking } from 'react-native';
 
 import ScanScreen from './scan';
 
@@ -11,6 +12,7 @@ import ScanScreen from './scan';
 
 const mockPermission = jest.fn();
 const requestPermission = jest.fn();
+const recheckPermission = jest.fn();
 
 /**
  * Router params the mocked `expo-router` hands back (TICKET-P9-003).
@@ -86,7 +88,7 @@ beforeEach(() => {
   cameraProps = {};
   mockParamsState = {};
   mockParamsSubscribers.clear();
-  mockPermission.mockReturnValue([{ granted: true }, requestPermission]);
+  mockPermission.mockReturnValue([{ granted: true }, requestPermission, recheckPermission]);
 });
 
 afterEach(() => {
@@ -95,7 +97,7 @@ afterEach(() => {
 
 describe('ScanScreen', () => {
   it('offers manual entry when camera permission has not been granted', async () => {
-    mockPermission.mockReturnValue([{ granted: false }, requestPermission]);
+    mockPermission.mockReturnValue([{ granted: false, canAskAgain: true }, requestPermission, recheckPermission]);
     await render(<ScanScreen />);
 
     expect(screen.getByTestId('scan-manual-entry')).toBeTruthy();
@@ -103,7 +105,7 @@ describe('ScanScreen', () => {
   });
 
   it('offers manual entry before the permission state is known', async () => {
-    mockPermission.mockReturnValue([null, requestPermission]);
+    mockPermission.mockReturnValue([null, requestPermission, recheckPermission]);
     await render(<ScanScreen />);
 
     expect(screen.getByTestId('scan-manual-entry')).toBeTruthy();
@@ -112,9 +114,64 @@ describe('ScanScreen', () => {
   // TICKET-P6-008: "can't scan this?" offers search by name alongside manual
   // entry, in every permission state — same reasoning as manual entry itself.
   it('offers a "search by name" affordance in every permission state', async () => {
-    mockPermission.mockReturnValue([{ granted: false }, requestPermission]);
+    mockPermission.mockReturnValue([{ granted: false, canAskAgain: true }, requestPermission, recheckPermission]);
     await render(<ScanScreen />);
     expect(screen.getByTestId('scan-search-by-name')).toBeTruthy();
+  });
+
+  // BUG 3 (P9-013): denying twice makes Android stop offering the in-app
+  // dialog at all — `canAskAgain` goes false — and the only way back in is
+  // the system Settings screen.
+  describe('camera permission dead end (BUG 3, P9-013)', () => {
+    it('asks the OS for the in-app prompt while it can still ask again', async () => {
+      mockPermission.mockReturnValue([
+        { granted: false, canAskAgain: true },
+        requestPermission,
+        recheckPermission,
+      ]);
+      await render(<ScanScreen />);
+
+      expect(screen.getByText('Camera access is needed to scan barcodes.')).toBeTruthy();
+      await fireEvent.press(screen.getByTestId('scan-permission-action'));
+
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the system settings screen instead, once the OS will not ask again', async () => {
+      const openSettingsSpy = jest.spyOn(Linking, 'openSettings').mockResolvedValue();
+      mockPermission.mockReturnValue([
+        { granted: false, canAskAgain: false },
+        requestPermission,
+        recheckPermission,
+      ]);
+      await render(<ScanScreen />);
+
+      expect(
+        screen.getByText("Camera access is turned off. You can allow it in your phone's settings.")
+      ).toBeTruthy();
+      expect(screen.getByText('Open settings')).toBeTruthy();
+
+      await fireEvent.press(screen.getByTestId('scan-permission-action'));
+
+      expect(openSettingsSpy).toHaveBeenCalledTimes(1);
+      // Never falls back to the dead-end in-app prompt once settings is the
+      // only real way back in.
+      expect(requestPermission).not.toHaveBeenCalled();
+      openSettingsSpy.mockRestore();
+    });
+
+    it('re-checks the OS permission on every focus, so a grant from Settings needs no app restart', async () => {
+      mockPermission.mockReturnValue([
+        { granted: false, canAskAgain: false },
+        requestPermission,
+        recheckPermission,
+      ]);
+      await render(<ScanScreen />);
+
+      // The mocked `useFocusEffect` above runs its callback once on mount —
+      // which is a focus — so the re-check already happened by here.
+      expect(recheckPermission).toHaveBeenCalled();
+    });
   });
 
   it('routes to the Home tab with the All-products scope focused', async () => {
