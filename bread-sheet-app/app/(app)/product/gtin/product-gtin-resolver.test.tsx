@@ -21,15 +21,26 @@ const mockRouter = {
 const mockUseLocalSearchParams = jest.fn(() => ({ gtin: '0000000000001' }));
 const mockUseSession = jest.fn();
 
+// TICKET-P9-014 / R2 (reviewer): a bare `Stack: { Screen: () => null }` mock
+// discards whatever `options` the screen passes, so deleting the title-swap
+// logic entirely would still leave this suite green. `mockStackScreen`
+// records every call's `options` instead, so the title tests below actually
+// exercise the screen's `title` computation.
+const mockStackScreen = jest.fn();
 jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockUseLocalSearchParams(),
   useRouter: () => mockRouter,
-  // TICKET-P9-014 — the resolver renders `<Stack.Screen options={{ title }} />`
-  // to swap `_layout.tsx`'s static "Looking up…" title once it lands on a
-  // non-resolving state. react-navigation reads it out of context at render
-  // time; RNTL never needs it to do anything, so a no-op stand-in is enough.
-  Stack: { Screen: () => null },
+  Stack: {
+    Screen: (props: { options?: { title?: string } }) => {
+      mockStackScreen(props.options);
+      return null;
+    },
+  },
 }));
+
+function latestScreenTitle(): string | undefined {
+  return mockStackScreen.mock.calls.at(-1)?.[0]?.title;
+}
 
 jest.mock('@/hooks/use-session', () => ({
   useSession: () => mockUseSession(),
@@ -147,6 +158,9 @@ describe('ProductGtinResolverScreen', () => {
 
     const btn = await findByTestId('product-not-found-add');
     expect(queryByTestId('product-not-found-signup')).toBeNull();
+    // TICKET-P9-014 / R2: the route's static "Looking up…" title must not
+    // still be showing once the lookup has concluded (not-found is terminal).
+    expect(latestScreenTitle()).toBe('Product');
     await fireEvent.press(btn);
     expect(mockRouter.replace).toHaveBeenCalledWith({
       pathname: '/(app)/add-product',
@@ -178,6 +192,8 @@ describe('ProductGtinResolverScreen', () => {
 
     await findByTestId('product-offline');
     expect(queryByTestId('product-not-found')).toBeNull();
+    // TICKET-P9-014 / R2
+    expect(latestScreenTitle()).toBe('Product');
   });
 
   it('retries the lookup from the offline state', async () => {
@@ -215,5 +231,31 @@ describe('ProductGtinResolverScreen', () => {
       getByText("The product database isn't answering right now. Please try again in a moment."),
     ).toBeTruthy();
     expect(queryByText('Something went wrong on our end. Please try again.')).toBeNull();
+    // TICKET-P9-014 / R2
+    expect(latestScreenTitle()).toBe('Product');
+  });
+
+  // TICKET-P9-014 / R2 (reviewer): nothing previously asserted on the title
+  // at all, so the title-swap logic could be deleted with the suite staying
+  // green. This exercises the `resolving` state directly: the lookup promise
+  // is left unresolved, so the screen is still on its first render.
+  it('keeps the "Looking up…" title while the lookup is in flight', async () => {
+    let resolveLookup: (value: typeof PRODUCT) => void = () => {};
+    mockLookup.mockReturnValue(
+      new Promise((resolve) => {
+        resolveLookup = resolve;
+      }),
+    );
+
+    await render(<ProductGtinResolverScreen />);
+    // No `testID` identifies the resolving view itself, so wait on the first
+    // Stack.Screen call instead — it's rendered unconditionally.
+    await waitFor(() => expect(mockStackScreen).toHaveBeenCalled());
+    expect(latestScreenTitle()).toBe('Looking up…');
+
+    // Clean up: let the in-flight promise resolve so the effect doesn't warn
+    // about a state update after the test's teardown.
+    resolveLookup(PRODUCT);
+    await waitFor(() => expect(mockRouter.replace).toHaveBeenCalled());
   });
 });

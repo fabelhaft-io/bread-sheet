@@ -54,6 +54,7 @@ vi.mock('../generated/prisma_client/client.js', () => ({
 import logger from '../logger.js';
 import {
   fetchFromOpenFoodFacts,
+  resolveOffUserAgent,
   OpenFoodFactsUnavailableError,
   OFF_USER_AGENT,
   createSubmittedProduct,
@@ -64,13 +65,15 @@ import {
 } from './productService.js';
 import { ProductStatus } from '../generated/prisma_client/enums.js';
 
+// A fresh, individually-inspectable `cancel` spy per response — R7 (reviewer):
+// a failed response's body must be drained/cancelled, never left unread.
 function makeResponse(
   body: object,
   ok = true,
   status = 200,
   headers: Record<string, string> = {},
-): Promise<Response> {
-  return Promise.resolve({
+): Response & { body: { cancel: ReturnType<typeof vi.fn> } } {
+  return {
     ok,
     status,
     statusText: ok ? 'OK' : 'Internal Server Error',
@@ -78,7 +81,8 @@ function makeResponse(
       get: (name: string) => headers[name.toLowerCase()] ?? null,
     } as unknown as Headers,
     json: () => Promise.resolve(body),
-  } as Response);
+    body: { cancel: vi.fn().mockResolvedValue(undefined) },
+  } as unknown as Response & { body: { cancel: ReturnType<typeof vi.fn> } };
 }
 
 // A network failure / abort — the shape `fetch` rejects with on a timeout,
@@ -184,10 +188,14 @@ describe('fetchFromOpenFoodFacts', () => {
   });
 
   it('returns null (does not throw) when OFF returns HTTP 404 for an unknown GTIN, with a single attempt', async () => {
-    const fetchMock = vi.fn().mockReturnValue(makeResponse({}, false, 404));
+    const res = makeResponse({}, false, 404);
+    const fetchMock = vi.fn().mockReturnValue(res);
     vi.stubGlobal('fetch', fetchMock);
     await expect(fetchFromOpenFoodFacts('4016548067272')).resolves.toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // R7 (reviewer): the unread 404 body is drained, not left for undici to
+    // clean up incidentally.
+    expect(res.body.cancel).toHaveBeenCalled();
   });
 
   // TICKET-P9-014 — OFF requires a custom User-Agent of the form
@@ -204,23 +212,65 @@ describe('fetchFromOpenFoodFacts', () => {
     expect(options.headers['User-Agent']).toBe(OFF_USER_AGENT);
   });
 
+  // R6 (reviewer): `resolveOffUserAgent` is dependency-injected on its file
+  // read specifically so this is testable without `vi.resetModules()` — a
+  // missing/unreadable `package.json` must degrade, never crash startup.
+  describe('resolveOffUserAgent (R6 — startup must not crash on a missing package.json)', () => {
+    it('falls back to a version-less User-Agent when the file read throws', () => {
+      const throwingRead = vi.fn(() => {
+        throw new Error('ENOENT: no such file or directory');
+      });
+      expect(resolveOffUserAgent(throwingRead)).toBe(
+        'BreadSheet (https://github.com/fabelhaft-io/bread-sheet)',
+      );
+    });
+
+    it('falls back to a version-less User-Agent when the file is not valid JSON', () => {
+      expect(resolveOffUserAgent(() => 'not json')).toBe(
+        'BreadSheet (https://github.com/fabelhaft-io/bread-sheet)',
+      );
+    });
+
+    it('still includes the version when the file reads fine', () => {
+      expect(resolveOffUserAgent(() => JSON.stringify({ version: '9.9.9' }))).toBe(
+        'BreadSheet/9.9.9 (https://github.com/fabelhaft-io/bread-sheet)',
+      );
+    });
+  });
+
   describe('retry on transient failures', () => {
+    // R3/R4 (reviewer): the production `AbortSignal.timeout` throws
+    // synchronously on a negative delay. Left un-stubbed, that native
+    // validation incidentally short-circuits a *mutated* budget/cap check
+    // before our own code ever gets the chance to let a second `fetch`
+    // through — which is exactly how the budget-check and 429-cap deletions
+    // both "survived" review's mutation testing (the suite stayed green with
+    // the production check removed). Stubbing it decouples these tests from
+    // that platform behaviour, so only OUR decision logic is under test.
+    let timeoutSpy: ReturnType<typeof vi.spyOn>;
+
     beforeEach(() => {
       vi.useFakeTimers();
+      timeoutSpy = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockImplementation(() => new AbortController().signal);
     });
 
     afterEach(() => {
+      timeoutSpy.mockRestore();
       vi.useRealTimers();
     });
 
     it('does not retry on a 403 — fails immediately', async () => {
-      const fetchMock = vi.fn().mockReturnValue(makeResponse({}, false, 403));
+      const res = makeResponse({}, false, 403);
+      const fetchMock = vi.fn().mockReturnValue(res);
       vi.stubGlobal('fetch', fetchMock);
 
       await expect(fetchFromOpenFoodFacts('1234567890123')).rejects.toBeInstanceOf(
         OpenFoodFactsUnavailableError,
       );
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(res.body.cancel).toHaveBeenCalled(); // R7
     });
 
     it('retries once after a network error, then succeeds', async () => {
@@ -244,9 +294,10 @@ describe('fetchFromOpenFoodFacts', () => {
     });
 
     it('retries once on a 5xx, then succeeds', async () => {
+      const failRes = makeResponse({}, false, 503);
       const fetchMock = vi
         .fn()
-        .mockReturnValueOnce(makeResponse({}, false, 503))
+        .mockReturnValueOnce(failRes)
         .mockReturnValueOnce(
           makeResponse({ status: 1, product: { product_name: 'Ciabatta' } }),
         );
@@ -261,9 +312,10 @@ describe('fetchFromOpenFoodFacts', () => {
 
       expect(result?.name).toBe('Ciabatta');
       expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(failRes.body.cancel).toHaveBeenCalled(); // R7 — the failed first response
     });
 
-    it('throws OpenFoodFactsUnavailableError (503, upstream_unavailable) after the retry is also exhausted', async () => {
+    it('throws OpenFoodFactsUnavailableError (503, upstream_unavailable) after the retry is also exhausted, reporting exactly 2 attempts', async () => {
       const fetchMock = vi.fn().mockReturnValue(makeResponse({}, false, 503));
       vi.stubGlobal('fetch', fetchMock);
 
@@ -284,17 +336,43 @@ describe('fetchFromOpenFoodFacts', () => {
       }
       expect((caught as OpenFoodFactsUnavailableError).status).toBe(503);
       expect((caught as OpenFoodFactsUnavailableError).code).toBe('upstream_unavailable');
+      // R5: the reported attempt count must equal the number of fetch calls
+      // actually made — 2 fetches happened, so this must say 2, not 3.
+      expect((caught as OpenFoodFactsUnavailableError).attempts).toBe(2);
     });
 
-    it('does not hammer a 429 whose Retry-After exceeds the small cap — fails without a second attempt', async () => {
+    it('does not hammer a 429 whose Retry-After exceeds the small cap — fails without a second attempt, even though it comfortably fits the total budget', async () => {
+      // R4 band coverage: 5 s fits the ~8 s total budget easily, so this can
+      // only be rejected by the explicit 2 s Retry-After cap — not by the
+      // separate "fits the remaining budget" check, which a prior version of
+      // this test conflated (both a 20 s and a 600 000 ms cap exceed an 8 s
+      // budget, so raising the cap to 10 minutes left that version green).
       const fetchMock = vi
         .fn()
-        .mockReturnValue(makeResponse({}, false, 429, { 'retry-after': '20' }));
+        .mockReturnValue(makeResponse({}, false, 429, { 'retry-after': '5' }));
       vi.stubGlobal('fetch', fetchMock);
 
       const promise = fetchFromOpenFoodFacts('1234567890123');
-      // Attach a handler synchronously so Node never reports this as an
-      // unhandled rejection in the gap before the assertions below run.
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+
+      await expect(promise).rejects.toBeInstanceOf(OpenFoodFactsUnavailableError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry a small, in-cap 429 Retry-After if it no longer fits the remaining budget', async () => {
+      // R3 band coverage: the complementary case to the test above — 1.8 s is
+      // comfortably under the 2 s cap, but if ~7 s of budget is already gone,
+      // 1.8 s of further waiting no longer fits. This is the "fits the
+      // remaining budget" clause specifically, isolated from the cap.
+      const startedAt = Date.now();
+      const fetchMock = vi.fn().mockImplementation(() => {
+        vi.setSystemTime(startedAt + 6_800); // ~1.2 s of budget left
+        return makeResponse({}, false, 429, { 'retry-after': '1.8' });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
       promise.catch(() => undefined);
       await vi.runAllTimersAsync();
 
@@ -322,7 +400,7 @@ describe('fetchFromOpenFoodFacts', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
-    it('respects the overall time budget — abandons the retry rather than sleeping past it', async () => {
+    it('respects the overall time budget — abandons the retry rather than sleeping past it, reporting exactly 1 attempt', async () => {
       const startedAt = Date.now();
       const fetchMock = vi.fn().mockImplementation(() => {
         // Simulate a single attempt that itself consumed almost the whole
@@ -341,6 +419,87 @@ describe('fetchFromOpenFoodFacts', () => {
       await expect(promise).rejects.toBeInstanceOf(OpenFoodFactsUnavailableError);
       // The budget ran out before a second fetch could be attempted.
       expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      let caught: unknown;
+      try {
+        await promise;
+      } catch (e) {
+        caught = e;
+      }
+      // R5: exactly 1 real attempt was made — the previous version of this
+      // error reported 2 (the budget-exhausted iteration was counted even
+      // though no fetch happened for it).
+      expect((caught as OpenFoodFactsUnavailableError).attempts).toBe(1);
+    });
+
+    it('retries within the 3–7 s band when enough budget remains', async () => {
+      // R3 band coverage: the direct complement of the test above. If the
+      // first attempt only consumed 3 s (comfortably within the 8 s budget,
+      // ~4.7 s left over), the retry must still happen — a deleted or
+      // inverted budget check would make this fail by leaving only 1 call.
+      const startedAt = Date.now();
+      let callCount = 0;
+      const fetchMock = vi.fn().mockImplementation(() => {
+        callCount += 1;
+        if (callCount === 1) {
+          vi.setSystemTime(startedAt + 3_000);
+          return Promise.reject(networkError());
+        }
+        return makeResponse({ status: 1, product: { product_name: 'Ciabatta' } });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result?.name).toBe('Ciabatta');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives the first attempt a 5 s timeout and the retry whatever remains of the 8 s budget (R1)', async () => {
+      // Measured regression this guards against: a 4.5 s OFF response that
+      // succeeded on `main` (single 5 s attempt) must still succeed here — a
+      // first-attempt timeout shorter than 5 s would turn that same response
+      // into a failure. Asserted directly on the `AbortSignal.timeout` call
+      // arguments rather than by actually waiting out a timeout, so the test
+      // doesn't depend on the platform's own timer firing.
+      const startedAt = Date.now();
+      const fetchMock = vi.fn().mockImplementation(() => {
+        if (fetchMock.mock.calls.length === 1) {
+          vi.setSystemTime(startedAt + 300); // a quick failure, not a slow one
+          return Promise.reject(networkError());
+        }
+        return makeResponse({ status: 1, product: { product_name: 'Ciabatta' } });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const promise = fetchFromOpenFoodFacts('1234567890123');
+      promise.catch(() => undefined);
+      await vi.runAllTimersAsync();
+      await promise;
+
+      expect(timeoutSpy).toHaveBeenCalledTimes(2);
+      expect(timeoutSpy.mock.calls[0]?.[0]).toBe(5_000);
+      // Elapsed by the second attempt: 300ms (first attempt) + 300ms (fixed
+      // retry backoff) = 600ms consumed, so 8000 - 600 = 7400ms remain.
+      expect(timeoutSpy.mock.calls[1]?.[0]).toBe(7_400);
+    });
+
+    it('would have let a merely-slow (4.5 s) first response succeed instead of aborting it at 4 s (R1 regression guard)', async () => {
+      // Directly documents the regression: with the first attempt capped at
+      // 4 s (the pre-fix-cycle value), a 4.5 s-but-successful response would
+      // never reach the `res.ok` branch at all. Asserting the configured
+      // timeout is >= 4500ms is what makes that impossible by construction.
+      const fetchMock = vi
+        .fn()
+        .mockReturnValue(makeResponse({ status: 1, product: { product_name: 'Ciabatta' } }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      await fetchFromOpenFoodFacts('1234567890123');
+
+      expect(timeoutSpy.mock.calls[0]?.[0]).toBeGreaterThanOrEqual(4_500);
     });
 
     it('logs a structured warning with gtin, attempt, upstream status and duration — no secrets', async () => {

@@ -9,23 +9,52 @@ import logger from '../logger.js';
 import type { AppError } from '../middlewares/errorHandler.js';
 
 const OFF_API = 'https://world.openfoodfacts.org/api/v2/product';
+const OFF_USER_AGENT_BASE = 'BreadSheet';
+const OFF_USER_AGENT_CONTACT = '(https://github.com/fabelhaft-io/bread-sheet)';
 
 // Open Food Facts requires a custom User-Agent of the form
 // `AppName/Version (contact)` and otherwise may degrade or reject requests —
 // see https://openfoodfacts.github.io/openfoodfacts-server/api/#requests.
 // Deliberately a repo URL, never an email address (TICKET-P9-014).
+//
+// `readFile` is injectable so a missing/unreadable `package.json` (review
+// finding R6) is testable without `vi.resetModules()` gymnastics: the real
+// `readFileSync` call happens once, at module load, wrapped so a startup
+// crash there degrades to a version-less User-Agent instead of taking the
+// whole server down with it (this module sits on the static import chain
+// `server.ts → app.ts → routes → productController → productService`).
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const packageJson = JSON.parse(
-  readFileSync(join(__dirname, '../../package.json'), 'utf-8'),
-) as { version?: string };
-export const OFF_USER_AGENT = `BreadSheet/${packageJson.version ?? '0.0.0'} (https://github.com/fabelhaft-io/bread-sheet)`;
+
+export function resolveOffUserAgent(
+  readFile: (path: string) => string = (path) => readFileSync(path, 'utf-8'),
+): string {
+  try {
+    const raw = readFile(join(__dirname, '../../package.json'));
+    const parsed = JSON.parse(raw) as { version?: string };
+    return parsed.version
+      ? `${OFF_USER_AGENT_BASE}/${parsed.version} ${OFF_USER_AGENT_CONTACT}`
+      : `${OFF_USER_AGENT_BASE} ${OFF_USER_AGENT_CONTACT}`;
+  } catch {
+    return `${OFF_USER_AGENT_BASE} ${OFF_USER_AGENT_CONTACT}`;
+  }
+}
+
+export const OFF_USER_AGENT = resolveOffUserAgent();
 
 // TICKET-P9-014 — intermittent OFF failures (observed ~5/11 lookups of
 // uncached GTINs against the real dev server, failing back in well under 5 s)
 // get one short bounded retry rather than a single shot. The total budget
 // stays well inside the app's/API Gateway's own limits (30 s at the gateway).
+//
+// R1 (reviewer, fix cycle 1): the first attempt keeps the previous single-shot
+// timeout of 5 s — anything shorter is a behaviour *regression* against `main`
+// for an upstream that is merely slow (measured: a 4.5 s OFF response that
+// succeeded on `main` was failing here when the first attempt was capped at
+// 4 s). The retry, if one happens, gets whatever is left of the 8 s total
+// budget rather than its own separate cap, so the branch is never worse than
+// `main` on any latency band while the ~8 s ceiling still holds end to end.
 const OFF_TOTAL_BUDGET_MS = 8_000;
-const OFF_ATTEMPT_TIMEOUT_MS = 4_000;
+const OFF_FIRST_ATTEMPT_TIMEOUT_MS = 5_000;
 const OFF_MAX_ATTEMPTS = 2; // one retry
 const OFF_RETRY_DELAY_MS = 300;
 // A 429's Retry-After is honoured only if it is small AND fits the remaining
@@ -82,6 +111,17 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// R7 (reviewer): a failed response's body is otherwise never read. `undici`
+// was measured to keep reusing the connection regardless (not a leak today),
+// but explicitly draining it removes the reliance on that implementation
+// detail and makes the intent — "we are done with this response" — explicit.
+function discardBody(res: Response): void {
+  res.body?.cancel().catch(() => {
+    // Best-effort only; a failure to cancel an already-failed response's body
+    // is not itself something this lookup should fail on.
+  });
+}
+
 // Only a small, bounded delta-seconds Retry-After is honoured — no date-form
 // parsing, no regex over the header value. Returns null for anything else
 // (absent, non-numeric, negative, or past the hammering cap).
@@ -103,15 +143,26 @@ export async function fetchFromOpenFoodFacts(
   const url = `${OFF_API}/${gtin}?fields=product_name,brands,image_url,generic_name,categories_tags`;
   const startedAt = Date.now();
   let lastErr: unknown;
-  let attempt = 0;
+  // R5 (reviewer): incremented only once a request is actually about to be
+  // made (after the budget check below passes), so a budget-exhausted exit
+  // never reports an attempt that was never sent — the thrown error's
+  // `attempts` and the number of `fetch` calls always agree.
+  let attemptsMade = 0;
 
-  while (attempt < OFF_MAX_ATTEMPTS) {
-    attempt += 1;
+  while (attemptsMade < OFF_MAX_ATTEMPTS) {
     const remainingBudgetMs = OFF_TOTAL_BUDGET_MS - (Date.now() - startedAt);
     if (remainingBudgetMs <= 0) break;
 
+    attemptsMade += 1;
+    const attempt = attemptsMade;
     const attemptStartedAt = Date.now();
-    const attemptTimeoutMs = Math.min(OFF_ATTEMPT_TIMEOUT_MS, remainingBudgetMs);
+    // R1 (reviewer): the first attempt keeps the full previous single-shot
+    // budget (5 s); only the retry, if one happens, is handed whatever is
+    // left of the total 8 s rather than its own separate, shorter cap.
+    const attemptTimeoutMs =
+      attempt === 1
+        ? Math.min(OFF_FIRST_ATTEMPT_TIMEOUT_MS, remainingBudgetMs)
+        : remainingBudgetMs;
 
     try {
       const res = await fetch(url, {
@@ -122,7 +173,10 @@ export async function fetchFromOpenFoodFacts(
       // OFF returns 404 when the GTIN is not in its catalogue. That's an
       // expected outcome, not a failure — never retried, surfaced as `null` so
       // the caller falls through to the user-submission flow.
-      if (res.status === 404) return null;
+      if (res.status === 404) {
+        discardBody(res);
+        return null;
+      }
 
       if (res.ok) {
         const data = (await res.json()) as OFFResponse;
@@ -139,6 +193,7 @@ export async function fetchFromOpenFoodFacts(
         };
       }
 
+      discardBody(res);
       const durationMs = Date.now() - attemptStartedAt;
       logger.warn('off:lookup failed', {
         gtin,
@@ -152,7 +207,7 @@ export async function fetchFromOpenFoodFacts(
       // User-Agent problem), and retrying identically would just repeat it.
       if (res.status === 403) break;
 
-      if (attempt >= OFF_MAX_ATTEMPTS) break;
+      if (attemptsMade >= OFF_MAX_ATTEMPTS) break;
 
       if (res.status === 429) {
         const retryAfterMs = boundedRetryAfterMs(res.headers.get('retry-after'));
@@ -181,12 +236,12 @@ export async function fetchFromOpenFoodFacts(
         errorMessage: (err as Error)?.message,
       });
       lastErr = err;
-      if (attempt >= OFF_MAX_ATTEMPTS) break;
+      if (attemptsMade >= OFF_MAX_ATTEMPTS) break;
       await sleep(OFF_RETRY_DELAY_MS);
     }
   }
 
-  throw new OpenFoodFactsUnavailableError(gtin, attempt, Date.now() - startedAt, {
+  throw new OpenFoodFactsUnavailableError(gtin, attemptsMade, Date.now() - startedAt, {
     cause: lastErr,
   });
 }

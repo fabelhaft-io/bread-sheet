@@ -469,3 +469,105 @@ rate-limits us.
    (explicitly out of scope here). Agreed it deserves its own ticket.
 4. **D1/D2/D3** above — the error state's visual shape, the 8 s silent spinner, and whether the
    "product database" wording should be scoped to `code === 'upstream_unavailable'`.
+
+---
+
+## Fix-ups (fix cycle 1, implementer)
+
+Applied the reviewer's R1–R7/R9 fixes against this worktree (still `agent/P9-014`), after merging
+`origin/main` (`87d0edc`, groups membership Slice A — merged clean, no conflicts in `CLAUDE.md`,
+`FEATURES.md`, `backend.md` or this findings doc; verified with a grep for conflict markers across
+those files post-merge). Left R8, R10, R11 and D1–D3 exactly as the reviewer found them — none were
+in scope for this cycle.
+
+**R1 — first-attempt timeout regression (fixed).** `OFF_ATTEMPT_TIMEOUT_MS = 4_000` applied
+uniformly is now `OFF_FIRST_ATTEMPT_TIMEOUT_MS = 5_000` for attempt 1 only; the retry (if any) is
+simply handed whatever remains of the 8 s total budget rather than a second fixed cap. The
+8 s ceiling is unchanged. Proof: a new test asserts the exact `ms` passed to `AbortSignal.timeout`
+on each attempt (5000, then exactly the remaining budget), and a second test asserts the first
+attempt's timeout is `>= 4500` — i.e. a 4.5 s upstream response can no longer be turned into a
+failure by this branch. Mutated `OFF_FIRST_ATTEMPT_TIMEOUT_MS` back to `4_000` and reran: both new
+tests failed (`expected 4000 to be 5000`, `expected 4000 to be greater than or equal to 4500`);
+restored and reran clean (33/33).
+
+**R2 — title not covered by any test (fixed).** `product-gtin-resolver.test.tsx`'s `expo-router`
+mock now has `Stack.Screen` call a `jest.fn()` with its `options` instead of discarding them
+(`mockStackScreen`, with a `latestScreenTitle()` helper). Added assertions for the title on the
+not-found, offline and generic-error states (all must read `"Product"`, i.e. not still "Looking
+up…") plus a new dedicated test for the `resolving` state (title `"Looking up…"` while the lookup
+promise is still pending). Proof: mutated the screen's `title` computation to the constant
+`'Looking up…'` and reran — 3 of the 4 title-asserting tests failed with `Expected: "Product",
+Received: "Looking up…"` (the 4th, the dedicated resolving-state test, still passed, correctly,
+since that mutation didn't change the resolving-state title); restored and reran clean (10/10).
+
+**R3 — "respects the budget" mutation survived (fixed).** The `retry on transient failures` describe
+block now stubs `AbortSignal.timeout` (`vi.spyOn(AbortSignal, 'timeout').mockImplementation(() =>
+new AbortController().signal)`) for the whole block, so its native `RangeError` on a negative delay
+can no longer incidentally mask a mutation in the application's own budget/cap checks — the
+root cause of both R3 and R4 surviving mutation testing. With the stub in place: deleted the
+`if (remainingBudgetMs <= 0) break;` line and reran — the existing "respects the overall time
+budget" test now correctly fails (`expected "vi.fn()" to be called 1 times, but got 2 times`,
+where previously it passed regardless); restored and reran clean. Also added a complementary
+"3–7 s band" test (first attempt fails at the ~3 s mark, ~4.7 s of budget left) asserting the
+retry *does* happen — proving the check isn't simply inverted to "always break" — and an isolated
+"in-cap-but-doesn't-fit-budget" 429 test (1.8 s Retry-After, cap 2 s, but only ~1.2 s of budget
+left) that exercises the budget-fit clause specifically, independent of the cap.
+
+**R4 — "429 cap" mutation survived (fixed).** Same root cause as R3; now covered by the same
+`AbortSignal.timeout` stub, plus a rewritten test using a Retry-After of **5 s** — comfortably
+inside the ~8 s total budget, so it can only be rejected by the explicit `OFF_MAX_RETRY_AFTER_MS`
+cap, unlike the previous version's 20 s value (which also exceeded the *budget*, masking a cap-only
+mutation). Proof: raised `OFF_MAX_RETRY_AFTER_MS` to `600_000` and reran — the test now correctly
+fails (`expected "vi.fn()" to be called 1 times, but got 2 times`); restored and reran clean.
+
+**R5 — inflated attempt count (fixed).** `attempt += 1` moved to after the remaining-budget check
+(renamed `attemptsMade`), so a budget-exhausted exit never counts an attempt that produced no
+`fetch` call. Proof: reverted to incrementing before the check and reran — the "respects the
+overall time budget" test's new `attempts === 1` assertion failed (`expected 2 to be 1`) while the
+pre-existing `fetchMock.toHaveBeenCalledTimes(1)` assertion in the same test did *not* catch it
+(the actual `fetch` call count is unaffected by this particular bug — only the *reported* count
+was wrong) — confirming the new assertion, not the old one, is what proves this fix. Also added
+the same assertion to the "retry exhausted after 2 attempts" test (`attempts === 2`, matching the 2
+real `fetch` calls made there). Restored and reran clean.
+
+**R6 — startup crash on an unreadable `package.json` (fixed).** Extracted `resolveOffUserAgent(readFile
+= (path) => readFileSync(path, 'utf-8'))` as an exported, dependency-injected function wrapped in a
+`try`/`catch`; a throw or a JSON parse failure now falls back to the version-less
+`BreadSheet (https://github.com/fabelhaft-io/bread-sheet)` instead of propagating. Chose
+dependency injection over `vi.resetModules()` + mocking `node:fs` — simpler, and the function is
+directly unit-testable with a throwing/malformed stub with no module-cache gymnastics. Proof:
+removed the `try`/`catch` and reran — both new tests (throwing read, invalid JSON) failed with the
+underlying `Error`/`SyntaxError` escaping uncaught, exactly the startup-crash shape the reviewer
+demonstrated; restored and reran clean. A third test pins the happy path (version included when the
+read succeeds).
+
+**R7 — unread failure bodies (fixed).** Added `discardBody(res)`, calling `res.body?.cancel()`
+best-effort (swallowing its own rejection) on the `404` branch and every non-ok, non-404 branch
+(`403`/`429`/5xx/other) — never on the `res.ok` path, where `res.json()` already consumes the body.
+`makeResponse()`'s test helper now attaches a `body: { cancel: vi.fn() }` so this is assertable.
+Proof: replaced `discardBody`'s body with a no-op and reran — 3 tests (404, 403, "retries once on a
+5xx") failed with `expected "vi.fn()" to be called at least once`; restored and reran clean.
+
+**R9 — `backend.md` doc inaccuracy (fixed).** Corrected the "Logging" bullet in
+`docs/architecture/backend.md`'s P9-014 section: there is no separate log line for "the final
+exhaustion" — only the per-attempt `off:lookup failed` warns, plus the pre-existing
+controller/`errorHandler` logging of the thrown `OpenFoodFactsUnavailableError` once it propagates
+(unchanged by this ticket). Also updated the User-Agent and retry bullets to describe the R1 split
+(5 s first attempt / remainder-of-budget retry), the R6 fallback behaviour, and the R7 body-drain,
+and the "Failure shape" bullet to note the R5 `attempts`-accuracy guarantee.
+
+**Left untouched, as instructed:** R8 (pre-existing `logger.error(error)` with no `message` field —
+cross-cutting, not specific to this service), R10 (retrying on a `SyntaxError` from a non-JSON
+body — informational, current behaviour is reasonable), R11 (no jitter/in-flight dedupe —
+informational, fine at current traffic), D1–D3 (design/usability proposals, not implementation).
+
+**Verification run after all of the above:**
+- `server`: `npm run typecheck` — clean. `npm run lint` — clean. `npm test` — 741 passed, 35
+  skipped (54 files, 8 skipped), up from the pre-fix-cycle baseline of 734 passed (merge-of-`main`
+  baseline) + 7 net new tests in `productService.test.ts`.
+- `bread-sheet-app`: `npx tsc --noEmit` — clean. `EXPO_NO_TELEMETRY=1 npx eslint .` — 0 errors, 2
+  pre-existing warnings unrelated to this change (`.expo/types/router.d.ts` unused-disable,
+  `lib/api.test.ts` a `require()` import). `npx jest` — 599 passed, 51 suites, including the 10 in
+  `product-gtin-resolver.test.tsx` (3 new/changed).
+- Every changed or added test in this fix cycle was independently mutation-killed (see above,
+  per-finding) before being counted as done, per the explicit instruction for this cycle.
