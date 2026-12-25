@@ -68,6 +68,10 @@ jest.mock('expo-router', () => {
   };
 });
 
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 24, left: 0, right: 0 }),
+}));
+
 jest.mock('expo-camera', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { View } = require('react-native');
@@ -531,6 +535,7 @@ describe('ScanScreen', () => {
       const controls = StyleSheet.flatten(screen.getByTestId('scan-bottom-controls').props.style);
       expect(controls.justifyContent).toBe(beside ? 'center' : 'flex-end');
       expect(controls.alignItems).toBe(beside ? 'flex-end' : 'center');
+      expect(controls.bottom).toBe(width < 600 ? 14 : 38);
     });
   });
 });
