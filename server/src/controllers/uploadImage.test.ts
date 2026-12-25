@@ -445,9 +445,6 @@ describe('POST /api/products/upload-image', () => {
     expect(res.status).toBe(422);
     expect(res.body.reason).not.toMatch(/explicit/i);
     expect(mockUploadImageToS3).not.toHaveBeenCalled();
-    // The moderation flag is written for the item slot too — the flag write is
-    // kind-independent, and this assertion is what would catch a refactor that
-    // gated it on `kind`. Mirrors the product and label cases above.
     expect(mockAbuseFlagCreate).toHaveBeenCalledWith({
       data: { userId: 'user-1', reason: 'explicit content' },
     });

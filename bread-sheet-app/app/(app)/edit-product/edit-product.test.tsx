@@ -86,9 +86,6 @@ const VERIFIED_PRODUCT = {
   },
 };
 
-// TICKET-P6-014 (P6-007 follow-up 7): a CUSTOM product has no PackagedProduct
-// row (`packaged: null`), so the edit screen must not render any packaged-only
-// field for it — the server 400s on their presence in a CUSTOM payload.
 const CUSTOM_PRODUCT = {
   id: 'p2',
   kind: 'CUSTOM',
@@ -101,11 +98,6 @@ const CUSTOM_PRODUCT = {
   packaged: null,
 };
 
-/**
- * Every testID that only a PACKAGED product may render on this screen: the
- * read-only barcode plus all label/nutrition fields. A CUSTOM product
- * (`packaged: null`) must show none of them — name and photo only (ADR 0006).
- */
 const PACKAGED_ONLY_FIELD_TEST_IDS = [
   'field-barcode',
   'field-brand',
@@ -119,7 +111,7 @@ const PACKAGED_ONLY_FIELD_TEST_IDS = [
   'field-salt',
   'field-servingSize',
   'field-ingredients',
-] as const;
+];
 
 function signIn(anonymous = false) {
   mockUseSession.mockReturnValue({
@@ -253,18 +245,12 @@ describe('EditProductScreen — PENDING_REVIEW correction path', () => {
   });
 });
 
-// TICKET-P6-014 (P6-007 follow-up 7): the rendered half of the
-// "hide packaged-only fields for a CUSTOM product" criterion. `edit-form.ts`'s
-// helpers were covered; these tests are what fail if the screen ever renders a
-// label/barcode field for a CUSTOM product again.
 describe('EditProductScreen — CUSTOM products hide packaged-only fields', () => {
   it('renders no packaged-only field for a CUSTOM product', async () => {
     mockGetProduct.mockResolvedValue(CUSTOM_PRODUCT);
     const { findByTestId, queryByTestId } = await render(<EditProductScreen />);
 
-    // Wait for the form itself before asserting absence — `queryByTestId` is
-    // also null while the product is still loading, so without this the
-    // absence assertions would pass vacuously.
+    // Absence only means something once the form has loaded.
     expect((await findByTestId('field-name')).props.value).toBe('Negroni');
 
     for (const testId of PACKAGED_ONLY_FIELD_TEST_IDS) {
