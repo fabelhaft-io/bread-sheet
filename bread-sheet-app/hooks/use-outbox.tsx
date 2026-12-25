@@ -14,6 +14,7 @@ import {
   type OutboxFailure,
   type OutboxRating,
   backoffFor,
+  clearOutboxBackoff,
   enqueueRating,
   flushOutbox,
   peekOutbox,
@@ -62,6 +63,20 @@ import { useSession } from './use-session';
  * itself is struggling, not the user's connection) grows the same
  * `backoffFor` curve the per-item outbox retry already uses, so a struggling
  * backend is not hammered every 30 s.
+ *
+ * A successful probe additionally calls `clearOutboxBackoff()` before its
+ * extra `flush()` — a rating that grew a backoff from an earlier `5xx`/`429`
+ * retry must not sit out the rest of that now-stale delay just because
+ * reconnection happened to land mid-backoff; confirmed connectivity means
+ * "retry everything now", not "retry everything whenever each item's own
+ * clock says to".
+ *
+ * `mountedRef` exists for one specific race: a consumer's `reportOffline(id,
+ * false)` cleanup can run *after* this provider's own unmount cleanup rather
+ * than before it (observed when a screen and this provider unmount together,
+ * e.g. the whole tree tearing down) — without this flag, that late call's
+ * `maybeSchedulePoll()` would schedule a brand new real timer with nothing
+ * left mounted to ever clear it, leaking it for as long as the process runs.
  */
 
 interface OutboxContextValue {
@@ -142,6 +157,15 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
   // never waited for an `AppState` event either.
   const appActiveRef = useRef(true);
 
+  // Flips false exactly once, in this provider's own unmount cleanup below.
+  // Needed because a consumer's `reportOffline(id, false)` cleanup (a screen
+  // unmounting alongside this provider, e.g. in a test that renders both and
+  // tears the whole tree down together) is not guaranteed to run *before*
+  // this provider's own effects finish cleaning up — observed in practice to
+  // run after, which would otherwise let that late call's `maybeSchedulePoll()`
+  // schedule a fresh real timer with nothing left mounted to ever clear it.
+  const mountedRef = useRef(true);
+
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollRunningRef = useRef(false);
   // Grows only on a `429`/`5xx` probe failure; a plain `NetworkError` (or a
@@ -165,6 +189,7 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
 
   const shouldPoll = useCallback(() => {
     return (
+      mountedRef.current &&
       appActiveRef.current &&
       !!userIdRef.current &&
       (queuedRef.current.length > 0 || offlineReportersRef.current.size > 0)
@@ -193,7 +218,15 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
       await flushRef.current();
       if (userIdRef.current && offlineReportersRef.current.size > 0) {
         const result = await probeConnectivity(userIdRef.current);
-        if (result.ok || !result.backoff) {
+        if (result.ok) {
+          probeBackoffAttemptsRef.current = 0;
+          // Connectivity is confirmed — a queued item that grew a backoff
+          // from an earlier 5xx/429 must not wait out the rest of a now-stale
+          // delay; unstick it and flush again immediately, within this same
+          // tick, rather than on whatever its own backoff happens to allow.
+          await clearOutboxBackoff();
+          await flushRef.current();
+        } else if (!result.backoff) {
           probeBackoffAttemptsRef.current = 0;
         } else {
           probeBackoffAttemptsRef.current += 1;
@@ -316,7 +349,13 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
     maybeSchedulePoll();
   }, [queued, userId, maybeSchedulePoll]);
 
-  useEffect(() => clearPollTimer, [clearPollTimer]);
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+      clearPollTimer();
+    },
+    [clearPollTimer],
+  );
 
   return (
     <OutboxContext.Provider

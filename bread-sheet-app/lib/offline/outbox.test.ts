@@ -5,9 +5,12 @@ import { ratingsCache, reconcileRatingsWithOutbox } from './caches';
 import {
   BASE_BACKOFF_MS,
   __resetOutboxFlushForTests,
+  clearOutboxBackoff,
   enqueueRating,
   flushOutbox,
+  isProbeBackoffError,
   peekOutbox,
+  probeConnectivity,
   readOutbox,
 } from './outbox';
 import { __resetOfflineStoreForTests, getActiveCacheUser, setActiveCacheUser } from './store';
@@ -483,6 +486,100 @@ describe('rating outbox', () => {
 
       expect(mockPost).not.toHaveBeenCalled();
       expect(result.remaining).toEqual([]);
+    });
+  });
+
+  describe('isProbeBackoffError (P9-013)', () => {
+    it('treats 429 and 5xx as worth backing off from', () => {
+      expect(isProbeBackoffError(new ApiError(429, 'Too many requests', {}))).toBe(true);
+      expect(isProbeBackoffError(new ApiError(500, 'Internal error', {}))).toBe(true);
+      expect(isProbeBackoffError(new ApiError(503, 'Service unavailable', {}))).toBe(true);
+    });
+
+    it('does not back off from a plain connectivity loss or any other error', () => {
+      expect(isProbeBackoffError(new NetworkError(new TypeError('Failed to fetch')))).toBe(false);
+      expect(isProbeBackoffError(new ApiError(404, 'Not found', {}))).toBe(false);
+      expect(isProbeBackoffError(new Error('unexpected'))).toBe(false);
+    });
+  });
+
+  describe('probeConnectivity (P9-013)', () => {
+    it('is a no-op success with no signed-in user', async () => {
+      const result = await probeConnectivity(null);
+      expect(result).toEqual({ ok: true, backoff: false });
+      expect(mockGet).not.toHaveBeenCalled();
+    });
+
+    it('reports ok on a successful revalidation GET', async () => {
+      mockGet.mockResolvedValue([]);
+      const result = await probeConnectivity('u1');
+      expect(result).toEqual({ ok: true, backoff: false });
+    });
+
+    it('reports a non-backoff failure for a plain NetworkError', async () => {
+      mockGet.mockRejectedValue(new NetworkError());
+      const result = await probeConnectivity('u1');
+      expect(result).toEqual({ ok: false, backoff: false });
+    });
+
+    it('reports a backoff-worthy failure for a 503', async () => {
+      mockGet.mockRejectedValue(new ApiError(503, 'Service unavailable', {}));
+      const result = await probeConnectivity('u1');
+      expect(result).toEqual({ ok: false, backoff: true });
+    });
+  });
+
+  describe('clearOutboxBackoff (P9-013 — extra check)', () => {
+    it('resets a backed-off item’s nextAttemptAt to due-now, leaving attempts untouched', async () => {
+      // Simulate two prior 5xx retries having grown this item's backoff —
+      // the exact state a queued rating is left in after the per-item outbox
+      // retry (`runFlush`) backs it off, well before the next due time. Each
+      // flush only attempts the item once `Date.now()` reaches its current
+      // `nextAttemptAt`, so the mocked clock is advanced between the two.
+      mockPost.mockRejectedValue(new ApiError(503, 'Service unavailable', {}));
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+      await enqueueRating({ productId: '111', taste: 7, comment: null });
+      await flushOutbox(); // attempts 0 -> 1, nextAttemptAt = 1_000 + BASE_BACKOFF_MS
+      __resetOutboxFlushForTests();
+      nowSpy.mockReturnValue(1_000 + BASE_BACKOFF_MS);
+      await flushOutbox(); // attempts 1 -> 2, nextAttemptAt = that + BASE_BACKOFF_MS * 2
+      __resetOutboxFlushForTests();
+
+      const backedOff = (await readOutbox())[0];
+      expect(backedOff.attempts).toBe(2);
+      expect(backedOff.nextAttemptAt).toBe(1_000 + BASE_BACKOFF_MS + BASE_BACKOFF_MS * 2);
+
+      const cleared = await clearOutboxBackoff();
+
+      expect(cleared[0]).toMatchObject({ attempts: 2, nextAttemptAt: 0 });
+      expect((await readOutbox())[0]).toMatchObject({ attempts: 2, nextAttemptAt: 0 });
+      nowSpy.mockRestore();
+    });
+
+    it('lets a flush immediately retry an item that was still well within its backoff window', async () => {
+      mockPost.mockRejectedValueOnce(new ApiError(503, 'Service unavailable', {}));
+      jest.spyOn(Date, 'now').mockReturnValue(1_000);
+      await enqueueRating({ productId: '111', taste: 7, comment: null });
+      await flushOutbox();
+      __resetOutboxFlushForTests();
+      expect((await readOutbox())[0].nextAttemptAt).toBe(1_000 + BASE_BACKOFF_MS);
+      (Date.now as jest.Mock).mockRestore();
+
+      // Without this, the item would sit untouched for the next ~30s — the
+      // exact "defeats the point of the P9-013 poll" scenario the coordinator
+      // flagged: a reconnection confirmed by a successful probe must not
+      // leave an already-backed-off rating waiting out a stale delay.
+      await clearOutboxBackoff();
+      mockPost.mockResolvedValue(savedRating('111', 7));
+
+      const result = await flushOutbox();
+
+      expect(result.synced).toEqual(['111']);
+      expect(mockPost).toHaveBeenCalledTimes(2);
+    });
+
+    it('is a no-op against an empty queue', async () => {
+      expect(await clearOutboxBackoff()).toEqual([]);
     });
   });
 });

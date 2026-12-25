@@ -98,6 +98,7 @@ function outbox(queuedIds: string[] = [], failures: { productId: string; message
     flush: jest.fn().mockResolvedValue(undefined),
     dismissFailures: jest.fn(),
     ratingsVersion: 0,
+    reportOffline: jest.fn(),
   };
 }
 

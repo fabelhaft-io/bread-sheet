@@ -312,6 +312,28 @@ export async function probeConnectivity(userId: string | null): Promise<Connecti
   }
 }
 
+/**
+ * Resets every queued item's `nextAttemptAt` to "due now", leaving `attempts`
+ * untouched. Called the moment {@link probeConnectivity} confirms the server
+ * is answering again: a rating that grew a backoff from earlier `5xx`/`429`
+ * retries must not sit out the rest of a now-stale wait just because
+ * reconnection happened to land mid-backoff — the whole point of the P9-013
+ * poll is that the app notices connectivity returning within ~30s, and a
+ * queued item that stays invisible for the remainder of a 30-minute-capped
+ * backoff after that would defeat it just as badly as never polling at all.
+ * `attempts` is left alone (it is still true that this item has already
+ * failed that many times) so a subsequent genuine failure keeps backing off
+ * from where it was, rather than resetting the curve on every successful
+ * probe.
+ */
+export async function clearOutboxBackoff(): Promise<OutboxRating[]> {
+  const queue = await readOutbox();
+  if (queue.length === 0 || queue.every((item) => item.nextAttemptAt === 0)) return queue;
+  const next = queue.map((item) => (item.nextAttemptAt > 0 ? { ...item, nextAttemptAt: 0 } : item));
+  await writeCache(OUTBOX_DOC, next);
+  return next;
+}
+
 /** Reset the shared flush guard. Tests only. */
 export function __resetOutboxFlushForTests(): void {
   inFlight = null;

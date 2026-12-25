@@ -544,7 +544,7 @@ export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const { session, isAnonymous } = useSession();
   const { recentProducts } = useRecentProducts();
-  const { isQueued, failures, dismissFailures, flush, ratingsVersion } = useOutbox();
+  const { isQueued, failures, dismissFailures, flush, ratingsVersion, reportOffline } = useOutbox();
 
   const userId = session?.user.id ?? null;
 
@@ -583,6 +583,19 @@ export default function HomeScreen() {
     seenRatingsVersion.current = ratingsVersion;
     reseed();
   }, [ratingsVersion, reseed]);
+
+  // P9-013: `flushOutbox()`/a pull-to-refresh alone never notices connectivity
+  // returning once the queue is already empty — this is what lets the
+  // self-healing poll (`hooks/use-outbox.tsx`) know a probe is worth making
+  // while this screen is showing "offline", and stop again once it clears.
+  // Registering under a stable id (not the mounted/unmounted lifetime) is
+  // what makes "stop reporting" and "unmount" two independent events — this
+  // screen stays mounted (it's a tab), so only the `isOffline` flag itself
+  // ever flips it off.
+  useEffect(() => {
+    reportOffline('home-ratings', isOffline);
+    return () => reportOffline('home-ratings', false);
+  }, [isOffline, reportOffline]);
 
   const [refreshing, setRefreshing] = useState(false);
   // Manual barcode entry (P6-006) — an add path that never touches the camera.
