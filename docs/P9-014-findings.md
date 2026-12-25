@@ -571,3 +571,114 @@ informational, fine at current traffic), D1–D3 (design/usability proposals, no
   `product-gtin-resolver.test.tsx` (3 new/changed).
 - Every changed or added test in this fix cycle was independently mutation-killed (see above,
   per-finding) before being counted as done, per the explicit instruction for this cycle.
+
+---
+
+# Re-check after fix cycle 1 (reviewer) — 2026-12-25
+
+## Verdict: **PASS**
+
+Delta reviewed: `32e32dd..9aafb15` — i.e. the merge `f1ee195` (`origin/main`, which brought in
+TICKET-P6-002 Slice A) plus the fix-up commit `9aafb15` (R1, R2, R5, R6, R7, R9). Scope was the
+delta only, as asked; the first review above stands for everything else.
+
+### Did the merge keep both sides?
+
+Yes, and `f1ee195` is a clean merge in the sense that matters here:
+
+- `git diff 32e32dd f1ee195 -- server/src/services/productService.ts "bread-sheet-app/app/(app)/product/gtin/[gtin].tsx" docs/bruno/Products/lookup-by-gtin.bru` → **0 lines**: the merge changed none of P9-014's files relative to the P9-014 parent.
+- `git diff 87d0edc f1ee195 --stat` → exactly the P9-014 set (11 files: the service, its tests, the controller test, the resolver screen + test, `CLAUDE.md`, `FEATURES.md`, `backend.md`, `frontend.md`, the Bruno file, the findings doc) and nothing else: `main`'s own content survived untouched.
+- Spot-checks: `server/src/services/groupService.ts` and `routes/groupRoutes.ts` (main's P6-002) are present; the `P9-014` / `upstream_unavailable` markers are still present in all six P9-014 files.
+
+### Re-run evidence (real timers, real `undici`, real local HTTP server)
+
+| ID | Scenario | Result |
+|---|---|---|
+| RC1 | **The 4.5 s upstream (R1's measurement)** | **`resolved "Slow but real" after 4 513 ms`, 1 upstream request.** Before the fix this same case threw `OpenFoodFactsUnavailableError` after 8 002 ms with 2 requests; `origin/main` resolved it in 4 516 ms. The branch is now level with `main` on this band. ✅ |
+| RC2 | A 5.5 s upstream (past even the 5 s first attempt) | Attempt 1 aborts, retry runs inside the remaining budget: `THREW … after 8 002 ms`, 2 requests — still inside the ~8 s ceiling |
+| RC3 | **Total stall, both attempts (budget)** | `OpenFoodFactsUnavailableError` after **8 001 ms**, `status 503`, `code upstream_unavailable`, 2 fetches, and `err.attempts === 2 === fetches` — the ~8 s budget still holds after R1 reshaped the per-attempt timeouts, and **R5** is fixed |
+| RC4 | Stalled **body** (headers sent, body never finished) | Still bounded and still mapped to 503: `OpenFoodFactsUnavailableError` after 8 001 ms, 2 fetches |
+| RC5 | 5xx → 200 | Retry succeeds; `User-Agent: BreadSheet/1.0.0 (https://github.com/fabelhaft-io/bread-sheet)` still on the wire |
+| RC6 | `403`, `404`, `429` + `Retry-After: 20` | Exactly **1** upstream request each |
+| RC7 | `429` + **`Retry-After: 3`** (fits the budget, over the 2 s cap) | **1 request, 3 ms** — the cap, not the budget, is what rejects it. This is the band R4 said nothing covered |
+| RC8 | 60 failed lookups with 50 KB bodies, now explicitly drained | `openConnections` 2 at the end, 80 requests — no socket growth, same as before, now without relying on `undici`'s incidental cleanup (**R7**) |
+
+### Compiled-`dist` import, with and without `package.json` (R6)
+
+```
+WITH package.json:              import OK -> UA: "BreadSheet/1.0.0 (https://github.com/fabelhaft-io/bread-sheet)"
+WITHOUT package.json:           import OK -> UA: "BreadSheet (https://github.com/fabelhaft-io/bread-sheet)"
+WITHOUT package.json, app.js:   app imported OK (no startup crash)
+```
+
+Before the fix, both of those imports threw `ENOENT`. **R6 is fixed.** Two honest caveats, neither a
+defect in the fix:
+
+- A *malformed* `package.json` still fails the import — but not from this code: Node's own ESM
+  loader rejects the package config first (`Error: Invalid package config …/package.json`) before
+  `resolveOffUserAgent` ever runs. `node dist/server.js` cannot start with a malformed
+  `package.json` regardless of this module, so the `try`/`catch`'s malformed-JSON branch is
+  unit-level protection only (and is unit-tested).
+- The degraded User-Agent `BreadSheet (…)` no longer matches OFF's documented `AppName/Version
+  (contact)` shape. It is strictly better than crashing, and only reachable on a broken image —
+  worth knowing, not worth changing. (New, informational: **R12**.)
+
+### Mutation testing of the fix-ups
+
+Every mutation below was applied to a scratch copy of `server/src/services/productService.ts` (or
+the resolver screen) and the relevant suites re-run. All eight server mutations and all three
+frontend mutations are now **killed** — including the three that survived the first review.
+
+| Mutation | Before | Now |
+|---|---|---|
+| Delete `if (remainingBudgetMs <= 0) break;` (**R3**) | survived (65 green) | **killed** — 1 failed (`respects the overall time budget … reporting exactly 1 attempt`) |
+| `OFF_MAX_RETRY_AFTER_MS = 600_000` (**R4**) | survived | **killed** — 1 failed (`…even though it comfortably fits the total budget`) |
+| `OFF_FIRST_ATTEMPT_TIMEOUT_MS = 4_000` (re-introduce **R1**) | n/a | **killed** — 2 failed, incl. the explicit `R1 regression guard` |
+| Re-cap the retry at 4 s instead of the remaining budget | n/a | **killed** — 1 failed (asserts `AbortSignal.timeout` got 5 000 then 7 400) |
+| Count the attempt before the budget check (re-introduce **R5**) | n/a | **killed** — 1 failed |
+| Remove the `try`/`catch` in `resolveOffUserAgent` (**R6**) | n/a | **killed** — 2 failed |
+| Remove both `discardBody(res)` calls (**R7**) | n/a | **killed** — 3 failed |
+| Remove the `User-Agent` header | killed | killed |
+| Pin the screen's `title` to `'Looking up…'` (**R2**) | survived (9 green) | **killed** — 3 failed |
+| Delete all four `<Stack.Screen options={{ title }} />` (**R2**) | survived | **killed** — 3 failed |
+| Invert: `'Product'` even while resolving | n/a | **killed** — 1 failed (the new in-flight test) |
+
+The new `Stack.Screen` mock records `options` instead of discarding them, which is exactly what R2
+asked for; the retry suite now stubs `AbortSignal.timeout` so the platform's own argument validation
+can no longer mask a deleted budget/cap check — that was the precise mechanism behind R3/R4's
+survival, and it is correctly identified in the test comments.
+
+### Test matrix on the merged branch
+
+| Command | Exit | Observed |
+|---|---|---|
+| `server/ npm run typecheck` | 0 | clean |
+| `server/ npm run lint` | 0 | clean |
+| `server/ npm test` | 0 | `Test Files 54 passed \| 8 skipped (62)`, **`Tests 741 passed \| 35 skipped (776)`** (up from 630/16 — P6-002 arrived with the merge) |
+| `server/ vitest productService.test.ts + productController.test.ts` | 0 | 65 passed (was 58) |
+| `bread-sheet-app/ npx tsc --noEmit` | 0 | clean |
+| `bread-sheet-app/ npx eslint .` | 0 | 2 warnings, neither from this branch: the pre-existing `lib/api.test.ts` `require()` one, plus `Unused eslint-disable directive` in **`.expo/types/router.d.ts`** — a gitignored file regenerated by *my own* Expo web run during the first review, not something the branch added |
+| `bread-sheet-app/ npx jest` | 0 | `51 suites`, **`599 passed`** (was 598; +1 title test) |
+| `bread-sheet-app/ npx jest product-gtin-resolver` | 0 | 10 passed (was 9) |
+
+No browser re-run was needed: `git diff 214289b..9aafb15 -- "bread-sheet-app/app/(app)/product/gtin/[gtin].tsx"` is **empty**, so the screen I rendered and screenshotted in the first review is byte-identical to the one shipping now; only its test file changed.
+
+### Findings status after fix cycle 1
+
+| ID | Status |
+|---|---|
+| R1 first-attempt timeout regression | **Fixed and verified** (RC1: 4 513 ms success, 1 request) |
+| R2 title untested | **Fixed and verified** (3 mutations now killed) |
+| R3 vacuous budget test | **Fixed and verified** (mutation killed; band coverage added) |
+| R4 vacuous 429-cap test | **Fixed and verified** (mutation killed; RC7 covers the 3 s band for real) |
+| R5 attempt over-count | **Fixed and verified** (RC3: `err.attempts === fetches`) |
+| R6 startup crash on unreadable `package.json` | **Fixed and verified** (degrades, no crash) |
+| R7 unread bodies | **Fixed and verified** (drained; still no socket growth) |
+| R9 doc claim about a final-exhaustion log line | **Fixed** — `backend.md` now says there is none and names what does log it. Re-read the whole section: every claim in it now matches the code |
+| R8 (triple log / message-less controller line), R10 (any throw retried), R11 (no jitter / no dedupe), D1–D3 (design) | **Deliberately left** as out of scope for this cycle, as stated in the fix-up commit. Still worth separate tickets; none of them blocks |
+| R12 *(new, informational)* | The degraded User-Agent drops the `AppName/Version` form OFF documents, and a *malformed* `package.json` still cannot be survived (Node's loader rejects it first, before this code runs). No action recommended |
+
+Nothing new and blocking was found. The branch is in better shape than it was at `214289b` on every
+axis I measured, and the two acceptance criteria that were previously only verified by my own
+out-of-repo execution (the ~8 s budget and the title swap) are now also guarded by tests inside the
+repo.
