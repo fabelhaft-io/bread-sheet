@@ -1993,6 +1993,92 @@ found on the same pass and are tracked together.
 - [ ] The visual result of all four fixes is still confirmed on a real device/emulator — unit tests prove
       the logic, not the pixels.
 
+### [TICKET-P9-017] Layouts for Foldables and Tablets
+**Goal:** The app uses the extra width it's given — a folding phone unfolded, a tablet, a browser window —
+instead of stretching the same single-column phone layout edge to edge, while staying pixel-identical on a
+normal phone and never losing in-progress state (typed text, a chosen score, an open sheet, a scroll
+position, a search query) when the window crosses a size boundary mid-session (the fold/unfold case).
+**Context:** The brief specified window-width breakpoints (never device type or split-screen count, which
+can't be queried reliably): compact <600dp, medium 600–839dp, expanded ≥840dp. `app.json` keeps
+`"orientation": "portrait"` — this ticket is about layout at a given size, not rotation. Table-top/hinge
+postures are explicitly out of scope.
+**Implementation:**
+- `hooks/use-window-class.ts` — `useWindowClass()` off `useWindowDimensions()` (never device sniffing),
+  exporting the three breakpoints, `FORM_MAX_WIDTH` (560), `DIALOG_MAX_WIDTH` (480),
+  `GRID_CONTENT_MAX_WIDTH` (900), `gridColumns(containerWidth, minCardWidth, maxColumns)`, and
+  `useSideRail`/`useDialogPresentation` flags.
+- `components/responsive/centered-column.tsx` (`CenteredColumn`) and `components/responsive/
+  responsive-grid.tsx` (`ResponsiveGrid`) — pure style/layout wrappers, never swapping which component
+  tree renders, so a resize restyles in place rather than remounting. `ResponsiveGrid` measures its own
+  `onLayout` width (not the raw window width), since a grid beside a side rail or in a two-column screen
+  is narrower than the window.
+- Side rail (medium+): `app/(tabs)/_layout.tsx` sets `tabBarPosition: 'left'`. The bundled
+  `expo-router`/`@react-navigation/bottom-tabs` fork's `getDefaultSidebarWidth()` hardcodes a 360dp
+  Material "permanent drawer" width whenever the rail's labels are horizontal (the `uikit` variant's
+  default) — found by measuring the Home grid's actual container width in a live browser render, not
+  inferred. Fixed by setting `tabBarVariant: 'material'` + `tabBarLabelPosition: 'below-icon'` **only**
+  while `useSideRail` is true (both throw if set unconditionally, in different direction-specific ways),
+  which shrinks the rail to its intrinsic icon+short-label width (~80dp), matching the Material
+  "navigation rail" spec and leaving the rest of the window for content.
+- Home, groups list, custom-product search results: `ResponsiveGrid` (2 columns at medium, 3 at expanded,
+  never below `minCardWidth`), wrapped in `CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}`.
+- Product screen: photo+details left, rating form right from medium (`twoColRow`/`twoColRowWide`), so the
+  form is visible without scrolling at medium+.
+- Group detail: members list and the admin panel (invite code + leave/delete) render side by side only at
+  `expanded` (≥840dp) — extracted once per render into two local JSX blocks, rendered either inside the
+  `FlatList`'s header/footer (compact/medium, unchanged) or in a sibling `View` beside it (expanded). This
+  is the one accepted exception to "never remount": crossing the 840dp boundary mid-interaction (e.g.
+  while "Code copied" feedback is showing) remounts those two blocks specifically — documented in
+  `docs/P9-017-findings.md`, nothing else on this screen remounts.
+- Forms (login, signup, both verify-email screens, change-email, change-password, upgrade, add-product,
+  edit-product, add-custom-product's create mode, manage-categories, groups' create/join/display-name
+  modes) wrapped in `CenteredColumn` (max 560dp) — a no-op below the cap, so compact stays
+  pixel-identical.
+- Sheets (manual-barcode, add-choice, category-picker) — `components/responsive/sheet-dialog.ts`
+  (`useSheetDialogStyle()`) renders them as a centred dialog (max 480dp) from medium up instead of a
+  full-width bottom sheet.
+- Scan tab: the viewfinder sizes off the window's shorter side (clamped, never below the existing default
+  at compact); the torch/manual-entry controls move beside the frame (not below it) once the window is
+  wider than it is tall and not compact.
+- Taste slider (`components/taste-slider.tsx`): the track measures its own row's width via `onLayout`
+  (clamped `[220, 420]`) instead of a hardcoded 280, so it uses the extra room a wider rating-form column
+  provides; unchanged (literal 280, no `onLayout`) at compact.
+- Android fold/unfold was destroying the Activity (confirmed via a real `expo prebuild` run: the base
+  template's `MainActivity` `android:configChanges` was missing `density`, and a fold/unfold posture
+  change can alter effective density) — `plugins/withFoldSafeConfigChanges.js` appends `density` to the
+  generated manifest's `android:configChanges` if present, idempotently and without disturbing any other
+  category; registered in `app.json`'s `plugins` array.
+- `app/(app)/group/[id].tsx`'s `FlatList` gained `keyboardShouldPersistTaps="handled"` (every other form
+  already had it) — found on a real Android emulator: the first tap on "Save" while renaming only closed
+  the keyboard.
+**Acceptance Criteria:**
+- [ ] At <600dp window width every touched screen is pixel-identical to its pre-ticket layout (no new
+      margins/padding from a no-op `CenteredColumn`/unselected grid column count).
+- [ ] At ≥600dp, Home/search-results/groups-list/custom-product-search-results lay out as a 2-column (3 at
+      ≥840dp) grid of cards, never narrower than `minCardWidth`, inside a width-capped centred column.
+- [ ] At ≥600dp the product screen shows photo+details and the rating form side by side, with the form
+      visible without scrolling (or as near as possible).
+- [ ] At ≥840dp the group detail screen shows the members list and the admin panel (invite code,
+      leave/delete) side by side.
+- [ ] Every form screen (auth, account, add/edit product, add-custom-product's create mode,
+      manage-categories, groups' create/join/display-name modes) renders as one centred column capped at
+      560dp from medium up.
+- [ ] Every modal sheet (manual-barcode, add-choice, category-picker) renders as a centred dialog capped at
+      480dp from medium up, instead of a full-width bottom sheet.
+- [ ] Navigation moves from bottom tabs to a side rail at ≥600dp, and the rail does not consume an
+      unreasonable share of the window (not the 360dp Material permanent-drawer default).
+- [ ] The scan frame sizes off the window's shorter side, and in a landscape, non-compact window the
+      torch/manual-entry controls sit beside the frame rather than below it.
+- [ ] Resizing the window across the 600dp boundary mid-session (the fold/unfold case) never remounts a
+      screen: a typed Home search query and a half-typed, unsubmitted value in an open sheet both survive
+      a compact → medium → compact round trip, proven end-to-end by a Playwright spec
+      (`e2e/responsive-resize.spec.ts`) that resizes the browser window mid-test.
+- [ ] A real Android fold/unfold (phone ↔ unfolded posture, and back) does not restart the Activity or lose
+      in-app navigation state — `android:configChanges` carries `density` on the generated manifest,
+      verified both by a unit test on the config plugin and (separately, by the coordinator) on a real
+      foldable emulator.
+- [ ] `npm run lint`, `npx tsc --noEmit`, `npm test` and `npm run test:e2e` all pass in `bread-sheet-app/`.
+
 # Future Plans and Ideas
 
 ## ADR 003 - Improve operations cost!!!
