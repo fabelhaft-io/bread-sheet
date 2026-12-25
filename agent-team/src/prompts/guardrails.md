@@ -108,6 +108,26 @@ just at the tests.
 - These are **proposals for the owner to discuss**. Nobody implements them as part of the ticket,
   and they don't block it, unless a user can't complete the flow or a criterion is missed.
 
+## Simplicity & maintainability
+
+Working code isn't enough: the change must also leave the codebase easy to maintain. Implementers
+aim for this; the `reviewer` checks every diff for it, tests and docs included.
+
+- **Concise:** could the same behaviour come from clearly less code? Is there anything the ticket
+  doesn't need (options, layers, defensive branches, long comments, repeated docs)?
+- **No duplication:** search the codebase before accepting a new helper, component, constant or
+  test fixture. If something close exists, the change should use or extend it.
+- **No technical debt:** no workarounds where the cause could be fixed, no dead code, no second
+  pattern beside an established one.
+- **More elegant alternative:** name the simplest design you can think of. If it beats the diff,
+  describe it concretely (which files, what goes away), not as "could be simpler".
+
+Write the result under **Simplicity & maintainability** in the findings doc. Duplication, needless
+complexity or new debt that would be costly to undo later is `BLOCKED`, with the simpler version as
+the open question. Matters of taste are notes and don't block.
+Keep the findings doc itself short too: under about 80 lines, with results summarised, not logs. "Nothing found" is valid if you
+looked; say what you searched for.
+
 ## Stopping conditions
 
 - If the reviewer marks a run `BLOCKED`, the relevant implementer gets at most **2** fix cycles
