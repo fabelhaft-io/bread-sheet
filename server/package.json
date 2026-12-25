@@ -25,44 +25,44 @@
     "@emnapi/core": "^1.11.3",
     "@emnapi/runtime": "^1.11.3",
     "@eslint/js": "^10.0.1",
-    "@tsconfig/node24": "^24.0.5",
+    "@tsconfig/node24": "^24.0.6",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/multer": "^2.3.0",
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
-    "@vitest/coverage-v8": "^5.0.5",
-    "eslint": "^10.13.0",
-    "eslint-config-prettier": "^10.1.8",
-    "globals": "^17.13.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "globals": "^17.15.1",
     "nodemon": "^3.1.14",
-    "prettier": "^3.9.10",
+    "prettier": "^3.10.3",
     "prisma": "^7.10.1",
-    "supertest": "^7.3.1",
-    "tsx": "^4.23.15",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.72.0",
-    "vitest": "^5.0.5"
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1156.0",
-    "@aws-sdk/credential-provider-node": "^3.972.88",
-    "@aws-sdk/rds-signer": "^3.1156.0",
-    "@google-cloud/vision": "^6.2.0",
-    "@google/genai": "^2.31.0",
+    "@aws-sdk/client-s3": "^3.1195.0",
+    "@aws-sdk/credential-provider-node": "^3.973.2",
+    "@aws-sdk/rds-signer": "^3.1195.0",
+    "@google-cloud/vision": "^6.3.1",
+    "@google/genai": "^2.32.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
-    "@supabase/supabase-js": "^2.118.0",
+    "@supabase/supabase-js": "^2.121.0",
     "cors": "^2.8.6",
-    "dotenv": "^18.0.9",
+    "dotenv": "^18.0.10",
     "express": "^5.3.0",
-    "express-rate-limit": "^8.7.1",
-    "file-type": "^22.2.0",
+    "express-rate-limit": "^8.7.6",
+    "file-type": "^22.4.0",
     "google-auth-library": "11.3.3",
     "multer": "^2.5.0",
     "pg": "^8.23.1",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "uuid": "^14.0.3",
     "winston": "^3.19.0"
   },
@@ -76,6 +76,15 @@
   "overrides": {
     "@google/genai": {
       "google-auth-library": "$google-auth-library"
+    },
+    "@prisma/config": {
+      "effect": "^3.22.1"
+    },
+    "prisma": {
+      "mysql2": "^3.25.0"
+    },
+    "nodemon": {
+      "minimatch": "^11.0.8"
     }
   }
 }

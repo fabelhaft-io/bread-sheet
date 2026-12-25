@@ -331,6 +331,8 @@ The cache-index check is what makes an **offline scan of a previously viewed pro
 
 These five states — and their `testID`s (`product-invalid-barcode`, `product-not-found`, `product-offline`, `product-error`) — are exactly the ones the product screen rendered when it was still keyed by `barcode`; they moved here verbatim (JSX included) when the screen was re-keyed, so the Maestro flows' landing assertions keep matching without modification. `app/(app)/product/[id].tsx` never renders any of them.
 
+**Title and error copy (TICKET-P9-014).** `_layout.tsx` registers this route with a static `"Looking up…"` title. The screen itself renders a `<Stack.Screen options={{ title }} />` (react-navigation reads it dynamically, like `navigation.setOptions`) that swaps that back to the plain `"Product"` title — the same one `product/[id].tsx` uses — the moment it lands on any non-`resolving` state; otherwise a failed or not-found lookup sits under a title that still promises progress. The generic `error` branch passes a screen-specific fallback — *"The product database isn't answering right now. Please try again in a moment."* — to `formatApiError`, which only shows it for a 5xx (the backend's `GET /api/products/gtin/:gtin` answers `503 { code: 'upstream_unavailable' }` on a retry-exhausted Open Food Facts failure, see `docs/architecture/backend.md#open-food-facts-lookup-reliability-get-apiproductsgtingtin-ticket-p9-014`); the raw server message is never shown, per `lib/format-error.ts`'s existing 5xx rule.
+
 ---
 
 ## Product Detail & Rating (`app/(app)/product/[id].tsx`)
