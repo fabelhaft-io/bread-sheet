@@ -20,13 +20,15 @@ export function SharingSwitch({ label, badge, accessibilityLabel, value, onChang
   label: string; badge?: ReactNode; accessibilityLabel: string; value: boolean;
   onChange: (value: boolean) => void; disabled?: boolean;
 }) {
+  const colors = Colors[useColorScheme() ?? 'light'];
   return (
     <Pressable style={styles.row} accessibilityRole="switch" accessibilityLabel={accessibilityLabel}
       accessibilityState={{ checked: value, disabled }} disabled={disabled} onPress={() => onChange(!value)}>
       <ThemedText style={{ flex: 1 }}>{label}</ThemedText>
       {badge}
       <View pointerEvents="none" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <Switch value={value} disabled={disabled} accessible={false} tabIndex={-1} />
+        <Switch value={value} disabled={disabled} accessible={false} tabIndex={-1} thumbColor="#ffffff"
+          trackColor={{ false: colors.icon + '99', true: Colors.light.tint }} />
       </View>
     </Pressable>
   );
