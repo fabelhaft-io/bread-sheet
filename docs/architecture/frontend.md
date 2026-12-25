@@ -161,6 +161,8 @@ features/auth → signOut()
 
 The cache wipe is part of `signOut()` itself, not of the calling screen: the persisted session and the on-disk caches must go together, or the next account to sign in on the device inherits the previous one's ratings, recents and pending outbox.
 
+It runs only once the session has really ended (P9-016). Supabase keeps the session when its request fails (offline, 5xx), so wiping regardless left the user signed in with their unsent ratings destroyed. On an error `signOut()` checks which session is left: still signed in, or impossible to tell, keeps the data and returns copy that says so.
+
 ---
 
 ## State Management

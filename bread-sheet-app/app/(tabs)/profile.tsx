@@ -67,7 +67,10 @@ export default function ProfileScreen() {
 
     const doSignOut = async () => {
       const { error } = await signOut();
-      if (error) Alert.alert('Error', error.message);
+      if (!error) return;
+      // `Alert` does nothing on web.
+      if (Platform.OS === 'web') window.alert(error.message);
+      else Alert.alert('Not signed out', error.message);
     };
 
     if (Platform.OS === 'web') {
