@@ -124,7 +124,8 @@ aim for this; the `reviewer` checks every diff for it, tests and docs included.
 
 Write the result under **Simplicity & maintainability** in the findings doc. Duplication, needless
 complexity or new debt that would be costly to undo later is `BLOCKED`, with the simpler version as
-the open question. Matters of taste are notes and don't block. "Nothing found" is valid if you
+the open question. Matters of taste are notes and don't block.
+Keep the findings doc itself short too: under about 80 lines, with results summarised, not logs. "Nothing found" is valid if you
 looked; say what you searched for.
 
 ## Stopping conditions

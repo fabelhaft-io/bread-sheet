@@ -68,9 +68,10 @@ function readPriorFindings(worktreePath: string, ticketId: string): string | nul
   }
 }
 
-function commitMessageFromHandoffs(ticketId: string, handoffs: ImplementerHandoff[]): string {
+/** Ticket title as the subject; the implementers' summaries go in the body. */
+function commitMessageFromHandoffs(ticket: Ticket, handoffs: ImplementerHandoff[]): string {
   const summaries = handoffs.map((h) => h.summary.trim()).filter(Boolean);
-  return `${ticketId}: ${summaries.join(' ')}`.slice(0, 2000);
+  return `${ticket.heading.replace(/^[#\s]*\[TICKET-([^\]]+)\]/, '$1:')}\n\n${summaries.join('\n\n')}`.slice(0, 2000);
 }
 
 /**
@@ -272,7 +273,7 @@ export async function runCoordinator(ticketId: string): Promise<CoordinatorResul
     // doc comment for why this (not just OS sandboxing) is what actually closes the
     // out-of-scope-write gap. Agents have no git write access at all now (see sandbox.ts).
     const committable = filterCommittableImplementerFiles(changedAfterImplementers, pillars);
-    const committed = commitFiles(worktree.path, committable, commitMessageFromHandoffs(ticket.id, implementerHandoffs));
+    const committed = commitFiles(worktree.path, committable, commitMessageFromHandoffs(ticket, implementerHandoffs));
     log(committed ? `committed implementer changes: ${committable.join(', ')}` : 'no committable implementer changes this cycle');
 
     const reviewer = createReviewerAgent({

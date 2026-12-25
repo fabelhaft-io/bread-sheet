@@ -155,7 +155,7 @@ After each implementer turn it commits only `filterCommittableImplementerFiles`'
 `BACKEND_EXTRA_PATHS`/`BACKEND_EXTRA_PREFIXES` in `handoff.ts`, the same source of truth each
 agent's `LocalFilesystem.allowedPaths` reads from), using the implementer's `summary` as the
 message. After the reviewer, it commits `filterCommittableReviewerFiles`'s result (`docs/` +
-`FEATURES.md`). On `PASS` it pushes the branch and runs `gh pr create` itself using the
+`FEATURES.md`). On `PASS` it pushes the branch and opens the PR (`gh api`) itself using the
 reviewer's `prTitle`/`prBody`, returning the real URL `gh` prints — not a model-reported one.
 
 ## Merging
