@@ -1819,14 +1819,14 @@ function into their own files instead of growing that one screen file further.
   screen background (`#fff` light / `#151718` dark) clears 4.5:1 (small text) / 3:1 (large score),
   checked numerically for every 0.5-step score 0–10, both themes, both sizes.
 **Acceptance Criteria:**
-- [ ] A product with no existing rating shows a `"–/10"` badge, an empty (not dimly-filled)
+- [x] A product with no existing rating shows a `"–/10"` badge, an empty (not dimly-filled)
       slider track, and Submit disabled with a visible "Choose a score first" hint; dragging,
       tapping the track, or the step buttons set a value, and − / + from the unset state land on
       `5.0`. `0.0` is reachable and distinguishable from the unset state (verified via a test that
       does not rely on truthiness). An existing rating still pre-fills. The slider's
       `accessibilityValue.text` reads `"Not chosen"` while unset. The offline submit path is
       unaffected.
-- [ ] At 412×915 (a stand-in for 1080×2400@420dpi at font scale 1.0, the environment's actual
+- [x] At 412×915 (a stand-in for 1080×2400@420dpi at font scale 1.0, the environment's actual
       rendering ceiling) a plain packaged product (no description) shows name, score and the
       Submit button with no scroll required; the hero photo uses `contentFit="contain"` (whole
       pack visible) at a reduced height; the placeholder icon is reduced to match; no floating or
@@ -1839,7 +1839,7 @@ function into their own files instead of growing that one screen file further.
 - [x] The guest subtitle (profile tab) and the Home guest banner no longer claim ratings are
       local-only/device-tied, and read consistently with each other; the sign-out confirmation
       copy is unchanged.
-- [ ] Home's Mine/All scope control is visually distinct from the category chip row (a segmented
+- [x] Home's Mine/All scope control is visually distinct from the category chip row (a segmented
       control vs. chips) and the chip row renders under the "My Ratings" heading, not above it;
       `home-search-scope-mine`/`home-search-scope-all` and `category-chip-row` testIDs are
       unchanged and every existing Playwright/Maestro flow that asserts on them still passes.

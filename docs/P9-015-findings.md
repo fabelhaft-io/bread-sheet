@@ -706,3 +706,114 @@ otherwise.
 - **D1:** "Choose a score first" is now the disabled button's label, so Submit moves up by the height of the old hint.
 - **D3:** the photo backdrop is white in light mode.
 - **Open, not changed:** F3 (light tint contrast), F4, F6, D2, D4–D6.
+
+---
+
+# Reviewer re-check after fix cycle 1 — **PASS** (2026-12-25)
+
+Delta only: commit **`13feee2`**, reviewed at HEAD **`9ca117f`** (which also merges the already-reviewed
+P9-013/P9-016 fixes — out of scope here). Both blocking items are closed and F1, F2, F5, D1 and D3
+are fixed. One new, non-blocking contrast finding falls out of D1's implementation (**F7**).
+
+| Command | Exit | Result |
+|---|---|---|
+| `npm run typecheck` | 0 | clean (both tsconfigs) |
+| `npm run lint` | 0 | no errors, no warnings |
+| `npx jest --ci` | 0 | **57 suites / 694 tests, 0 failed** (was 684) |
+| `npx playwright test` over `e2e/`, against the **real** local Supabase (`/auth/v1/health` → GoTrue v2.197.0) and this branch's Expo web build | 0 | **11 passed** |
+
+## B1 — closed
+
+`e2e/home-search.spec.ts:106` now uses `getByText('Pepsi', { exact: true })`. Whole suite green
+against the real local stack, 11/11, no longer the stub-based run from the first review.
+
+## B2 — closed
+
+Two tests added, and both mutations that previously survived the whole suite are now killed:
+
+| Mutation re-run | Before | Now |
+|---|---|---|
+| every `taste === null` / `isUnset` → truthiness ("0 means unset") | survived | **killed** — `product-screen.test.tsx › treats 0 as a chosen score, not as "not chosen"` |
+| `accessibilityValue.text` `'Not chosen'` → `'5 out of 10'` | survived | **killed** — same test |
+| guest subtitle reverted to "data is local only" | survived | **killed** — `profile.test.tsx › guest wording (P9-015)` |
+
+The new 0-test is a good one: it asserts the spoken value *and* the badge *and* that the POST
+carries `taste: 0`, so it fails on any of the three regressions independently. (The Home guest
+*banner* string is still unguarded — only the profile subtitle is. One line if anyone cares; not
+worth a cycle.)
+
+## F1 — fixed, and the subtle case is right
+
+`setTaste((current) => current ?? existingRating.taste)` / `setComment((current) => current || …)`.
+`??`, not `||`, on the score is the detail that matters — a deliberately chosen `0.0` would have
+been wiped by `||`. Executed probes against a deferred ratings response:
+
+| Scenario | Result |
+|---|---|
+| `+` pressed, comment typed, then rating(8, "Solid loaf") arrives | keeps **5.0** and **"My new note"** (also the implementer's own new test) |
+| comment typed, **no score yet**, then rating(8, "server note") arrives | comment **kept**; score prefills to **8.0** — correct, that is the user's own earlier rating, which AC 1 requires to pre-fill |
+| score chosen, **no comment**, then rating(8, "server note") arrives | score **kept** at 5.0; comment filled from the server |
+| **0.0** chosen, then rating(8) arrives | stays **0.0**, does not become 8.0 |
+| product switched (`p1` → `p2`) on the same mounted screen | resets to unset, no stale 5.0 |
+
+Residual edge, not worth acting on: because the comment uses `||`, a user who *clears* the field to
+empty before the prefill lands gets the server's comment written back in.
+
+## F2 — fixed
+
+Unset dash `#9BA1A6` → `#8A9096`: **3.23:1** on `#fff` (target 3:1 for the large glyph), dark
+unchanged at **3.64:1**. Measured with my own WCAG code, as before.
+
+## F5 — fixed
+
+`CategoryChipRow` now applies its own `compactStyles.chipRow` (`marginBottom:
+SPACING_COMPACT.tightGap`) instead of the leftover `searchContainer` `marginTop`; compaction tightens
+the row's real gap instead of adding a new one.
+
+## D1 — adopted, and AC 2 is now met
+
+The separate hint line is gone; the disabled button's own label reads **"Choose a score first"** and
+flips to "Submit Rating" / "Update Rating" once a score exists, with `testID="rating-score-hint"`
+moved onto that label so nothing that matched it before stops matching. Measured at 412×915, Expo
+web, plain packaged product, **unset**:
+
+```
+light/noimage   unset: label="Choose a score first" aria-disabled=true  submit bottom 898/915  fullyVisible=true
+light/whitepack unset: label="Choose a score first" aria-disabled=true  submit bottom 898/915  fullyVisible=true
+dark/noimage    unset: …                                               submit bottom 898/915  fullyVisible=true
+```
+
+898 of 915 — exactly the coordinator's number, and the 19 px shortfall from the first review is
+gone. Both sighted users and screen readers now get the reason in the same place: the accessible
+name of the button *is* "Choose a score first", and `accessibilityState.disabled` / `aria-disabled`
+is still set.
+
+## D3 — fixed
+
+`heroImageWrap` is `#fff` in light mode and keeps `colors.icon + '11'` in dark. Confirmed in renders
+with a white-background portrait pack: in light the letterboxing is invisible (no grey mat, no
+seam); in dark the pack sits in the subtle tint as intended.
+
+## F7 — new, low: the disabled button's label is now the thing with poor contrast
+
+Folding the hint into the button means the instruction inherits `styles.buttonDisabled`'s
+`opacity: 0.6`. White on the 60 %-composited tint is **2.38:1** in light mode — below the 3:1
+large-text bar (16 px / 700 ≈ 21 px, so "large"). Dark mode is fine at 7.05:1. Before this change
+the instruction lived in its own `ThemedText` at 4.69:1 and the button's dimness carried no
+information, so this is a small step back in exactly the dimension this ticket is about. Measured
+alternatives: `buttonDisabled.opacity` `0.7` → 2.80, **`0.8` → 3.31** (passes, still clearly
+disabled), `0.9` → 3.92. Recommend `0.8`. Not blocking.
+
+## Still open from the first review (unchanged, none blocking)
+
+F3 (other fixed colours: `"/10"` 2.85:1, Home badge `/10` and slider labels 2.32:1, unfilled track
+1.35:1, segmented-control labels 4.11/3.51:1, `Add "<query>"` 4.15:1 — all light mode), F4 (the
+`Add "<query>"` label can show up to 100 chars where the create screen clamps to 80), F6
+(`test-results/` not git-ignored), and design items D2, D4, D5, D6.
+
+## Checkboxes
+
+All seven acceptance criteria are now ticked: AC 1 (behaviour executed end to end *and* now guarded
+by tests whose mutations die), AC 2 (898/915, measured), AC 5 (segmented control, chip placement,
+testIDs intact, and the full Playwright suite green). AC 3, 4, 6 and 7 were already ticked in the
+first review and were re-run green here.
