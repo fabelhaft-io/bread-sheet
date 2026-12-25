@@ -1,3 +1,4 @@
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
@@ -14,6 +15,7 @@ export default function VerifyEmailScreen() {
 
   return (
     <ThemedView style={styles.container}>
+      <CenteredColumn style={styles.formGap}>
       <ThemedText style={styles.icon}>📬</ThemedText>
       <ThemedText type="title" style={styles.title}>Check your inbox</ThemedText>
       <ThemedText style={styles.body}>
@@ -30,6 +32,7 @@ export default function VerifyEmailScreen() {
       >
         <ThemedText style={[styles.buttonText, { color: bg }]}>Back to Sign In</ThemedText>
       </TouchableOpacity>
+      </CenteredColumn>
     </ThemedView>
   );
 }
@@ -40,6 +43,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 32,
+  },
+  // Moved off `container` (TICKET-P9-017) — see auth/login.tsx.
+  formGap: {
     gap: 16,
   },
   icon: {
