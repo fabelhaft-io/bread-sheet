@@ -109,7 +109,7 @@ export function TasteSlider({ value, onChange, theme }: TasteSliderProps) {
   const fillStyle = useAnimatedStyle(() => ({ width: thumbX.value }));
   const thumbStyle = useAnimatedStyle(() => ({ left: thumbX.value }));
 
-  const neutralColor = theme === 'dark' ? '#6b7177' : '#9BA1A6';
+  const neutralColor = theme === 'dark' ? '#6b7177' : '#8A9096';
   const color = isUnset ? neutralColor : scoreTextColor(value, theme, 'large');
   const fillColor = isUnset ? neutralColor : scoreFillColor(value);
 

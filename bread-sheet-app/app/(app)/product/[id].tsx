@@ -167,12 +167,13 @@ export default function ProductScreen() {
     prefilledFor.current = null;
   }, [id]);
 
-  // Pre-fill from the cached rating.
+  // Pre-fill from the cached rating. It can arrive after the user has already
+  // started (cold cache), and must then never replace what they entered.
   useEffect(() => {
     if (!existingRating || prefilledFor.current === existingRating.id) return;
     prefilledFor.current = existingRating.id;
-    setTaste(existingRating.taste);
-    setComment(existingRating.comment ?? '');
+    setTaste((current) => current ?? existingRating.taste);
+    setComment((current) => current || (existingRating.comment ?? ''));
   }, [existingRating]);
 
   // ─── Category (TICKET-P6-003) ───────────────────────────────────────────
@@ -574,11 +575,11 @@ export default function ProductScreen() {
       {product?.image && !imageError ? (
         // TICKET-P9-015: `contain`, not `cover` — the whole pack should be
         // visible, never cropped — on a `heroImageWrap` backdrop so
-        // letterboxing around a non-matching aspect ratio doesn't show raw
-        // white/transparent. `memory-disk` is what makes the hero shot render
+        // letterboxing around a non-matching aspect ratio blends in: white in
+        // light mode, because most product photos have a white background. `memory-disk` is what makes the hero shot render
         // on an offline launch — RN's own Image keeps nothing across
         // restarts (P8-002).
-        <View style={[styles.heroImageWrap, { backgroundColor: colors.icon + '11' }]}>
+        <View style={[styles.heroImageWrap, { backgroundColor: colorScheme === 'dark' ? colors.icon + '11' : '#fff' }]}>
           <Image
             source={{ uri: product.image }}
             style={styles.heroImage}
@@ -873,14 +874,6 @@ export default function ProductScreen() {
           <ThemedText style={styles.errorText}>{submitError}</ThemedText>
         ) : null}
 
-        {/* TICKET-P9-015: visible reason the submit button below is
-            disabled — "no accidental 5.0" also means no silent dead button. */}
-        {taste === null ? (
-          <ThemedText testID="rating-score-hint" style={styles.scoreHint}>
-            Choose a score first
-          </ThemedText>
-        ) : null}
-
         <TouchableOpacity
           testID="rating-submit-button"
           style={[
@@ -895,8 +888,13 @@ export default function ProductScreen() {
           {submitting ? (
             <ActivityIndicator color={colors.background} size="small" />
           ) : (
-            <Text style={[styles.buttonText, { color: colors.background }]}>
-              {isUpdate ? 'Update Rating' : 'Submit Rating'}
+            // While disabled the button says why; a line above it would push
+            // it off the screen (TICKET-P9-015).
+            <Text
+              testID={taste === null ? 'rating-score-hint' : undefined}
+              style={[styles.buttonText, { color: colors.background }]}
+            >
+              {taste === null ? 'Choose a score first' : isUpdate ? 'Update Rating' : 'Submit Rating'}
             </Text>
           )}
         </TouchableOpacity>
@@ -1059,12 +1057,6 @@ const styles = StyleSheet.create({
   errorText: {
     color: '#e05c5c',
     fontSize: 14,
-    textAlign: 'center',
-    marginTop: 8,
-  },
-  scoreHint: {
-    fontSize: 13,
-    opacity: 0.6,
     textAlign: 'center',
     marginTop: 8,
   },

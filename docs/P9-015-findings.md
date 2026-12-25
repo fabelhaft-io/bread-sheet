@@ -695,3 +695,14 @@ the `#F2F2F7` page surface (F3).
 
 F1, F3, F4, F6 and every **D** item are follow-ups, not fix-cycle work, unless the owner says
 otherwise.
+
+## Fix cycle 1 (coordinator, 2026-12-25)
+
+- **B1:** `e2e/home-search.spec.ts` matches "Pepsi" exactly.
+- **B2:** tests now pin 0.0 as a chosen score, "Not chosen" for screen readers, and the guest wording on the profile. Truthiness checks in either file turn the suite red.
+- **F1:** a late pre-fill no longer replaces a score or comment the user already entered; tested.
+- **F2:** the unset dash is `#8A9096` in light mode.
+- **F5:** compact mode shrinks the chip row's bottom gap instead of adding a top one.
+- **D1:** "Choose a score first" is now the disabled button's label, so Submit moves up by the height of the old hint.
+- **D3:** the photo backdrop is white in light mode.
+- **Open, not changed:** F3 (light tint contrast), F4, F6, D2, D4–D6.

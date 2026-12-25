@@ -442,7 +442,7 @@ function CategoryChipRow({
       testID="category-chip-row"
       horizontal
       showsHorizontalScrollIndicator={false}
-      style={[chipRowStyles.container, compact && compactStyles.searchContainer]}
+      style={[chipRowStyles.container, compact && compactStyles.chipRow]}
       contentContainerStyle={chipRowStyles.content}
     >
       <TouchableOpacity
@@ -1157,6 +1157,9 @@ const compactStyles = StyleSheet.create({
   },
   searchContainer: {
     marginTop: SPACING_COMPACT.tightGap,
+  },
+  chipRow: {
+    marginBottom: SPACING_COMPACT.tightGap,
   },
   noResultsActions: {
     marginTop: SPACING_COMPACT.tightGap,

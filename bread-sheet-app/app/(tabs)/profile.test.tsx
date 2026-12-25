@@ -90,3 +90,12 @@ describe('ProfileScreen — a sign-out that fails says so (P9-016)', () => {
     expect(webAlert).toHaveBeenCalledWith(message);
   });
 });
+
+describe('ProfileScreen — guest wording (P9-015)', () => {
+  it('says where a guest can reach their ratings, not that they are stored only locally', async () => {
+    mockUseSession.mockReturnValue({ session: { user: { id: 'guest', is_anonymous: true } }, isAnonymous: true });
+    const { findByText, queryByText } = await render(<ProfileScreen />);
+    await findByText(/Your ratings can only be reached from this phone/);
+    expect(queryByText(/local only/i)).toBeNull();
+  });
+});

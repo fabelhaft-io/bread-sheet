@@ -418,6 +418,24 @@ describe('ProductScreen — rating submission errors', () => {
     expect(getByText('5.0')).toBeTruthy();
     expect(submit.props.accessibilityState?.disabled).toBeFalsy();
   });
+
+  it('treats 0 as a chosen score, not as "not chosen" (TICKET-P9-015)', async () => {
+    mockApiPost.mockResolvedValue(ratingEntry({ id: 'p1', kind: 'PACKAGED', name: 'Sourdough Loaf', brand: 'Artisan' }, 0, null));
+    const { findByText, getByText, getByTestId, getByLabelText } = await render(<ProductScreen />, {
+      wrapper: GestureHandlerRootView,
+    });
+    await findByText('Sourdough Loaf');
+    const spoken = () => getByLabelText('Taste score').props.accessibilityValue.text;
+    expect(spoken()).toBe('Not chosen');
+
+    for (let i = 0; i < 11; i++) await fireEvent.press(getByTestId('taste-step-minus'));
+    expect(getByText('0.0')).toBeTruthy();
+    expect(spoken()).toBe('0.0 out of 10');
+
+    await fireEvent.press(getByText('Submit Rating'));
+    await findByText('You gave it a 0.0/10 for taste.');
+    expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', expect.objectContaining({ taste: 0 }));
+  });
 });
 
 describe('ProductScreen — existing rating pre-fill', () => {
@@ -462,9 +480,30 @@ describe('ProductScreen — existing rating pre-fill', () => {
     await findByText('8.0');
   });
 
+  it('never replaces a score or comment entered before the existing rating arrived', async () => {
+    let answer: (value: unknown) => void = () => {};
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/users/me/ratings')) return new Promise((resolve) => (answer = resolve));
+      if (path.startsWith('/api/users/me/categories')) return Promise.resolve([]);
+      return Promise.resolve(PRODUCT);
+    });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, {
+      wrapper: GestureHandlerRootView,
+    });
+    await findByText('Sourdough Loaf');
+    await fireEvent.press(getByTestId('taste-step-plus'));
+    await fireEvent.changeText(getByTestId('rating-comment-input'), 'My new note');
+
+    answer([ratingEntry(PRODUCT, 8, 'Solid loaf')]);
+    await findByText('Update Rating');
+    expect(getByText('5.0')).toBeTruthy();
+    expect(getByTestId('rating-comment-input').props.value).toBe('My new note');
+  });
+
   it('shows the "Submit Rating" button when the user has no existing rating', async () => {
     mockProductAndNoExistingRating(PRODUCT);
-    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, findByTestId, queryByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    await fireEvent.press(await findByTestId('taste-step-plus'));
     await findByText('Submit Rating');
     expect(queryByText('Update Rating')).toBeNull();
   });
@@ -488,7 +527,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
   it('never issues the per-product /api/ratings/me/:id lookup (P8-002)', async () => {
     mockProductAndNoExistingRating(PRODUCT);
     const { findByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
-    await findByText('Submit Rating');
+    await findByText('Choose a score first');
     const meCalls = mockApiGet.mock.calls.filter(
       (args) => typeof args[0] === 'string' && args[0].startsWith('/api/ratings/me/'),
     );

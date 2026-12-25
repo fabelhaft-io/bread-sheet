@@ -103,7 +103,7 @@ test('the scope toggle switches to All products and renders a global result', as
   await expect(page.getByTestId('home-search-hint')).toBeVisible();
 
   await page.getByTestId('home-search-input').fill('pepsi');
-  await expect(page.getByText('Pepsi')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('Pepsi', { exact: true })).toBeVisible({ timeout: 10_000 });
 
   // One bar, two scopes: the query ("pepsi") survives the switch back to Mine,
   // and neither of Mine's ratings matches it — so Mine's own no-match empty
