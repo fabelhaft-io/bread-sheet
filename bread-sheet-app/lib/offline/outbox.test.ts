@@ -497,7 +497,7 @@ describe('rating outbox', () => {
     });
 
     it('does not back off from a plain connectivity loss or any other error', () => {
-      expect(isProbeBackoffError(new NetworkError(new TypeError('Failed to fetch')))).toBe(false);
+      expect(isProbeBackoffError(new NetworkError(undefined, new TypeError('Failed to fetch')))).toBe(false);
       expect(isProbeBackoffError(new ApiError(404, 'Not found', {}))).toBe(false);
       expect(isProbeBackoffError(new Error('unexpected'))).toBe(false);
     });
