@@ -92,6 +92,7 @@ describe('useMyRating', () => {
     const { result } = await renderHook(() => useMyRating('u1', '111'));
 
     await waitFor(() => expect(result.current.isResolved).toBe(true));
+    expect(mockApiGet).toHaveBeenCalledWith('/api/users/me/ratings', { expectedUserId: 'u1' });
     expect(result.current.rating?.taste).toBe(8);
   });
 
