@@ -159,15 +159,14 @@ export function pushBranch(worktreePath: string, branch: string): void {
   git(['push', '-u', 'origin', branch], worktreePath);
 }
 
-/** Runs `gh pr create` and returns the PR URL gh prints to stdout on success. */
+/** Opens the PR over GitHub's REST API (`gh pr create` needs GraphQL, which not every host allows). */
 export function createPullRequest(
   worktreePath: string,
   opts: { base: string; head: string; title: string; body: string },
 ): string {
-  const output = execFileSync(
-    'gh',
-    ['pr', 'create', '--base', opts.base, '--head', opts.head, '--title', opts.title, '--body', opts.body],
-    { cwd: worktreePath, encoding: 'utf8' },
-  );
-  return output.trim().split('\n').pop() ?? '';
+  const fields = Object.entries(opts).flatMap(([key, value]) => ['-f', `${key}=${value}`]);
+  return execFileSync('gh', ['api', 'repos/{owner}/{repo}/pulls', ...fields, '--jq', '.html_url'], {
+    cwd: worktreePath,
+    encoding: 'utf8',
+  }).trim();
 }

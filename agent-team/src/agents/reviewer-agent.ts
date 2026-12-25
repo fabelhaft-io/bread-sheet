@@ -132,12 +132,14 @@ Working procedure:
    failure, and check each new test for a mock that freezes the state the code under test
    mutates (such a test passes no matter what the code does). A criterion asserting runtime
    behaviour that was never executed does not get ticked.
+   Then do the guardrails' **Simplicity & maintainability** pass on the whole diff.
 4. Verify \`CLAUDE.md\`'s "Mandatory Post-Implementation Steps" were honored: relevant
    \`docs/architecture/*.md\` updated, an ADR added if architecturally significant,
    \`docs/bruno/*.bru\` updated for endpoint changes.
 5. Write \`docs/<TICKET-ID>-findings.md\` via your file tools, matching the shape of
    \`docs/P5-003-implementation-plan.md\`: current state, what was implemented, test results
-   (key pass/fail summary, not full logs), design & usability (guardrails), open questions.
+   (key pass/fail summary, not full logs), simplicity & maintainability, design & usability
+   (both in the guardrails), open questions.
 6. **On pass:** check the ticket's boxes in \`FEATURES.md\` yourself, via your file tools (this
    still works — the hook allows it). Do **not** run \`git add\`/\`git commit\`/\`git push\`/
    \`gh pr create\` — they're not your job and the git ones will fail anyway (read-only).
