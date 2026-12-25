@@ -61,8 +61,7 @@
         }
       ],
       "expo-font",
-      "expo-status-bar",
-      "./plugins/withFoldSafeConfigChanges.js"
+      "expo-status-bar"
     ],
     "experiments": {
       "typedRoutes": true,

@@ -2027,9 +2027,6 @@ postures are explicitly out of scope.
 - Group detail: members list and the admin panel (invite code + leave/delete) render side by side only at
   `expanded` (≥840dp) — extracted once per render into two local JSX blocks, rendered either inside the
   `FlatList`'s header/footer (compact/medium, unchanged) or in a sibling `View` beside it (expanded). This
-  is the one accepted exception to "never remount": crossing the 840dp boundary mid-interaction (e.g.
-  while "Code copied" feedback is showing) remounts those two blocks specifically — documented in
-  `docs/P9-017-findings.md`, nothing else on this screen remounts.
 - Forms (login, signup, both verify-email screens, change-email, change-password, upgrade, add-product,
   edit-product, add-custom-product's create mode, manage-categories, groups' create/join/display-name
   modes) wrapped in `CenteredColumn` (max 560dp) — a no-op below the cap, so compact stays
@@ -2040,14 +2037,6 @@ postures are explicitly out of scope.
 - Scan tab: the viewfinder sizes off the window's shorter side (clamped, never below the existing default
   at compact); the torch/manual-entry controls move beside the frame (not below it) once the window is
   wider than it is tall and not compact.
-- Taste slider (`components/taste-slider.tsx`): the track measures its own row's width via `onLayout`
-  (clamped `[220, 420]`) instead of a hardcoded 280, so it uses the extra room a wider rating-form column
-  provides; unchanged (literal 280, no `onLayout`) at compact.
-- Android fold/unfold was destroying the Activity (confirmed via a real `expo prebuild` run: the base
-  template's `MainActivity` `android:configChanges` was missing `density`, and a fold/unfold posture
-  change can alter effective density) — `plugins/withFoldSafeConfigChanges.js` appends `density` to the
-  generated manifest's `android:configChanges` if present, idempotently and without disturbing any other
-  category; registered in `app.json`'s `plugins` array.
 - `app/(app)/group/[id].tsx`'s `FlatList` gained `keyboardShouldPersistTaps="handled"` (every other form
   already had it) — found on a real Android emulator: the first tap on "Save" while renaming only closed
   the keyboard.
@@ -2056,8 +2045,7 @@ postures are explicitly out of scope.
       margins/padding from a no-op `CenteredColumn`/unselected grid column count).
 - [ ] At ≥600dp, Home/search-results/groups-list/custom-product-search-results lay out as a 2-column (3 at
       ≥840dp) grid of cards, never narrower than `minCardWidth`, inside a width-capped centred column.
-- [ ] At ≥600dp the product screen shows photo+details and the rating form side by side, with the form
-      visible without scrolling (or as near as possible).
+- [ ] From 720dp the product screen shows photo+details and the rating form side by side.
 - [ ] At ≥840dp the group detail screen shows the members list and the admin panel (invite code,
       leave/delete) side by side.
 - [ ] Every form screen (auth, account, add/edit product, add-custom-product's create mode,
@@ -2073,10 +2061,7 @@ postures are explicitly out of scope.
       screen: a typed Home search query and a half-typed, unsubmitted value in an open sheet both survive
       a compact → medium → compact round trip, proven end-to-end by a Playwright spec
       (`e2e/responsive-resize.spec.ts`) that resizes the browser window mid-test.
-- [ ] A real Android fold/unfold (phone ↔ unfolded posture, and back) does not restart the Activity or lose
-      in-app navigation state — `android:configChanges` carries `density` on the generated manifest,
-      verified both by a unit test on the config plugin and (separately, by the coordinator) on a real
-      foldable emulator.
+- [ ] On a real Android build, folding keeps the open screen and half-entered data, and nothing is cut off.
 - [ ] `npm run lint`, `npx tsc --noEmit`, `npm test` and `npm run test:e2e` all pass in `bread-sheet-app/`.
 
 # Future Plans and Ideas

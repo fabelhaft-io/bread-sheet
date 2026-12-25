@@ -931,9 +931,8 @@ use the same classification; no device detection is needed.
   and apply `useSheetDialogStyle` for centred dialogs at medium and expanded.
   The dialog is capped at 480 dp with space around it for the backdrop.
 
-**Product detail.** The photo/details and rating form stay stacked until the
-measured content fits two columns, each wide enough for the 372 dp stepper plus
-rating padding. The layout then switches styles without remounting the form.
+**Product detail.** Photo/details and the rating form sit side by side from 720 dp, the width at
+which the 372 dp stepper row and about 290 dp of details both fit. Below that they are stacked.
 
 **Group detail.** At 840 dp the invite code and leave/delete actions move from
 list slots into a sibling panel. Those blocks have no local state; the rename
@@ -944,8 +943,10 @@ layout. Crossing the boundary does not discard a draft or an open confirmation.
 window side, clamped to 200–340 dp. In landscape the controls use the dim strip
 beside the frame rather than the space below it.
 
-**Android.** `withFoldSafeConfigChanges` adds `density` to `MainActivity`'s existing
-`configChanges` so a posture-related density change doesn't recreate the Activity.
+**Android.** Folding changes the window size, which doesn't restart the activity. A change of
+`density` does, and must: with `density` in `configChanges` React Native kept the old scale and cut
+off the right edge (seen on an emulator). Removed styles can also stick after a resize on Android,
+so switched styles set the same properties in both states.
 Orientation policy is unchanged. `e2e/responsive-resize.spec.ts` checks that a
 web resize preserves the Home search and an open manual barcode sheet.
 

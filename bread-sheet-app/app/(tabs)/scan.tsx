@@ -450,21 +450,16 @@ const styles = StyleSheet.create({
   // longer separately positioned; it is laid out in the normal flow of that
   // column, same as the manual-entry buttons it sits above.
   bottomControls: {
-    position: 'absolute',
+    ...StyleSheet.absoluteFill,
     bottom: 14,
-    alignSelf: 'center',
+    right: 0,
+    justifyContent: 'flex-end',
     alignItems: 'center',
     gap: 8,
+    pointerEvents: 'box-none',
   },
-  // Clear the bottom anchor and use the dim strip beside the frame in landscape.
-  controlsBesideFrame: {
-    bottom: undefined,
-    alignSelf: undefined,
-    top: 0,
-    right: 14,
-    height: '100%',
-    justifyContent: 'center',
-  },
+  // Only changes values set above: Android kept removed properties after turning back to portrait.
+  controlsBesideFrame: { justifyContent: 'center', alignItems: 'flex-end', right: 14 },
   torchButton: {
     backgroundColor: 'rgba(255,255,255,0.15)',
     paddingHorizontal: 20,

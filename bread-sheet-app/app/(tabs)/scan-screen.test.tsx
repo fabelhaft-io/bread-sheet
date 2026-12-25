@@ -529,8 +529,8 @@ describe('ScanScreen', () => {
       await render(<ScanScreen />);
       expect(screen.getByTestId('scan-viewfinder')).toHaveStyle({ width: frame, height: frame });
       const controls = StyleSheet.flatten(screen.getByTestId('scan-bottom-controls').props.style);
-      expect(controls.right).toBe(beside ? 14 : undefined);
-      expect(controls.bottom).toBe(beside ? undefined : 14);
+      expect(controls.justifyContent).toBe(beside ? 'center' : 'flex-end');
+      expect(controls.alignItems).toBe(beside ? 'flex-end' : 'center');
     });
   });
 });

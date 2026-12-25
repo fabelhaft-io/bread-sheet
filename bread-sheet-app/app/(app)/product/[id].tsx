@@ -7,7 +7,6 @@ import {
   TextInput,
   TouchableOpacity,
   View,
-  type LayoutChangeEvent,
 } from 'react-native';
 import { Image } from 'expo-image';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -52,9 +51,10 @@ type Product = ProductDetail;
  * error / the success card.
  */
 const RATING_PADDING = 20;
-const COLUMN_GAP = 20;
-// The unchanged stepper needs its 280 dp track, two buttons and their gaps.
+// The stepper row needs 372 dp (280 track, two buttons, gaps).
 const RATING_COLUMN_MIN_WIDTH = 372 + 2 * RATING_PADDING;
+/** Leaves about 290 dp for photo and details: opened foldables and tablets. */
+const SIDE_BY_SIDE_MIN_WIDTH = 720;
 
 export default function ProductScreen() {
   const { id, focusRating } = useLocalSearchParams<{ id: string; focusRating?: string }>();
@@ -68,13 +68,9 @@ export default function ProductScreen() {
   const userId = session?.user.id ?? null;
 
   const { compact, scrollProps } = useFitToScreen();
-  const { windowClass } = useWindowClass();
-  const [contentWidth, setContentWidth] = useState(0);
-  const onContentLayout = useCallback((event: LayoutChangeEvent) => {
-    setContentWidth(event.nativeEvent.layout.width);
-  }, []);
-  const sideBySide = contentWidth >= 2 * RATING_COLUMN_MIN_WIDTH + COLUMN_GAP;
-  const columnStyle = sideBySide ? styles.wideColumn : windowClass !== 'compact' && styles.stackedColumn;
+  const { width, windowClass } = useWindowClass();
+  const sideBySide = width >= SIDE_BY_SIDE_MIN_WIDTH;
+  const stackedStyle = windowClass === 'medium' && styles.stackedColumn;
 
   const fetchProduct = useCallback(() => api.get<Product>(`/api/products/${id}`), [id]);
 
@@ -590,8 +586,8 @@ export default function ProductScreen() {
       >
       <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}>
       {/* Change styles, not the tree, so resizing preserves the form. */}
-      <View testID="product-columns" onLayout={onContentLayout} style={sideBySide && styles.twoColRowWide}>
-      <View style={columnStyle}>
+      <View testID="product-columns" style={sideBySide && styles.twoColRowWide}>
+      <View style={sideBySide ? styles.photoColumn : stackedStyle}>
       {product?.image && !imageError ? (
         // TICKET-P9-015: `contain`, not `cover` — the whole pack should be
         // visible, never cropped — on a `heroImageWrap` backdrop so
@@ -783,7 +779,7 @@ export default function ProductScreen() {
       <View style={[styles.divider, { backgroundColor: colors.icon + '33' }, sideBySide && styles.hidden]} />
       </View>
 
-      <View style={columnStyle}>
+      <View style={sideBySide ? styles.ratingColumn : stackedStyle}>
       <View style={[styles.ratingSection, compact && compactStyles.ratingSection]}>
         <ThemedText type="subtitle" style={styles.sectionTitle}>
           {isUpdate ? 'Your rating' : 'How does it taste?'}
@@ -954,9 +950,10 @@ const styles = StyleSheet.create({
   twoColRowWide: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: COLUMN_GAP,
+    gap: 20,
   },
-  wideColumn: { flex: 1, minWidth: 0 },
+  photoColumn: { flex: 1 },
+  ratingColumn: { flex: 1, minWidth: RATING_COLUMN_MIN_WIDTH },
   stackedColumn: { width: '100%', maxWidth: FORM_MAX_WIDTH, alignSelf: 'center' },
   hidden: { display: 'none' },
   // TICKET-P9-015: shrunk from 260 so a normal product's name, score and
