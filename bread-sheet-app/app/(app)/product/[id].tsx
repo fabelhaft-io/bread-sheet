@@ -559,15 +559,21 @@ export default function ProductScreen() {
         {...scrollProps}
       >
       {product?.image && !imageError ? (
-        // `memory-disk` is what makes the hero shot render on an offline
-        // launch — RN's own Image keeps nothing across restarts (P8-002).
-        <Image
-          source={{ uri: product.image }}
-          style={styles.heroImage}
-          contentFit="cover"
-          cachePolicy="memory-disk"
-          onError={() => setImageError(true)}
-        />
+        // TICKET-P9-015: `contain`, not `cover` — the whole pack should be
+        // visible, never cropped — on a `heroImageWrap` backdrop so
+        // letterboxing around a non-matching aspect ratio doesn't show raw
+        // white/transparent. `memory-disk` is what makes the hero shot render
+        // on an offline launch — RN's own Image keeps nothing across
+        // restarts (P8-002).
+        <View style={[styles.heroImageWrap, { backgroundColor: colors.icon + '11' }]}>
+          <Image
+            source={{ uri: product.image }}
+            style={styles.heroImage}
+            contentFit="contain"
+            cachePolicy="memory-disk"
+            onError={() => setImageError(true)}
+          />
+        </View>
       ) : (
         <View style={[styles.heroPlaceholder, { backgroundColor: colors.icon + '22' }]}>
           <Text style={styles.placeholderIcon}>🍞</Text>
@@ -909,18 +915,28 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingBottom: 40,
   },
+  // TICKET-P9-015: shrunk from 260 so a normal product's name, score and
+  // submit button fit a 1080×2400@420dpi (≈412×915dp) screen at font scale
+  // 1.0 without scrolling, or as near as possible — the single biggest
+  // fixed-height element on the screen, and the one the brief calls out by
+  // name. `heroImageWrap` holds the backdrop colour that shows through the
+  // `contain` fit's letterboxing; `heroImage` itself just fills it.
+  heroImageWrap: {
+    width: '100%',
+    height: 140,
+  },
   heroImage: {
     width: '100%',
-    height: 260,
+    height: '100%',
   },
   heroPlaceholder: {
     width: '100%',
-    height: 260,
+    height: 140,
     alignItems: 'center',
     justifyContent: 'center',
   },
   placeholderIcon: {
-    fontSize: 80,
+    fontSize: 44,
   },
   infoSection: {
     padding: 20,
