@@ -1978,7 +1978,7 @@ found on the same pass and are tracked together.
 **Acceptance Criteria:**
 - [ ] On Android, every screen/sheet with a `TextInput` keeps the field (and, where relevant, the submit
       button) visible above the keyboard.
-- [ ] A device that goes offline with the app open and later regains connectivity sees the rating outbox
+- [x] A device that goes offline with the app open and later regains connectivity sees the rating outbox
       drain and every visible offline indicator (Home tab, product screen, gtin resolver) clear within
       ~30 s, with no user action and no extra requests while nothing is queued or offline.
 - [x] A struggling backend (429/5xx) still backs off per `backoffFor`; a plain loss of signal never grows

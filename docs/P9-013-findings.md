@@ -575,3 +575,47 @@ Ticked only where executed. Unticked, with the reason:
 - **F7 (follow-up, not done here):** the barcode sheet's `autoFocus` does not open the keyboard on Android.
 
 Each new test was run with its fix removed and failed.
+
+---
+
+## Reviewer re-check — fix cycle 1 — **PASS** (2026-12-25)
+
+**Re-reviewed:** `f7e5f22..9130aa3` (one commit, `fix(P9-013): Home recovers from offline with an
+empty outbox; review findings F1-F5`). Deltas only, as asked.
+
+**Matrix at `9130aa3`:** `npm run typecheck` 0 · `npx eslint .` 0 (same single pre-existing warning)
+· `npm test` 0 — **55 suites / 665 tests** (was 660).
+
+| Was | Now |
+|---|---|
+| **F1** blocker | **Fixed.** Re-ran my own end-to-end harness (real `OutboxProvider` + real `lib/offline/outbox` + real `useCachedResource`, `HomeScreen` inside the provider, **empty outbox**, fake timers before the render): offline → `offline-indicator`; connectivity back; +35 s → **banner gone**; +5 more minutes → **0 further `api.get` calls** (2 in total, vs 12 before). Banner clears *and* polling stops. Re-breaking it (`reportOffline('home-ratings', isOffline)` without `reseed`) fails 2 tests, so it is now pinned. |
+| **F2** `mountedRef` never re-armed | **Fixed.** Under `<StrictMode>` the loop now probes (4 in 120 s, was 0). Dropping the re-arm fails a committed test. |
+| **F3** stuck `isOffline` after a server answer | **Fixed.** Executed on the real product screen: offline → reconnect refresh returns 404 → it now shows `product-id-not-found` (not `product-offline`) **and** calls `reportOffline('product-p1', false)`, so the reporter unregisters and the polling stops. Re-breaking it fails `use-cached-resource.test.tsx`. |
+| **F4** audit was a hard-coded list | **Fixed.** Added `app/(app)/new-note.tsx` (a `TextInput`, no wrapper) → the audit now **fails** (was green). `app/(tabs)/index.tsx` is an explicit, commented `EXEMPT` entry. |
+| **F5** `reseed`'s flag clearing untested | **Fixed** (`use-cached-resource.test.tsx`, +24 lines). |
+
+**Specifically re-checked, as asked:**
+
+- **The re-arm cannot start early.** `maybeSchedulePoll()` still goes through `shouldPoll()`. Mounted
+  with a user but nothing queued and nothing reporting → `jest.getTimerCount()` is **0**, and 10
+  minutes produce no flush and no probe. Mounted **signed out** with a screen reporting offline → **0**
+  timers, **0** probes. So the new call adds no request before a user and an offline state both exist.
+- **It cannot leak.** The effect's deps (`clearPollTimer`, `maybeSchedulePoll`) are both stable, so it
+  runs once per mount. After `unmount()`, advancing **30 minutes** produces 0 probes and 0 flushes.
+  (`jest.getTimerCount()` is 4 after unmount, but a control render where the poll never started shows
+  the same 4 — they are the test environment's, not the provider's.)
+- **Clearing `isOffline` on an `ApiError` has no bad effect.** Product screen: correct state and
+  unregistration (above). Resolver: does not use `useCachedResource` at all, so it is untouched. Home:
+  unaffected in the failure case too — its error card is gated on `ratingsError && !ratings`
+  (`index.tsx:840`), so a 5xx with a cached list simply shows the list.
+- One **observation, not a defect**: with a *cached* value, a 5xx revalidation now drops the offline
+  strip and nothing takes its place (`isStale` is true but no screen renders it). That is better than
+  the old false "you're offline", but "showing older data" is still unsignalled. Worth a follow-up
+  ticket if you want a stale hint; it is outside this ticket.
+- Only surviving mutation: removing `maybeSchedulePoll()` from the re-arm effect is not caught by any
+  committed test (no committed test renders under `StrictMode`). The call is load-bearing for exactly
+  that case — I verified it by hand — so this is a coverage note, not a defect.
+
+**Criteria:** acceptance criterion 2 is now **ticked** (executed above). 1 and 8 stay unticked: the
+audit now guarantees no screen is *forgotten*, but login, signup, change-email, change-password and
+edit-product have still never been seen on a device.
