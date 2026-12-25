@@ -1,0 +1,51 @@
+meta {
+  name: Bulk share
+  type: http
+  seq: 12
+}
+
+put {
+  url: {{baseUrl}}/api/groups/{{groupId}}/shares
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "mode": "ALL"
+  }
+}
+
+docs {
+  TICKET-P6-002 Slice C — retroactively share MY OWN existing ratings into this group. Member-guarded.
+
+  Always ADDITIVE — this shares ratings INTO the group; it never removes a share not named here
+  (unsharing is DELETE .../shares/:ratingId, one rating at a time). Set-based: resolves to a flat
+  list of the caller's own rating ids and writes them in ONE `createMany`, never a per-rating loop.
+  Re-running the same request shares nothing new (idempotent).
+
+  Body — exactly one of three shapes, strict allowlist:
+  - `{ "mode": "ALL" }` — every one of the caller's own ratings.
+  - `{ "mode": "CATEGORIES", "categories": ["<uuid>", ...] }` — ratings in any of the caller's OWN
+    named categories (1–40 ids, deduplicated; a foreign id is 400 `category_forbidden`).
+  - `{ "mode": "SELECTED", "ratingIds": ["<uuid>", ...] }` — exactly these ratings (1–500 ids,
+    deduplicated). A ratingId that doesn't exist, or belongs to someone else, is
+    404 `rating_not_found` — the SAME body either way, so ids can't be probed — and the whole
+    request is refused (nothing is shared) rather than silently skipping the bad id.
+
+  Response:
+  - 200 `{ sharedCount }` — how many NEW `RatingShare` rows this call actually created.
+  - 400 `{ code: 'invalid_field', field, message }` — bad shape (unknown key, wrong mode, empty/over-cap
+    array, a non-UUID entry, mixing `categories`/`ratingIds` with the wrong mode).
+  - 403 `{ code: 'not_a_group_member', message }` — not a member of this group (or it doesn't exist).
+  - 404 `{ code: 'rating_not_found', message }` — `mode: 'SELECTED'` named a rating id that is either
+    unknown or belongs to another user.
+}

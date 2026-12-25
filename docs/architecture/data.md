@@ -38,6 +38,8 @@ Anonymous (guest) users have a Supabase UUID and session but no email or usernam
 | Rating category assignment | `Rating.categoryId` | Pseudonymous | Links a rating to one of the user's own `UserCategory` rows; never visible to another user (enforced by `requireAuth`-scoped routes, not peer-visible like a rating's score/comment) |
 | Group membership | `GroupMember.userId`/`.groupId`/`.role`/`.joinedAt` | Pseudonymous (+ username, see above) | TICKET-P6-002 Slice A. Which groups a user is in, and their role, is visible only to fellow members of that same group (`requireGroupMember`/`requireGroupAdmin`) — never to an outsider or across groups. Deleting a group or the user cascades these rows; `Rating` has no FK to either, so ratings are never affected |
 | Group identity | `Group.name`/`.code`/`.createdByUserId` | No (group metadata) | The invite code is visible only to a group's `ADMIN`s; regenerating it replaces the value wholesale, so the previous code stops working immediately |
+| Auto-share policy | `GroupMember.autoShare`/`.autoShareCategories` | Pseudonymous | TICKET-P6-002 Slice C — a member's own standing rule for what THEIR future ratings share into this group; private to that `(userId, groupId)` row, never shown to another member. `autoShareCategories` holds the member's own `UserCategory` ids, dropped/replaced automatically if the referenced category is later deleted/merged |
+| Shared rating | `RatingShare.ratingId`/`.groupId`/`.createdAt` | Pseudonymous (links to a `Rating`, which carries the sharer's identity to fellow members) | TICKET-P6-002 Slice C — exists **iff** the rating's owner chose (directly or via auto-share) to share that rating with that group. Visible only to fellow members, via `GET /groups/:id/activity` and `GET /products/:productId/ratings/summary`'s `top` field — never outside a shared group, and never as an anonymous/global statistic (the `global` aggregate on that same endpoint counts every rating regardless of sharing, but carries no names or per-user rows at all). Leaving or being kicked from a group deletes the member's own rows here for that group; deleting the group or the rating cascades them |
 
 ### 1.3 Behavioural / Derived Data
 
@@ -143,11 +145,18 @@ User ─────────────────────────
  │        isSeed, createdAt) — private to userId     │
  │                                                  │
  ├─── GroupMember (id PK, userId, groupId,          │
- │        role GroupRole, joinedAt) — cascades on   │
- │        delete of either User or Group             │
+ │        role GroupRole, joinedAt, autoShare,      │
+ │        autoShareCategories String[]) — cascades  │
+ │        on delete of either User or Group          │
  │         │                                        │
  │       Group (id, name, code unique,              │
  │         createdByUserId?, createdAt)              │
+ │         │                                        │
+ │       RatingShare (id PK, ratingId FK → Rating,  │
+ │         groupId FK → Group, createdAt) — cascades │
+ │         on delete of either Rating or Group; the  │
+ │         ONE source of truth for "can this group   │
+ │         see this rating"                          │
  │                                                  │
  ├─── ProductVerification (productId, userId, vote)  │
  │                                                  │
@@ -185,8 +194,18 @@ real `GroupRole` enum (hand-written migration, existing rows preserved) and
 added `Group.createdByUserId`/`.createdAt` and `GroupMember.joinedAt`. Both
 `GroupMember` foreign keys are `onDelete: Cascade` — deleting a `User` or a
 `Group` removes memberships, never `Rating` rows (no FK exists between
-`Rating` and either `Group` or `GroupMember`). Sharing (`RatingShare`,
-`autoShare`) is TICKET-P6-002 Slice C and does not exist in the schema yet.
+`Rating` and either `Group` or `GroupMember`).
+
+TICKET-P6-002 Slice C added sharing: `GroupMember.autoShare`
+(`GroupAutoShare` enum: `NONE | ALL | CATEGORIES`, default `NONE`) and
+`.autoShareCategories` (`String[]`, default `[]`) are a member's own standing
+policy for their own future ratings; the new `RatingShare` model
+(`ratingId` FK → `Rating.id`, `groupId` FK → `Group.id`, both
+`onDelete: Cascade`, `@@unique([ratingId, groupId])`) is the single source of
+truth for which ratings a group can actually see. Neither addition changes
+any existing column, and the migration (`20261225182706_rating_sharing_groups`)
+is pure `CREATE TYPE`/`ALTER TABLE ADD COLUMN`/`CREATE TABLE` — no drops, no
+data loss.
 
 Full schema with types and constraints: `server/prisma/schema.prisma`.
 

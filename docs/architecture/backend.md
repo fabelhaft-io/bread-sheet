@@ -139,8 +139,9 @@ Full schema: `server/prisma/schema.prisma`. Summary of core models:
 | `PackagedProduct` | `productId` (PK, FK → `Product.id`, `onDelete: Cascade`), `gtin` (unique), `genericName`, nutrition fields, `servingSize`, `ingredients` | 1:1 with a `PACKAGED` `Product`; a `CUSTOM` product has no row here, so it structurally cannot hold nutrition or ingredient data. The invariant "`kind = PACKAGED` ⇔ exactly one `PackagedProduct` row" is enforced by writing both rows in one transaction (`productService.ts`), not a DB constraint |
 | `Rating` | `userId`, `productId`, `taste` (Float 0–10, 0.5 steps), `comment?`, `categoryId?` (FK → `UserCategory`, `onDelete: SetNull`), `createdAt`, `updatedAt` | `@@unique([userId, productId])` — one rating per user per product; resubmission upserts the existing row (`createdAt` preserved, `updatedAt` advances). `categoryId` (TICKET-P6-003) is the user's own organisational label; `@@index([categoryId])` |
 | `UserCategory` | `id` (PK, UUID), `userId` (FK → `User`, `onDelete: Cascade`), `name`, `slug`, `isSeed` (default `false`), `createdAt` | **TICKET-P6-003** — a private, user-owned label ("wine", "cigars"). `@@unique([userId, slug])`: the fragmentation guard, scoped per user. A seed (`constants/categorySeeds.ts`) and a custom category are the same row shape, distinguished only by `isSeed`; nothing is written until a user picks or creates one |
-| `Group` | `id`, `name`, `code`, `createdByUserId?`, `createdAt` | **TICKET-P6-002 Slice A.** `code` is the 8-character invite code (`@unique`), replaced wholesale on regeneration. `createdByUserId` is recorded but not used for any access check — membership (`GroupMember`) is. Sharing (`RatingShare`, `autoShare`) is Slice C and not part of this model yet |
-| `GroupMember` | `id`, `userId`, `groupId`, `role` (`GroupRole` enum), `joinedAt` | `role`: `ADMIN \| MEMBER` — promoted from a plain unvalidated `String` to a real enum in the same migration that added `joinedAt` (`20261224180645_group_management_roles_and_timestamps`, hand-written `ALTER COLUMN ... TYPE ... USING` cast, not Prisma's default drop-and-recreate, so existing rows survive). `@@unique([userId, groupId])`. Both FKs (`user`, `group`) are `onDelete: Cascade` — deleting a group or a user removes memberships, never `Rating` rows (no FK exists between them) |
+| `Group` | `id`, `name`, `code`, `createdByUserId?`, `createdAt` | **TICKET-P6-002 Slice A.** `code` is the 8-character invite code (`@unique`), replaced wholesale on regeneration. `createdByUserId` is recorded but not used for any access check — membership (`GroupMember`) is |
+| `GroupMember` | `id`, `userId`, `groupId`, `role` (`GroupRole` enum), `joinedAt`, `autoShare` (`GroupAutoShare` enum, default `NONE`), `autoShareCategories` (`String[]`, default `[]`) | `role`: `ADMIN \| MEMBER` — promoted from a plain unvalidated `String` to a real enum in the same migration that added `joinedAt` (`20261224180645_group_management_roles_and_timestamps`, hand-written `ALTER COLUMN ... TYPE ... USING` cast, not Prisma's default drop-and-recreate, so existing rows survive). `@@unique([userId, groupId])`. Both FKs (`user`, `group`) are `onDelete: Cascade` — deleting a group or a user removes memberships, never `Rating` rows (no FK exists between them). `autoShare`/`autoShareCategories` (**TICKET-P6-002 Slice C**) are the MEMBER's own auto-share policy for THIS group — see Sharing below |
+| `RatingShare` | `id`, `ratingId` (FK → `Rating.id`, `onDelete: Cascade`), `groupId` (FK → `Group.id`, `onDelete: Cascade`), `createdAt` | **TICKET-P6-002 Slice C.** The ONE source of truth for "can this group see this rating" — a group sees a rating **iff** this row exists, nothing else. `@@unique([ratingId, groupId])`, `@@index([groupId])`. Deleting a `Rating` or a `Group` cascades this row; deleting a `Group` has no effect on the `Rating` itself |
 | `ProductVerification` | `productId`, `userId`, `vote`, `createdAt` | `@@unique([productId, userId])`; 2 net-approvals flip to `VERIFIED`; 2 net-rejections flip to `REJECTED` |
 | `ProductEdit` | `id`, `productId` (FK → `Product.id`, renamed from `barcode` in P6-009), `authorUserId`, `originalValues` (JSON), `proposedChanges` (JSON), `status`, `createdAt`, `expiresAt` | `status`: `PENDING \| APPLIED \| REJECTED \| EXPIRED`. Partial unique index `one_pending_edit_per_product` (`productId` WHERE `status='PENDING'`) enforces one pending edit per product at the DB layer. `originalValues`/`proposedChanges` stay flat JSON keyed by field name regardless of which table (`Product` or `PackagedProduct`) the field lives on |
 | `ProductEditVote` | `editId`, `userId`, `vote` | `vote`: `APPROVE \| REJECT`; composite unique `(editId, userId)` |
@@ -198,10 +199,9 @@ Everything else about a custom product — `GET /products/:productId`, `POST`/`D
 | `DELETE` | `/users/me/categories/:id` | Auth, owner | Delete; ratings survive, uncategorised |
 | `POST` | `/users/me/categories/:id/merge` | Auth, owner | `{ intoId }` — reassign the source's ratings to the target, then delete the source |
 
-### Groups (TICKET-P6-002 Slice A, fix cycle 1)
+### Groups (TICKET-P6-002 Slice A, fix cycle 1; Slice C adds sharing below)
 
-Membership only — `RatingShare`, `autoShare`/its settings, bulk share/unshare, activity, and
-`GET /api/products/:productId/ratings/summary` are Slice C and not built yet. Every endpoint below is
+Every endpoint below is
 `requireAuth` + `requireRegistered` (an anonymous token gets `403` everywhere — covered by a
 mutation-proof test, `groupRouteGuards.test.ts`, that walks the live router and asserts
 `requireRegistered` is on every discovered route by identity, not a hand-copied list); `:id` and
@@ -212,16 +212,20 @@ avoidable `403`).
 
 | Method | Path | Guard | Description |
 |--------|------|-------|-------------|
-| `POST` | `/groups` | — | `{ name }` (1–40 raw chars, no control characters; no other key allowed). Creator becomes `ADMIN`. `201 { group, code }`. `409 { code: 'group_limit_reached' }` past 20 memberships (created + joined, combined); `409 { code: 'username_required' }` with no `User.username` set |
-| `GET` | `/groups` | — | `userLimiter`. Every group the caller belongs to, with `memberCount` and `myRole` |
-| `POST` | `/groups/join` | — | `joinLimiter` (10/15min, per user). `{ code }` — case/space/dash-insensitive; a code that normalises to the empty string is `400`, not a pointless lookup. `404 { code: 'group_not_found' }` for an unknown code (same body whether the code never existed or its group was since deleted); `409 already_member`; `409 { code: 'group_full' }` past 100 members; `409 username_required` as above |
-| `GET` | `/groups/:id` | Member | `userLimiter`. Members (name, role, joined date), own role; `code` key present only when the caller is an `ADMIN` (omitted entirely for a plain member, not sent as `null`) |
+| `POST` | `/groups` | — | `{ name, autoShare?, autoShareCategories? }` (1–40 raw chars, no control characters; no other key allowed). Creator becomes `ADMIN`. `201 { group, code }`. `409 { code: 'group_limit_reached' }` past 20 memberships (created + joined, combined); `409 { code: 'username_required' }` with no `User.username` set. `autoShare`/`autoShareCategories` (Slice C) are the founder's own share-settings, defaulting to `NONE`/`[]` when both are omitted — same validation as `PATCH /:id/share-settings` below |
+| `GET` | `/groups` | — | `userLimiter`. Every group the caller belongs to, with `memberCount`, `myRole`, and the caller's own `autoShare`/`autoShareCategories` |
+| `POST` | `/groups/join` | — | `joinLimiter` (10/15min, per user). `{ code }` — case/space/dash-insensitive; a code that normalises to the empty string is `400`, not a pointless lookup. `404 { code: 'group_not_found' }` for an unknown code (same body whether the code never existed or its group was since deleted); `409 already_member`; `409 { code: 'group_full' }` past 100 members; `409 username_required` as above. A new membership always starts `autoShare: NONE` — joining carries no share-settings body |
+| `GET` | `/groups/:id` | Member | `userLimiter`. Members (name, role, joined date), own role, own `autoShare`/`autoShareCategories`; `code` key present only when the caller is an `ADMIN` (omitted entirely for a plain member, not sent as `null`) |
 | `PATCH` | `/groups/:id` | Admin | `{ name }` rename, same validation as create |
-| `DELETE` | `/groups/:id` | Admin | Cascades `GroupMember` rows; `Rating` has no FK to either table, so ratings are untouched by construction |
-| `DELETE` | `/groups/:id/members/me` | Member | Leave. `409 { code: 'last_admin' }` if the caller is the sole `ADMIN` and other members remain; a sole admin who is also the sole member leaving deletes the whole group |
-| `DELETE` | `/groups/:id/members/:userId` | Admin | Kick. `400 { code: 'cannot_kick_self' }` for `userId === caller` — a request-shape error (use leave instead), not an authorization failure, hence `400` rather than `403` |
+| `DELETE` | `/groups/:id` | Admin | Cascades `GroupMember` AND `RatingShare` rows (via `Group`'s FK); `Rating` has no FK to either table, so ratings are untouched by construction |
+| `DELETE` | `/groups/:id/members/me` | Member | Leave. `409 { code: 'last_admin' }` if the caller is the sole `ADMIN` and other members remain; a sole admin who is also the sole member leaving deletes the whole group. Also deletes the leaving member's `RatingShare` rows for this group (Slice C) — rejoining starts from nothing shared |
+| `DELETE` | `/groups/:id/members/:userId` | Admin | Kick. `400 { code: 'cannot_kick_self' }` for `userId === caller` — a request-shape error (use leave instead), not an authorization failure, hence `400` rather than `403`. Also deletes the kicked member's `RatingShare` rows for this group (Slice C) |
 | `PATCH` | `/groups/:id/members/:userId` | Admin | `{ role: 'ADMIN' \| 'MEMBER' }`. Demoting the sole `ADMIN` is always `409 last_admin`, regardless of member count — a demotion (unlike leaving) keeps the group alive, and a group with zero admins could never reach an admin-only route again, including this one |
 | `POST` | `/groups/:id/code/regenerate` | Admin | Replaces the code wholesale (never edits it in place); the old code 404s immediately. A collision with the freshly generated code retries the whole request transparently |
+| `PATCH` | `/groups/:id/share-settings` | Member | **Slice C.** `{ autoShare: 'NONE'\|'ALL'\|'CATEGORIES', autoShareCategories: string[] }` — the caller's own policy for THIS group, going forward only. See Sharing below |
+| `PUT` | `/groups/:id/shares` | Member | **Slice C.** Bulk, additive share of the caller's own existing ratings: `{ mode: 'ALL' }` \| `{ mode: 'CATEGORIES', categories }` \| `{ mode: 'SELECTED', ratingIds }` → `200 { sharedCount }` |
+| `DELETE` | `/groups/:id/shares/:ratingId` | Member | **Slice C.** Unshare one of the caller's own ratings from this group. Idempotent; `404 rating_not_found` for a foreign/unknown id (same body either way) |
+| `GET` | `/groups/:id/activity` | Member | **Slice C.** `userLimiter`. Ratings shared into the group, newest first, keyset-paginated |
 
 **Authorization is re-checked at write time, not just by the router guard.** `requireGroupAdmin`
 looks up the actor's membership once, in the router, strictly BEFORE the service's transaction
@@ -295,14 +299,107 @@ failure now leaves `GroupMember` with its original FKs, original `role` type and
 apply still succeeds identically to the unwrapped version. Postgres supports fully transactional DDL, so
 this is safe for this file specifically — it would not be for one using `CREATE INDEX CONCURRENTLY`.
 
+### Sharing (TICKET-P6-002 Slice C)
+
+**One source of truth.** A group sees a rating **iff** a `RatingShare(ratingId, groupId)` row
+exists — nothing else. Every write below only ever creates or removes rows in that table.
+
+**Auto-share is evaluated once, at creation, never on update.** `GroupMember.autoShare`
+(`NONE | ALL | CATEGORIES`) + `autoShareCategories` (the member's own `UserCategory` ids) is
+checked inside `POST /api/ratings`'s own transaction, but **only on the branch where the upsert is
+a true INSERT** (`services/shareService.ts#evaluateAutoShareOnCreate`, called from
+`ratingController.ts#createRating`) — never when an existing `(userId, productId)` rating is merely
+updated. `CATEGORIES` is matched against the rating's **final** category, after `categoryId`/`seedSlug`
+resolution in that same request. This reading was a judgment call: the ticket text ("a rule for
+future ratings only, evaluated when a rating is created or updated") is ambiguous about an UPDATE to
+an *existing* rating, but `RatingShare`'s presence/absence is the only durable signal this schema
+has — there is no "once shared, since revoked" tombstone — so "re-run the policy on update, but skip
+groups the member already unshared by hand" cannot be implemented without adding exactly that
+tombstone (out of scope for this slice). Evaluating only at creation is the one reading that (a)
+can never resurrect a manual unshare (an update never touches `RatingShare` at all), and (b) makes
+"updating a shared rating keeps it shared, with the new score" trivially true rather than true only
+by coincidence of the policy not having changed since. **Changing `autoShare`/`autoShareCategories`
+itself never adds or removes an existing `RatingShare` row either** — it only changes what happens
+to the member's *next* newly-created rating.
+
+**Manual and bulk sharing** (`PATCH .../share-settings`, `PUT .../shares`,
+`DELETE .../shares/:ratingId`) are all member-guarded (not admin-guarded — sharing your own ratings,
+or setting your own policy, needs no special privilege) and all re-check membership a SECOND time
+*inside* the group's advisory lock (`assertActingMember`, the plain-member analogue of fix-cycle-1's
+`assertActingAdmin`) — so a member kicked while one of these requests is in flight gets the
+identical `403 not_a_group_member` the router guard itself would answer with, and the write never
+lands. `PUT .../shares`'s three modes (`ALL` / `CATEGORIES` / `SELECTED`) each resolve to a flat
+`string[]` of the caller's own rating ids via one `findMany`, then write them with one
+`createMany({ skipDuplicates: true })` — never a per-rating query or write loop. It is always
+**additive**: it shares ratings INTO the group and never removes a share the request didn't name.
+`mode: 'SELECTED'` and the single-rating unshare both answer a foreign-or-unknown rating id with the
+exact same `404 { code: 'rating_not_found' }`, so an id can't be probed for existence/ownership.
+Unsharing is idempotent (a rating never shared, or already unshared, with this group is still a
+clean `204`/success).
+
+**Category ownership and sync.** `autoShareCategories` (on `POST /groups` and
+`PATCH .../share-settings`) must be the caller's OWN `UserCategory` ids — checked by
+`services/autoShareValidation.ts#assertOwnCategoryIds`, a tiny module with no dependency on
+`groupService.ts`/`shareService.ts` in either direction, kept separate specifically to avoid an
+import cycle between the two. Deleting a category (`DELETE /users/me/categories/:id`) drops its id
+from every one of the user's own `autoShareCategories` policies; merging one category into another
+(`POST /users/me/categories/:id/merge`) replaces the source id with the target id, deduplicating —
+both via `shareService.ts#dropCategoryFromAutoShare`/`#replaceCategoryInAutoShare`, called from
+`categoryService.ts`'s `deleteCategory`/`mergeCategory`.
+
+**Leaving or being kicked deletes that member's shares for the group** (`leaveGroup`/`kickMember`,
+inside the same locked transaction as the membership removal) — rejoining is a fresh membership,
+`autoShare: NONE` by default, so nothing is shared again until the member opts back in. Deleting the
+whole group cascades every `RatingShare` row for it via the FK, so none are ever orphaned.
+
+**A concurrent group deletion can never fail the rating write.** `evaluateAutoShareOnCreate`'s
+`createMany` targets every currently-auto-shareable group in one statement; Postgres fails a
+multi-row `INSERT` atomically per statement, so if ONE target group is deleted in the narrow window
+between this function's own membership read and its insert, a naive implementation would lose every
+OTHER group's share in the same batch too. The function catches that specific `P2003` (foreign-key
+violation), re-queries which of the candidate groups still exist, and retries the insert with only
+the survivors; a second, near-impossible P2003 on the retry itself is swallowed rather than ever
+propagating — the rating is simply not shared into whichever group vanished. Proved two ways:
+`shareService.test.ts` exercises the exact retry/fallback/swallow logic against a mocked
+transaction (the only way to force this specific few-microsecond race deterministically, since
+there is no advisory lock or other natural point to park a concurrent call against — unlike every
+lock-guarded write above); `shareRace.integration.test.ts` proves the resulting, real-Postgres
+OBSERVABLE contract — a rating can still be created successfully when one of the caller's auto-share
+groups is already gone by the time it's created, simply unshared into the one that's missing.
+
+**Activity** (`GET /groups/:id/activity`) is keyset-paginated — an opaque cursor over
+`(RatingShare.createdAt, RatingShare.id)` DESC, bound to the requesting group (a cursor issued for a
+different group is rejected, same convention as `productSearchService.ts`'s product-search cursor) —
+never `OFFSET`, so pagination stays correct under concurrent writes. A product that has since become
+`REJECTED` is filtered out via the same `productVisibility` rule as every other product read. Items
+carry the sharer's `username` and the product's basic fields, never an email or a raw `userId`.
+
+**`GET /api/products/:productId/ratings/summary`** (mounted in `productRoutes.ts`, ahead of nothing
+since `:productId` routes are matched by `router.param`) is `requireRegistered`, unlike every other
+product-reading route — there is no meaningful `mine`/`groups` aggregate for a session with no
+durable identity and no group memberships. One query computes `groups` for every group the caller
+belongs to (never a per-group round trip): a raw SQL join `Group` → `GroupMember` (filtered to the
+caller) → `RatingShare` → `Rating` (filtered to the product), with a `LEFT JOIN LATERAL` picking the
+single top-scoring share per group. A group the caller belongs to with zero ratings shared for THIS
+product is simply absent from the result (inner joins), which is what lets a zero-share group be
+omitted with no client-side filter. `top` is included only when the group has ≥ 2 ratings and the
+top score differs from the group average by more than a `1e-9` epsilon (defence in depth — taste
+scores are multiples of 0.5, so summing N dyadic fractions and dividing by N is exact in IEEE-754
+for every group size this app permits). `global` is a plain `prisma.rating.aggregate` over every
+rating of the product regardless of sharing — an anonymous average attributes nothing, so it is
+deliberately NOT filtered by group membership — with `count` omitted entirely (never `null`) below 3
+ratings, so a small `global` count can't be differenced against a group's count to re-identify
+someone.
+
 ### Ratings
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `POST` | `/ratings` | Auth | Upsert the caller's rating for a product. Body `{ productId, taste, comment?, categoryId?, seedSlug? }` (TICKET-P6-009, was `{ barcode, taste, comment? }`; `categoryId`/`seedSlug` added by TICKET-P6-003, see Categories below); `productId` must be a valid UUID (`400` otherwise). `201` on first submission, `200` on update of an existing `(userId, productId)` row. |
+| `POST` | `/ratings` | Auth | Upsert the caller's rating for a product. Body `{ productId, taste, comment?, categoryId?, seedSlug? }` (TICKET-P6-009, was `{ barcode, taste, comment? }`; `categoryId`/`seedSlug` added by TICKET-P6-003, see Categories below); `productId` must be a valid UUID (`400` otherwise). `201` on first submission, `200` on update of an existing `(userId, productId)` row. The pre-check, upsert and (TICKET-P6-002 Slice C, first-creation only) auto-share evaluation all run inside one `prisma.$transaction` — see Sharing above; a registered-only check skips the whole auto-share lookup for an anonymous caller, who can never be a group member anyway |
 | `DELETE` | `/ratings/:id` | Owner | Delete own rating |
+| `GET` | `/products/:productId/ratings/summary` | Auth + Registered | **TICKET-P6-002 Slice C.** `mine`/`global`/per-group aggregates — see Sharing above |
 
-`GET /ratings/me/:barcode` was **deleted** in TICKET-P6-009 (unused by the app since P8-002 — the product screen reads "my rating" out of the cached `/users/me/ratings` payload instead), not re-keyed.
+`GET /ratings/me/:barcode` was **deleted** in TICKET-P6-009 (unused by the app since P8-002 — the product screen reads "my rating" out of the cached `/users/me/ratings` payload instead), not re-keyed. `GET /ratings/product/:productId` was removed ahead of TICKET-P6-002 (it returned every rater's identity to any signed-in caller, guests included) and does not exist in this codebase.
 
 ---
 

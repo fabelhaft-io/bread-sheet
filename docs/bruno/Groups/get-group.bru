@@ -39,8 +39,10 @@ docs {
   read.
 
   Response:
-  - 200 `{ id, name, createdAt, memberCount, myRole, code?: string,
+  - 200 `{ id, name, createdAt, memberCount, myRole, autoShare, autoShareCategories, code?: string,
     members: [{ userId, username, role, joinedAt }] }` — `code` present only for an `ADMIN` caller.
+    `autoShare`/`autoShareCategories` (TICKET-P6-002 Slice C) are the CALLER's OWN share-settings for
+    this group, not a group-wide setting — each member has their own.
   - 400 `{ code: 'invalid_group_id' }` — `:id` is not a UUID.
   - 403 `{ code: 'not_a_group_member', message }` — the caller is not a member of this group. A
     `:id` that is a well-formed UUID but names no real group answers with this **exact same** body
