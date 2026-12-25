@@ -1,5 +1,8 @@
 import React from 'react';
-import { fireEvent, render } from '@testing-library/react-native';
+import { Alert, Platform } from 'react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
+
+import { signOut } from '@/features/auth';
 
 import ProfileScreen from './profile';
 
@@ -47,5 +50,43 @@ describe('ProfileScreen — Manage Categories entry point (TICKET-P6-003)', () =
     const { findByText } = await render(<ProfileScreen />);
     await fireEvent.press(await findByText('Manage Categories'));
     expect(mockRouter.push).toHaveBeenCalledWith('/(app)/manage-categories');
+  });
+});
+
+describe('ProfileScreen — a sign-out that fails says so (P9-016)', () => {
+  const message = "You're still signed in.";
+  const os = Platform.OS;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (signOut as jest.Mock).mockResolvedValue({ error: { message } });
+    mockUseSession.mockReturnValue({
+      session: { user: { id: 'u1', email: 'a@b.com', is_anonymous: false } },
+      isAnonymous: false,
+    });
+  });
+
+  afterEach(() => {
+    Platform.OS = os;
+    jest.restoreAllMocks();
+  });
+
+  it('in an alert on native', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const { findByText } = await render(<ProfileScreen />);
+    await fireEvent.press(await findByText('Sign Out'));
+    const confirm = alert.mock.calls[0][2]?.find((b) => b.style === 'destructive');
+    await act(async () => confirm?.onPress?.());
+    expect(alert).toHaveBeenLastCalledWith('Not signed out', message);
+  });
+
+  it('in a browser dialog on web, where Alert does nothing', async () => {
+    Platform.OS = 'web';
+    const webAlert = jest.fn();
+    Object.assign(window, { confirm: () => true, alert: webAlert });
+    const { findByText } = await render(<ProfileScreen />);
+    await fireEvent.press(await findByText('Sign Out'));
+    await act(async () => {});
+    expect(webAlert).toHaveBeenCalledWith(message);
   });
 });

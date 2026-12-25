@@ -57,11 +57,11 @@ export async function upgradeAccount(email: string, password: string) {
 
 /** Shown when a sign-out never reached Supabase and the user is still signed in. */
 export const SIGN_OUT_OFFLINE_MESSAGE =
-  "You're still signed in. Signing out needs an internet connection. Please try again once you're online.";
+  "You're still signed in and nothing was deleted. Signing out needs an internet connection. Please try again once you're online.";
 
 /** Shown when Supabase answered but refused or failed the sign-out. */
 export const SIGN_OUT_FAILED_MESSAGE =
-  "You're still signed in. Signing out didn't work. Please try again in a moment.";
+  "You're still signed in and nothing was deleted. Signing out didn't work. Please try again in a moment.";
 
 /**
  * Ends the session and, only once it really has ended, drops every

@@ -1910,8 +1910,8 @@ rating still waiting in the outbox was deleted without ever being sent.
 user is still signed in. Signing out keeps needing a connection (allowing it offline is a product decision).
 **Acceptance Criteria:**
 - [ ] Offline sign-out with a queued rating: still signed in, told why, and the rating is sent after reconnecting.
-- [ ] A server failure keeps the data too, without blaming the connection.
-- [ ] A successful sign-out still clears every cache and the outbox.
+- [x] A server failure keeps the data too, without blaming the connection.
+- [x] A successful sign-out still clears every cache and the outbox.
 - [ ] The message is visible on web as well as on native.
 
 ### [TICKET-P9-012] Prove the Rate Limiters Actually Throttle
