@@ -1,5 +1,32 @@
 # TICKET-P9-014 Findings — Fix Unreliable Product Lookups
 
+## Reviewer verdict: **PASS** (with findings, none blocking)
+
+Reviewed independently at commit `214289b` on `agent/P9-014` (base `origin/main`), worktree
+`/home/claude/bread-sheet-agent-P9-014`. Every acceptance criterion was **executed**, not inferred:
+the retry/budget/`Retry-After`/404/403 behaviour against a real local HTTP server with real timers
+and real `undici`, the new user-facing copy and the title swap in a real browser (Playwright against
+Expo web), and every new test checked by mutating the production code to see it fail. Details,
+commands and raw output are in **§ Independent review (reviewer)** at the bottom of this file; the
+implementer's own notes below are unedited.
+
+Headline findings (full severity-ranked list in the review section):
+
+- **R1 (Medium, non-blocking, behaviour regression):** the per-attempt timeout dropped from 5 s to
+  4 s, so an Open Food Facts response that merely takes 4–5 s now **fails** (503 after 8 s) where
+  `origin/main` **succeeded** (measured: 4 516 ms success on `main` vs. `THREW
+  OpenFoodFactsUnavailableError after 8 002 ms` on this branch, same 4.5 s upstream).
+- **R2 (Medium-low, test gap):** nothing tests the title change — the screen's `expo-router` mock is
+  `Stack: { Screen: () => null }`, which discards the options the component passes, so deleting the
+  dynamic title (or every `<Stack.Screen>`) leaves the suite **9/9 green**. The criterion itself is
+  met: I verified it in a browser instead.
+- **R3/R4 (Low-medium, vacuous assertions):** the "respects the overall time budget" test still
+  passes with the budget check deleted, and the "does not hammer a 429" test still passes with the
+  2 s `Retry-After` cap raised to 10 minutes. Both behaviours are nonetheless correct — I verified
+  them against a real server.
+
+---
+
 **Role: implementer.** This is the backend/implementer's notes, not a reviewer verdict — no
 `PASS`/`BLOCKED` is claimed here. Branch `agent/P9-014` (cut from `origin/main`), worktree
 `/home/claude/bread-sheet-agent-P9-014`.
@@ -173,3 +200,272 @@ diff; recorded here rather than silently substituted.
    set confirms what Open Food Facts was actually doing during the original 5/11 failures. The new
    structured logging is what would let a future investigation (or a post-deploy CloudWatch check)
    confirm it.
+
+---
+
+# Independent review (reviewer)
+
+Commit `214289b`, branch `agent/P9-014`, base `origin/main`. I did not write any of the code under
+review and made no change to `server/` or `bread-sheet-app/` — all probing was done against
+throwaway copies under `/home/claude/bread-sheet-qa/p9014/` (a `tar`-copy of `server/` and of
+`bread-sheet-app/`, each with `node_modules` symlinked back). The worktree is clean apart from this
+document and the `FEATURES.md` checkboxes.
+
+## 1. Current state before the branch
+
+As described in the implementer's section above, and confirmed from
+`git diff origin/main...HEAD`: one `fetch` with a 5 s `AbortSignal.timeout`, no `User-Agent`, no
+retry, a bare `Error` for any non-ok/non-404 status (→ generic `500`, no `code`), and one generic
+copy string for every non-400/404/offline failure on the resolver screen.
+
+## 2. Test matrix actually run
+
+| # | Command (cwd) | Exit | Observed |
+|---|---|---|---|
+| T1 | `npm run typecheck` (`server/`) | 0 | clean |
+| T2 | `npm run lint` (`server/`) | 0 | clean |
+| T3 | `npm test` (`server/`) | 0 | `Test Files 47 passed | 5 skipped (52)`, `Tests 630 passed | 16 skipped (646)` |
+| T4 | `npx vitest run src/services/productService.test.ts` (`server/`) | 0 | `Tests 26 passed (26)` |
+| T5 | `npx vitest run src/controllers/productController.test.ts` (`server/`) | 0 | `Tests 32 passed (32)` |
+| T6 | `npx tsc --noEmit` (`bread-sheet-app/`) | 0 | clean |
+| T7 | `npx eslint .` (`bread-sheet-app/`) | 0 | 1 pre-existing warning in `lib/api.test.ts` (untouched file). `npm run lint` (`expo lint`) cannot run here: it calls `cdp.expo.dev`, which the sandbox proxy refuses with HTTP 403 — same gap the implementer recorded |
+| T8 | `npx jest` (`bread-sheet-app/`) | 0 | `Test Suites: 51 passed`, `Tests: 598 passed` |
+| T9 | `npx playwright test` against Expo web on **:8099** + a stub API on **:3999** (spec and config under `/home/claude/bread-sheet-qa/p9014/`, nothing written into the worktree) | 0 | 7 scenarios, all passing — see § 4 |
+| T10 | `MAESTRO_PREREQS_ONLY=1 node scripts/test-maestro.js` (`bread-sheet-app/`) | 2 | **Environment gap, not a code failure.** `ERROR: Android SDK not found.` Proved rather than inferred: `which maestro` → no output, `which adb` → no output, `ls /root/.maestro` → `No such file or directory`, `ANDROID_HOME` unset (only `/usr/bin/java` exists). The suite is *incidental* here — the diff touches the resolver screen the scan lands on, not camera code, and I exercised that landing in a browser instead (T9), including the `product-not-found` / `product-error` / `product-offline` `testID`s the Maestro flows assert on |
+
+The implementer's own table matches what I measured (26/26, 32/32, 630+16, 598, the single
+pre-existing eslint warning).
+
+## 3. Behaviour executed against a real HTTP server (real timers, real `undici`)
+
+`fetchFromOpenFoodFacts` hard-codes `https://world.openfoodfacts.org`, so the harness rewrites only
+the origin inside a `globalThis.fetch` wrapper around the real `fetch` — headers, `AbortSignal`,
+body streaming and socket pooling are all genuine. I deliberately did **not** call the real Open
+Food Facts API: the `User-Agent` under test names the project, and sending it to a third party is
+not mine to decide.
+
+| ID | Scenario | Result |
+|---|---|---|
+| A1 | Happy path | Server received `User-Agent: BreadSheet/1.0.0 (https://github.com/fabelhaft-io/bread-sheet)`; product returned. **Answers (a)/the UA criterion on the wire, not just in a mock** |
+| A2 | **Stalled body** — 200 + headers + `content-length: 200`, body never finished (an OFF/CDN outage shape) | `OpenFoodFactsUnavailableError` (`status 503`) after **8 002 ms**, 2 attempts. The per-attempt `AbortSignal.timeout` **does** cover `res.json()`, and the failure maps to 503, not 500 |
+| A3 | **HTML 200** (`<html>…502 Bad Gateway…`), i.e. invalid JSON | 2 attempts, 304 ms, `503 upstream_unavailable`. A JSON-parse failure is retried and ends as 503 — never a generic 500 |
+| A4 | 500 then 200 | One real retry, succeeded in 304 ms |
+| A5 | Connection accepted, no response ever, both attempts | `OpenFoodFactsUnavailableError` after **8 001 ms** — the ~8 s budget holds with real timers |
+| A6 | `429` + `Retry-After: 20` | Exactly **1** upstream request, no hammering |
+| A7 | `429` + `Retry-After: 1` then 200 | Honoured, retried, succeeded in 1 004 ms |
+| A8 | `403` | Exactly **1** upstream request |
+| A9 | `404` | `null`, 1 request (→ the add-product flow) |
+| A10 | **Socket leak check (b)** — 40 × 404 and 20 × 5xx lookups (2 attempts each) with 50 KB unread bodies | Server opened **2** connections for ~80 requests; `openConnections` ended at 2, `TCPSocketWrap` handles 3. No leak: `undici` reuses the connection even though the failed responses' bodies are never read or cancelled. Explicitly cancelling would still be tidier — see R7 |
+| B1 | 8 concurrent first lookups, each failing once then succeeding | All 8 resolved, 351 ms total — the retry is per-call, nothing is serialised, no module-level state **(h)** |
+| B2 | 2 concurrent lookups of the *same* new GTIN | 3 upstream requests. No in-flight dedupe (pre-existing); the controller's `P2002`-re-read still covers the DB race — unchanged by this diff |
+| C1 | **Upstream that simply takes 4.5 s** | This branch: `THREW OpenFoodFactsUnavailableError after 8 002 ms`, 2 upstream requests. `origin/main` (same harness, same server): `RESOLVED "Slow but real" after 4 516 ms`. → **R1** |
+
+### Logging (f) — what an operator actually sees
+
+Ran the real `logger` + `errorHandler` from the compiled `dist/` for one retry-exhausted lookup
+(`NODE_ENV=production`, the CloudWatch shape):
+
+```
+{"attempt":1,"durationMs":1200,"gtin":"4016548067272","level":"warn","message":"off:lookup failed","upstreamStatus":503,…}
+{"attempts":2,"code":"upstream_unavailable","elapsedMs":8001,"gtin":"4016548067272","level":"error","name":"OpenFoodFactsUnavailableError","status":503,…}   ← controller's logger.error(error): NO `message` field
+{"errorMessage":"Open Food Facts unavailable for GTIN … after 2 attempt(s) in 8001ms","errorName":"OpenFoodFactsUnavailableError","level":"error","message":"unhandled error in request","path":"/api/products/gtin/…","status":503,"stack":…}
+CLIENT BODY 503 {"message":"Something went wrong on our end. Please try again.","code":"upstream_unavailable"}
+```
+
+- **No secrets anywhere** — no `User-Agent` value, no keys, no tokens, no request body. The `gtin` is
+  the only identifier and it is the thing being diagnosed. ✅
+- A `403` **is** logged with its status (the `logger.warn` runs before the `403` break). ✅
+- Three lines per failed lookup, one of them (`logger.error(error)` in the controller) with **no
+  `message`** — in the dev printf format it literally prints `error undefined {…}`. And
+  `errorHandler` labels an expected, handled dependency failure `"unhandled error in request"`.
+  Both are **pre-existing** (`logger.error(error)` is in every controller; every `AppError` 5xx gets
+  the same label) and this ticket actually *improves* the middle line, since the new error class's
+  enumerable `gtin`/`attempts`/`elapsedMs`/`code` fields now show up where a plain `Error` showed
+  nothing. Recorded as R8, not as a regression.
+
+### Runtime `package.json` read in the Docker image (d)
+
+- `Dockerfile` does `WORKDIR /usr/src/app`, `COPY package*.json ./`, `COPY . .`, `RUN npm run build`
+  with `tsconfig.json` `outDir: ./dist`, `rootDir: ./src`. So the compiled module sits at
+  `/usr/src/app/dist/services/productService.js` and `join(__dirname, '../../package.json')` is
+  `/usr/src/app/package.json`. ✅
+- Proved rather than inferred: built the scratch copy with `tsc` and imported the **compiled**
+  module — `UA from dist build: BreadSheet/1.0.0 (https://github.com/fabelhaft-io/bread-sheet)`.
+- Failure mode: the read is top-level, synchronous and untried. With `package.json` renamed,
+  `import('dist/services/productService.js')` → `Error: ENOENT …`, and so does
+  `import('dist/app.js')` — i.e. a hard **startup crash**, not a per-lookup failure. The Dockerfile
+  makes that unreachable, so this is R6 (Low), not a blocker.
+
+## 4. Browser render (design pass + the UI criteria)
+
+Expo web started on **:8099** (`:8081` left alone), API pointed at a stub on **:3999**, guest
+sign-in against the already-running local Supabase on `:54321`. Reached the resolver the way a user
+does — Home "＋" → "Scan or enter a barcode" → type the code — because a hard `page.goto()` to
+`/product/gtin/...` bounces off the session layout's post-signin redirect.
+
+| Scenario | Rendered |
+|---|---|
+| `503 { code: upstream_unavailable }` | Header **"Product"**; body `The product database isn't answering right now. Please try again in a moment.` + `Try again`. No "Looking up…", no server message |
+| `503` whose body carries the raw internal message (`Open Food Facts unavailable for GTIN … after 2 attempt(s)`) | Raw message **not** rendered — `formatApiError`'s 5xx rule holds end to end **(i)** |
+| `429` from our own API | `You are doing that too often. Please try again in a moment.` — **does not** claim the product database is down ✅ |
+| `401` from our own API | `Your session has expired. Please sign in again.` — likewise ✅ |
+| `fetch` aborted (offline) | `product-offline`: 📴 "You're offline…" + the barcode. The offline copy still wins; the new 5xx copy never appears **(i)** |
+| `404` | `product-not-found`: 🤔 "Product not found", the barcode, "Sign up to help add it." + `Sign up` — the add-product/sign-up path is intact **(g)** |
+| in-flight | Header **"Looking up…"** + spinner, then **"Product"** once it lands — the swap works **both ways** in a real render |
+| error → `Try again` → success | Second call served a product; resolver replaced into `/product/<id>`, header "Product", product rendered. Title never sticks on "Looking up…" **(i)** |
+
+Screenshots: `/home/claude/bread-sheet-qa/p9014/shots/{resolving,503-error,429-error,404-not-found,offline,found-after-retry}.png`.
+
+**Design & usability** (proposals for the owner — none of these block the ticket):
+
+- **D1.** The `error` state is visually the odd one out. `not-found` and `offline` both get an emoji,
+  a bold title, the barcode echoed back and a clear action; the new OFF-outage state is one line of
+  small red text above a full-width button. Since this state is now the *designed* landing place for
+  an OFF outage, it would read better with the same shape — e.g. 🛰️ / "Can't reach the product
+  database", the sentence as the body line, the barcode echoed (so the user knows *which* scan
+  failed), then "Try again". It currently looks like an unstyled error rather than one of the three
+  deliberate outcomes.
+- **D2.** On a full outage the spinner now sits for **8 s** before anything appears (was ~5 s). A
+  bare `ActivityIndicator` with no text for 8 s reads as a hang. Consider a "Looking this up…" line
+  under the spinner, or showing the error as soon as the first attempt fails and retrying behind the
+  "Try again" the user can already see.
+- **D3.** The copy is attributed to "the product database", but it is shown for **every** 5xx this
+  route can produce, including a `500` from our own API (e.g. a Prisma failure in the create
+  transaction). It never blames the user and still advises a retry, so it is safe copy — but it can
+  be subtly wrong about whose fault it is. Branching on `err.code === 'upstream_unavailable'` would
+  fix it; the implementer explicitly considered and rejected that as extra surface area, which is a
+  reasonable call to leave with the owner.
+
+## 5. Are the new tests real? (mutation testing)
+
+Each mutation was applied to the **scratch** copy of `productService.ts` / the resolver screen and
+the relevant suites re-run. A mutation that leaves the suite green is a test that cannot fail on
+that production bug.
+
+| Mutation | Suite result | Verdict |
+|---|---|---|
+| Remove the `User-Agent` header | 1 failed | killed ✅ |
+| `OFF_MAX_ATTEMPTS = 1` (no retry) | 4 failed | killed ✅ |
+| Remove the `403 → break` | **58 passed** | **survived** — but harmless: with that line gone, a 403 still falls through to the catch-all `break` ("any other non-ok, non-404 status"), so the behaviour is identical and A8 confirms 1 request. The explicit break is redundant defence, not dead-wrong code |
+| `OFF_MAX_RETRY_AFTER_MS = 600_000` (honour any `Retry-After`) | **58 passed** | **survived → R4** |
+| Remove `if (remainingBudgetMs <= 0) break;` | **58 passed** | **survived → R3** |
+| `status = 500` instead of 503 | 2 failed (service + controller) | killed ✅ |
+| `code = undefined` | 2 failed | killed ✅ |
+| Remove the `logger.warn` | 1 failed | killed ✅ |
+| Remove the `404 → return null` fast path | 1 failed | killed ✅ |
+| App: revert the error copy to the old string | 1 failed | killed ✅ |
+| App: pin `title` to `'Looking up…'` | **9 passed** | **survived → R2** |
+| App: delete all four `<Stack.Screen options={{ title }} />` | **9 passed** | **survived → R2** |
+
+No new test was found to be of the "mock freezes the state the code mutates" kind on the backend
+side; the frontend `Stack: { Screen: () => null }` mock **is** exactly that pattern (R2).
+
+## 6. Findings, severity-ranked
+
+**R1 — Medium (behaviour regression, non-blocking).** `OFF_ATTEMPT_TIMEOUT_MS = 4_000` makes every
+single attempt *shorter* than the 5 s single attempt it replaced, and the 8 s budget leaves the
+retry only `8000 − 4000 − 300 = 3700 ms`. So for upstream latency in roughly **(4 s, 5 s]** the
+change converts a success into a failure, and takes 8 s to do it. Measured, same 4.5 s server:
+`origin/main` → resolved in 4 516 ms; this branch → `503` after 8 002 ms with 2 upstream requests.
+The observed production failures came back in ≲2.5 s, so "slow" is not the diagnosed shape and this
+is unlikely to be a net loss — but it is a real new failure mode, and "consistently slow rather than
+consistently erroring" is one of the implementer's own listed uncertainties. *Suggested fix (one
+line each):* keep the **first** attempt at the previous 5 s and give the retry whatever of the 8 s
+budget remains (`≈2.7 s`), so the branch is strictly no worse than `main` on every latency band
+while still honouring the ~8 s cap.
+
+**R2 — Medium-low (test gap).** No test covers the title criterion. The screen's `expo-router` mock
+(`Stack: { Screen: () => null }`) throws away the `options` the component passes, which is the only
+observable effect the component has on the title; pinning `title` to `'Looking up…'` or deleting all
+four `<Stack.Screen>` elements leaves the suite 9/9 green. The criterion itself **is** met — I
+verified both directions in a real browser — but it is unprotected against regression. *Suggested
+fix:* make the mock a `jest.fn()` that records its props and assert `title === 'Product'` on an
+error render and `'Looking up…'` while resolving.
+
+**R3 — Low-medium (vacuous assertion).** `respects the overall time budget — abandons the retry
+rather than sleeping past it` still passes with `if (remainingBudgetMs <= 0) break;` deleted. The
+reason is subtle: without the guard, attempt 2 computes a *negative* `attemptTimeoutMs`, and
+`AbortSignal.timeout(-200)` throws `RangeError: The value of "delay" is out of range` **inside the
+try**, so `fetch` is still never called and `toHaveBeenCalledTimes(1)` still holds. The real budget
+enforcement is the `Math.min(OFF_ATTEMPT_TIMEOUT_MS, remainingBudgetMs)` clamp, which this test does
+not exercise at all; I verified the 8 s cap with real timers instead (A2/A5). *Suggested fix:* assert
+on observed elapsed time, or on the `AbortSignal.timeout` delay passed per attempt.
+
+**R4 — Low (vacuous assertion).** `does not hammer a 429 whose Retry-After exceeds the small cap`
+still passes with `OFF_MAX_RETRY_AFTER_MS` raised to 10 minutes, because `Retry-After: 20` is also
+rejected by the *budget* check (`20 000 > 8 000 − elapsed`). Nothing covers the band the cap actually
+governs (a `Retry-After` of 3–7 s, which fits the budget but is not "small"). Behaviour is correct;
+the assertion just isn't testing the thing it names. *Suggested fix:* add a `Retry-After: 3` case
+asserting a single attempt.
+
+**R5 — Low (log/message accuracy).** `attempt += 1` happens *before* the budget check, so when the
+loop exits on `remainingBudgetMs <= 0` the thrown error reports one more attempt than the number of
+requests actually made (`"after 2 attempt(s)"` for a single request — visible in the budget unit
+test). Also, the skipped attempt is never logged, so the warn lines and the final message can
+disagree. Move the increment below the budget check.
+
+**R6 — Low (startup fragility).** `readFileSync(join(__dirname, '../../package.json'))` runs at
+module load with no `try`/`catch`, and the import chain is static (`server.ts → app.ts → routes →
+productController → productService`), so an unreadable `package.json` is a hard startup crash rather
+than a degraded `User-Agent`. Verified: renaming the file makes `import('dist/app.js')` throw
+`ENOENT`. The Dockerfile copies it to exactly the path that is resolved, so this is theoretical
+today — but the `?? '0.0.0'` fallback suggests the intent was tolerance, and a `try`/`catch` around
+the read would deliver it.
+
+**R7 — Low (hygiene).** The bodies of failed responses (404, 403, 429, 5xx, and the catch-all) are
+never read or cancelled. Measured: no socket leak — `undici` served ~80 such requests over 2
+connections (A10) — so this is not a defect, but `void res.body?.cancel()` on the non-ok paths would
+make the intent explicit and remove the dependency on `undici`'s current behaviour.
+
+**R8 — Low (pre-existing noise, now more visible).** One failed lookup emits three log lines: a
+`warn` per attempt, the controller's `logger.error(error)` (which produces a record with **no
+`message`** — `error undefined {…}` in dev), and `errorHandler`'s `"unhandled error in request"` for
+what is an expected, handled dependency failure. Both the message-less line and the misleading label
+predate this ticket and affect every controller; worth a separate clean-up ticket rather than this
+one.
+
+**R9 — Low (documentation).** `docs/architecture/backend.md` says "Every failed attempt **(and the
+final exhaustion)** logs a structured `logger.warn('off:lookup failed', …)`". There is no separate
+log line for the exhaustion — the final throw is only recorded by the controller/`errorHandler`.
+Every other documented claim I checked holds: the ≤ 8 s budget, "never on 404/403", the small
+`Retry-After` rule, `503 { code: 'upstream_unavailable' }`, "no secrets, no User-Agent value", the
+unchanged `null`-on-404 contract, the Bruno error list, and both `CLAUDE.md` and
+`docs/architecture/frontend.md`'s description of the title swap (verified in a browser).
+
+**R10 — Informational.** Anything thrown inside the `try` is retried, including a `SyntaxError` from
+`res.json()` on a non-JSON body. That is a sensible reading of "network error" (an HTML error page
+from a CDN *is* an outage) and it is bounded, but it is wider than the ticket's wording, and the log
+line for that case carries no `upstreamStatus` — only `errorName`/`errorMessage`. Worth one sentence
+in `backend.md` so the CloudWatch reader knows what an HTML-200 outage looks like.
+
+**R11 — Informational.** The retry delay is a fixed 300 ms with no jitter, and there is no in-flight
+dedupe, so a popular new barcode scanned concurrently now sends up to 2× the OFF requests (B2: 3
+upstream requests for 2 concurrent lookups). Fine at this traffic level; relevant if OFF ever
+rate-limits us.
+
+## 7. Acceptance criteria — how each was verified
+
+| Criterion | Verified by | Result |
+|---|---|---|
+| `User-Agent` on every request | A1 (header observed on the wire) + unit test (mutation-killed) | ✅ |
+| Network error/timeout or 5xx → exactly one retry, then succeeds | A4 (real), network-error + 5xx unit tests with fake timers (mutation-killed by `OFF_MAX_ATTEMPTS = 1`) | ✅ |
+| `404`/`403` never retried | A8, A9 (real, 1 request each) + unit tests | ✅ |
+| `429` `Retry-After` honoured only when small and in budget; ≤ ~8 s end to end | A6, A7, A2, A5 (8 002 / 8 001 ms with real timers) | ✅ (caveat R4 on the unit test) |
+| Retry exhausted → `503 { code: 'upstream_unavailable' }`, never a 500, never the raw message | Controller test + the real `errorHandler` run (`CLIENT BODY 503 …`) + browser (raw message never rendered) | ✅ |
+| Structured warning per failed attempt (status, attempt, duration, gtin, no secrets) | Real log output above; mutation-killed | ✅ |
+| Resolver error copy via `formatApiError`'s 5xx rule; title no longer "Looking up…" | Browser render, both directions, plus 429/401/offline/404 controls | ✅ (untested in the suite — R2) |
+| `npm run typecheck`, `npm test` in both packages | T1–T8 | ✅ |
+
+## 8. Open questions for the owner
+
+1. **R1's trade-off.** Is a 4 s per-attempt ceiling the intended behaviour, given it is below the 5 s
+   that shipped? If OFF's slow tail matters more than its error rate, the first attempt should keep
+   5 s and the retry take the remainder of the 8 s budget.
+2. **Root cause is still unconfirmed** (as the ticket itself says). The new `off:lookup failed` lines
+   are what will settle it — worth a deliberate CloudWatch check after the next `dev` deploy, since
+   if the real cause is an HTML-200 or a 403 content block, this change mitigates but does not fix
+   it.
+3. **"Unknown Product"** on an empty OFF `product_name` is still persisted as a `VERIFIED` product
+   (explicitly out of scope here). Agreed it deserves its own ticket.
+4. **D1/D2/D3** above — the error state's visual shape, the 8 s silent spinner, and whether the
+   "product database" wording should be scoped to `code === 'upstream_unavailable'`.

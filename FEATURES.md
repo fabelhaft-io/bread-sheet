@@ -1794,21 +1794,21 @@ this product" path for an unknown barcode.
 - No other UI changes, and no change to the existing "empty OFF product name → persisted as `Unknown
   Product`" behaviour — that's a known, documented open question, not something this ticket fixes.
 **Acceptance Criteria:**
-- [ ] `fetchFromOpenFoodFacts` sends the `BreadSheet/<version> (https://github.com/fabelhaft-io/bread-sheet)`
+- [x] `fetchFromOpenFoodFacts` sends the `BreadSheet/<version> (https://github.com/fabelhaft-io/bread-sheet)`
       User-Agent on every request.
-- [ ] A network error/timeout or 5xx triggers exactly one retry, then succeeds if the retried request
+- [x] A network error/timeout or 5xx triggers exactly one retry, then succeeds if the retried request
       succeeds (verified with a test using fake timers).
-- [ ] A `404` or `403` from Open Food Facts is never retried.
-- [ ] A `429`'s `Retry-After` is honoured only when small and within the remaining budget; otherwise the
+- [x] A `404` or `403` from Open Food Facts is never retried.
+- [x] A `429`'s `Retry-After` is honoured only when small and within the remaining budget; otherwise the
       lookup fails without hammering OFF again. The total retry budget never exceeds ~8 s end to end.
-- [ ] Exhausting the retry answers `503 { code: 'upstream_unavailable' }` (or `502`, matching the
+- [x] Exhausting the retry answers `503 { code: 'upstream_unavailable' }` (or `502`, matching the
       existing convention) — never a generic `500` and never the raw upstream message.
-- [ ] A structured warning is logged for each failed attempt, naming the upstream status, attempt number,
+- [x] A structured warning is logged for each failed attempt, naming the upstream status, attempt number,
       duration and gtin, with no secrets.
-- [ ] The GTIN resolver's error state shows the new plain copy for this failure (verified via
+- [x] The GTIN resolver's error state shows the new plain copy for this failure (verified via
       `lib/format-error.ts`'s existing 5xx rule — the raw server message is never rendered) and the
       screen's title is no longer "Looking up…" once on that state.
-- [ ] `npm run typecheck`, `npm test` pass in both `server/` and `bread-sheet-app/`.
+- [x] `npm run typecheck`, `npm test` pass in both `server/` and `bread-sheet-app/`.
 
 ### [TICKET-P9-012] Prove the Rate Limiters Actually Throttle
 **Goal:** "Rate-limited" in an acceptance criterion means a test saw a `429`, not that a middleware is
