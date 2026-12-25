@@ -32,13 +32,22 @@ describe('requireGroupMember', () => {
       userId: 'caller-1',
       groupId: 'g1',
       role: 'MEMBER',
+      autoShare: 'NONE',
+      autoShareCategories: [],
     });
     const res = await request(app).get('/groups/g1');
     expect(res.status).toBe(200);
-    expect(res.body.membership).toEqual({ id: 'm1', userId: 'caller-1', groupId: 'g1', role: 'MEMBER' });
+    expect(res.body.membership).toEqual({
+      id: 'm1',
+      userId: 'caller-1',
+      groupId: 'g1',
+      role: 'MEMBER',
+      autoShare: 'NONE',
+      autoShareCategories: [],
+    });
     expect(mockFindUnique).toHaveBeenCalledWith({
       where: { userId_groupId: { userId: 'caller-1', groupId: 'g1' } },
-      select: { id: true, userId: true, groupId: true, role: true },
+      select: { id: true, userId: true, groupId: true, role: true, autoShare: true, autoShareCategories: true },
     });
   });
 

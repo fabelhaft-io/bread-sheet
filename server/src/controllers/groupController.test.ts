@@ -118,6 +118,8 @@ describe('POST /api/groups', () => {
       memberCount: 1,
       myRole: 'ADMIN',
       code: 'ABCD2345',
+      autoShare: 'NONE',
+      autoShareCategories: [],
     });
     const res = await request(app)
       .post('/api/groups')
@@ -131,8 +133,35 @@ describe('POST /api/groups', () => {
       createdAt: new Date('2026-01-01').toISOString(),
       memberCount: 1,
       myRole: 'ADMIN',
+      autoShare: 'NONE',
+      autoShareCategories: [],
     });
-    expect(mockCreateGroup).toHaveBeenCalledWith('user-1', 'Household');
+    expect(mockCreateGroup).toHaveBeenCalledWith('user-1', 'Household', {
+      autoShare: 'NONE',
+      autoShareCategories: [],
+    });
+  });
+
+  it('passes the founder\'s own share settings through to the service', async () => {
+    mockCreateGroup.mockResolvedValue({
+      id: GROUP_ID,
+      name: 'Household',
+      createdAt: new Date('2026-01-01'),
+      memberCount: 1,
+      myRole: 'ADMIN',
+      code: 'ABCD2345',
+      autoShare: 'ALL',
+      autoShareCategories: [],
+    });
+    const res = await request(app)
+      .post('/api/groups')
+      .set('Authorization', 'Bearer token')
+      .send({ name: 'Household', autoShare: 'ALL' });
+    expect(res.status).toBe(201);
+    expect(mockCreateGroup).toHaveBeenCalledWith('user-1', 'Household', {
+      autoShare: 'ALL',
+      autoShareCategories: [],
+    });
   });
 
   it('403s an anonymous caller', async () => {
@@ -149,7 +178,17 @@ describe('POST /api/groups', () => {
     const res = await request(app)
       .post('/api/groups')
       .set('Authorization', 'Bearer token')
-      .send({ name: 'Household', autoShare: 'ALL' });
+      .send({ name: 'Household', ownerEmail: 'a@b.com' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_field');
+    expect(mockCreateGroup).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 invalid_field for an invalid autoShare value', async () => {
+    const res = await request(app)
+      .post('/api/groups')
+      .set('Authorization', 'Bearer token')
+      .send({ name: 'Household', autoShare: 'EVERYONE' });
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('invalid_field');
     expect(mockCreateGroup).not.toHaveBeenCalled();
@@ -205,13 +244,19 @@ describe('GET /api/groups/:id', () => {
       memberCount: 1,
       myRole: 'ADMIN',
       code: 'ABCD2345',
+      autoShare: 'NONE',
+      autoShareCategories: [],
       members: [{ userId: 'user-1', username: 'Jano', role: 'ADMIN', joinedAt: new Date('2026-01-01') }],
     });
     const res = await request(app).get(`/api/groups/${GROUP_ID}`).set('Authorization', 'Bearer token');
     expect(res.status).toBe(200);
     expect(res.body.code).toBe('ABCD2345');
     expect(res.body.members).toHaveLength(1);
-    expect(mockGetGroupDetail).toHaveBeenCalledWith(GROUP_ID, 'ADMIN');
+    expect(mockGetGroupDetail).toHaveBeenCalledWith(GROUP_ID, {
+      ...groupSession.membership,
+      role: 'ADMIN',
+      groupId: GROUP_ID,
+    });
   });
 
   it('omits the invite code for a plain MEMBER caller', async () => {
@@ -222,6 +267,8 @@ describe('GET /api/groups/:id', () => {
       memberCount: 2,
       myRole: 'MEMBER',
       code: null,
+      autoShare: 'NONE',
+      autoShareCategories: [],
       members: [],
     });
     const res = await request(app).get(`/api/groups/${GROUP_ID}`).set('Authorization', 'Bearer token');
@@ -229,7 +276,10 @@ describe('GET /api/groups/:id', () => {
     // fix-cycle-1 — omitted entirely, not sent as `code: null` (same
     // convention as `serializeProduct`'s `submittedByUserId`).
     expect(res.body).not.toHaveProperty('code');
-    expect(mockGetGroupDetail).toHaveBeenCalledWith(GROUP_ID, 'MEMBER');
+    expect(mockGetGroupDetail).toHaveBeenCalledWith(GROUP_ID, {
+      ...groupSession.membership,
+      groupId: GROUP_ID,
+    });
   });
 
   // fix-cycle-1 F6 — a group deleted between the guard's lookup and this

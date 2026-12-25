@@ -1,0 +1,32 @@
+meta {
+  name: Unshare rating
+  type: http
+  seq: 13
+}
+
+delete {
+  url: {{baseUrl}}/api/groups/{{groupId}}/shares/{{ratingId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+docs {
+  TICKET-P6-002 Slice C — stop sharing one of MY OWN ratings with this group. Member-guarded.
+  Run Create or update rating first to populate `ratingId`.
+
+  Idempotent — unsharing a rating that was never shared (or already unshared) with this group is
+  still a clean `204`, not an error (DELETE semantics, same as every other delete route in this API).
+  A LATER re-rate of the same product never resurrects this share — auto-share is evaluated only
+  when a rating is first CREATED, never on an update (see Create or update rating's doc).
+
+  Response:
+  - 204 No Content — unshared (or already wasn't shared).
+  - 400 `{ code: 'invalid_rating_id' }` — `:ratingId` is not a UUID.
+  - 403 `{ code: 'not_a_group_member', message }` — not a member of this group (or it doesn't exist).
+  - 404 `{ code: 'rating_not_found', message }` — the rating id is unknown, or belongs to another
+    user — the SAME body either way, so ids can't be probed.
+}

@@ -1,14 +1,12 @@
 import prisma from '../db.js';
 import { Prisma } from '../generated/prisma_client/client.js';
-import { GroupRole } from '../generated/prisma_client/enums.js';
+import { GroupAutoShare, GroupRole } from '../generated/prisma_client/enums.js';
 import { MAX_GROUPS_PER_USER, MAX_MEMBERS_PER_GROUP } from '../constants/groupConfig.js';
 import { generateInviteCode, normalizeInviteCode } from './inviteCode.js';
+import { assertOwnCategoryIds } from './autoShareValidation.js';
+import type { ShareSettingsInput } from '../validators/shareValidator.js';
 
 /**
- * TICKET-P6-002 Slice A — group membership. Sharing (`RatingShare`,
- * `autoShare`, share-settings, bulk shares, activity, the ratings-summary
- * endpoint) is Slice C and lives nowhere in this file.
- *
  * **Concurrency strategy.** Every mutation that must respect a cross-row
  * invariant (the 20-groups-per-user cap, the 100-members-per-group cap, "the
  * last admin can't leave/be demoted") runs inside a transaction that first
@@ -153,6 +151,8 @@ export interface GroupSummary {
   createdAt: Date;
   memberCount: number;
   myRole: GroupRole;
+  autoShare: GroupAutoShare;
+  autoShareCategories: string[];
 }
 
 export interface GroupMemberView {
@@ -187,8 +187,16 @@ async function lockUserGroupQuota(tx: Prisma.TransactionClient, userId: string):
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(1, hashtext(${userId}))`;
 }
 
-/** Domain 2 — serialises every membership mutation on one group. */
-async function lockGroupMembership(tx: Prisma.TransactionClient, groupId: string): Promise<void> {
+/**
+ * Domain 2 — serialises every membership mutation on one group. Exported
+ * (Slice A kept it private) so `shareService.ts`'s own writes
+ * (share-settings, bulk share, unshare) can join the SAME lock domain as
+ * every membership mutation above — a kick/leave racing one of those writes
+ * is then fully serialised against it, which is what makes
+ * `assertActingMember` below race-safe for the same fix-cycle-1-F1 reason
+ * `assertActingAdmin` already is.
+ */
+export async function lockGroupMembership(tx: Prisma.TransactionClient, groupId: string): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(2, hashtext(${groupId}))`;
 }
 
@@ -217,6 +225,21 @@ async function assertActingAdmin(
   });
   if (!actor || actor.role !== GroupRole.ADMIN) {
     throw new NotGroupAdminError();
+  }
+}
+
+// Recheck after taking the group advisory lock: the router guard may be stale.
+export async function assertActingMember(
+  tx: Prisma.TransactionClient,
+  groupId: string,
+  actingUserId: string,
+): Promise<void> {
+  const actor = await tx.groupMember.findUnique({
+    where: { userId_groupId: { userId: actingUserId, groupId } },
+    select: { id: true },
+  });
+  if (!actor) {
+    throw new NotGroupMemberError();
   }
 }
 
@@ -256,8 +279,18 @@ async function runWithFreshCodePerAttempt<T>(
  * `runWithFreshCodePerAttempt`), including the cap check, which is cheap and
  * correct to redo.
  */
-export async function createGroup(userId: string, name: string): Promise<CreatedGroup> {
+const DEFAULT_SHARE_SETTINGS: ShareSettingsInput = {
+  autoShare: GroupAutoShare.NONE,
+  autoShareCategories: [],
+};
+
+export async function createGroup(
+  userId: string,
+  name: string,
+  shareSettings: ShareSettingsInput = DEFAULT_SHARE_SETTINGS,
+): Promise<CreatedGroup> {
   await assertHasUsername(prisma, userId);
+  await assertOwnCategoryIds(prisma, userId, shareSettings.autoShareCategories);
 
   return runWithFreshCodePerAttempt(async (tx, code) => {
     await lockUserGroupQuota(tx, userId);
@@ -268,7 +301,15 @@ export async function createGroup(userId: string, name: string): Promise<Created
     }
 
     const group = await tx.group.create({ data: { name, code, createdByUserId: userId } });
-    await tx.groupMember.create({ data: { userId, groupId: group.id, role: GroupRole.ADMIN } });
+    await tx.groupMember.create({
+      data: {
+        userId,
+        groupId: group.id,
+        role: GroupRole.ADMIN,
+        autoShare: shareSettings.autoShare,
+        autoShareCategories: shareSettings.autoShareCategories,
+      },
+    });
 
     return {
       id: group.id,
@@ -276,12 +317,14 @@ export async function createGroup(userId: string, name: string): Promise<Created
       createdAt: group.createdAt,
       memberCount: 1,
       myRole: GroupRole.ADMIN,
+      autoShare: shareSettings.autoShare,
+      autoShareCategories: shareSettings.autoShareCategories,
       code: group.code,
     };
   });
 }
 
-/** GET /api/groups — every group the caller belongs to, with member count and own role. */
+/** GET /api/groups — every group the caller belongs to, with member count, own role and own share settings. */
 export async function listMyGroups(userId: string): Promise<GroupSummary[]> {
   const memberships = await prisma.groupMember.findMany({
     where: { userId },
@@ -295,17 +338,16 @@ export async function listMyGroups(userId: string): Promise<GroupSummary[]> {
     createdAt: m.group.createdAt,
     memberCount: m.group._count.members,
     myRole: m.role,
+    autoShare: m.autoShare,
+    autoShareCategories: m.autoShareCategories,
   }));
 }
 
-/**
- * GET /api/groups/:id. Caller must already be a confirmed member (the
- * `requireGroupMember` router guard runs first) — `callerRole` is what that
- * guard looked up, reused here rather than re-queried. `code` is included
- * only for an ADMIN caller; member names are returned because this is
- * already a fellow-member-only read.
- */
-export async function getGroupDetail(groupId: string, callerRole: GroupRole): Promise<GroupDetail> {
+// Reuse the membership row from the router guard. Only admins get the invite code.
+export async function getGroupDetail(
+  groupId: string,
+  callerMembership: Pick<GroupMembershipRowForDetail, 'role' | 'autoShare' | 'autoShareCategories'>,
+): Promise<GroupDetail> {
   const group = await prisma.group.findUnique({
     where: { id: groupId },
     include: {
@@ -330,8 +372,10 @@ export async function getGroupDetail(groupId: string, callerRole: GroupRole): Pr
     name: group.name,
     createdAt: group.createdAt,
     memberCount: group.members.length,
-    myRole: callerRole,
-    code: callerRole === GroupRole.ADMIN ? group.code : null,
+    myRole: callerMembership.role,
+    autoShare: callerMembership.autoShare,
+    autoShareCategories: callerMembership.autoShareCategories,
+    code: callerMembership.role === GroupRole.ADMIN ? group.code : null,
     members: group.members.map((m) => ({
       userId: m.userId,
       username: m.user.username,
@@ -339,6 +383,13 @@ export async function getGroupDetail(groupId: string, callerRole: GroupRole): Pr
       joinedAt: m.joinedAt,
     })),
   };
+}
+
+/** The subset of `GroupMembershipRow` (`middlewares/groupAuth.ts`) `getGroupDetail` needs. */
+export interface GroupMembershipRowForDetail {
+  role: GroupRole;
+  autoShare: GroupAutoShare;
+  autoShareCategories: string[];
 }
 
 /**
@@ -352,6 +403,11 @@ export async function renameGroup(groupId: string, actingUserId: string, name: s
     await lockGroupMembership(tx, groupId);
     await assertActingAdmin(tx, groupId, actingUserId);
 
+    const actor = await tx.groupMember.findUniqueOrThrow({
+      where: { userId_groupId: { userId: actingUserId, groupId } },
+      select: { autoShare: true, autoShareCategories: true },
+    });
+
     const group = await tx.group.update({
       where: { id: groupId },
       data: { name },
@@ -363,6 +419,8 @@ export async function renameGroup(groupId: string, actingUserId: string, name: s
       createdAt: group.createdAt,
       memberCount: group._count.members,
       myRole: GroupRole.ADMIN,
+      autoShare: actor.autoShare,
+      autoShareCategories: actor.autoShareCategories,
     };
   });
 }
@@ -428,6 +486,8 @@ export async function joinGroup(userId: string, rawCode: string): Promise<GroupS
       createdAt: group.createdAt,
       memberCount: memberCount + 1,
       myRole: GroupRole.MEMBER,
+      autoShare: GroupAutoShare.NONE,
+      autoShareCategories: [],
     };
   });
 }
@@ -440,14 +500,6 @@ async function lockedAdminIds(tx: Prisma.TransactionClient, groupId: string): Pr
   return rows.map((r) => r.id);
 }
 
-/**
- * DELETE /api/groups/:id/members/me. The last ADMIN of a group with other
- * members cannot leave (`409`) until they promote someone; the last member
- * overall leaving deletes the group. Race-safe: `lockGroupMembership` is
- * taken before anything is read, so two concurrent leave attempts on the
- * same group (e.g. the only two members both leaving at once) are fully
- * serialised.
- */
 export async function leaveGroup(groupId: string, userId: string): Promise<{ groupDeleted: boolean }> {
   return prisma.$transaction(async (tx) => {
     await lockGroupMembership(tx, groupId);
@@ -459,42 +511,29 @@ export async function leaveGroup(groupId: string, userId: string): Promise<{ gro
       throw new MemberNotFoundError();
     }
 
-    if (membership.role === GroupRole.ADMIN) {
-      const adminIds = await lockedAdminIds(tx, groupId);
-      if (adminIds.length <= 1) {
-        const totalMembers = await tx.groupMember.count({ where: { groupId } });
-        if (totalMembers > 1) {
-          throw new LastAdminError(
-            'You are the last admin. Promote another member to admin before leaving.',
-          );
-        }
-        // Sole admin, sole member: leaving removes the group entirely.
-        await tx.group.delete({ where: { id: groupId } });
-        return { groupDeleted: true };
-      }
-    }
-
-    await tx.groupMember.delete({ where: { id: membership.id } });
-    const remaining = await tx.groupMember.count({ where: { groupId } });
-    if (remaining === 0) {
+    if (await tx.groupMember.count({ where: { groupId } }) === 1) {
+      // Cascade without taking a membership row lock before the group row lock.
       await tx.group.delete({ where: { id: groupId } });
       return { groupDeleted: true };
     }
+
+    // The group advisory lock already serializes changes to its admin roster.
+    if (
+      membership.role === GroupRole.ADMIN &&
+      (await tx.groupMember.count({ where: { groupId, role: GroupRole.ADMIN } })) <= 1
+    ) {
+      throw new LastAdminError('You are the last admin. Promote another member to admin before leaving.');
+    }
+
+    await tx.groupMember.delete({ where: { id: membership.id } });
+    // Start share cleanup after waiting for any in-flight auto-share insert.
+    await tx.ratingShare.deleteMany({ where: { groupId, rating: { userId } } });
     return { groupDeleted: false };
   });
 }
 
-/**
- * DELETE /api/groups/:id/members/:userId. Kicking yourself is refused
- * outright (use leave) before any lock is taken — it is a shape error, not a
- * state one. `assertActingAdmin` (fix-cycle-1 F1) re-reads the ACTOR's own
- * role after the lock, since the router guard's check predates it; once
- * that holds, the self-kick refusal above is what keeps kicking from EVER
- * reducing the admin count to zero (the actor, confirmed still an ADMIN,
- * can never be the target), so no separate last-admin check is needed here
- * the way `changeMemberRole`/`leaveGroup` need one.
- */
 export async function kickMember(groupId: string, actingAdminUserId: string, targetUserId: string): Promise<void> {
+  // Disallow self-kicks so this cannot remove the last admin.
   if (actingAdminUserId === targetUserId) {
     throw new CannotKickSelfError();
   }
@@ -508,7 +547,9 @@ export async function kickMember(groupId: string, actingAdminUserId: string, tar
     if (!target) {
       throw new MemberNotFoundError();
     }
+    // Wait for any in-flight auto-share before cleaning up shares.
     await tx.groupMember.delete({ where: { id: target.id } });
+    await tx.ratingShare.deleteMany({ where: { groupId, rating: { userId: targetUserId } } });
   });
 }
 

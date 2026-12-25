@@ -6,11 +6,31 @@ import {
   validateGroupRename,
   validateGroupRoleChange,
 } from './groupValidator.js';
+import { ShareValidationError } from './shareValidator.js';
 
 describe('validateGroupCreate / validateGroupRename', () => {
-  it('trims and accepts a valid name', () => {
-    expect(validateGroupCreate({ name: '  Household  ' })).toEqual({ name: 'Household' });
+  it('trims and accepts a valid name, defaulting share settings to NONE/[]', () => {
+    expect(validateGroupCreate({ name: '  Household  ' })).toEqual({
+      name: 'Household',
+      autoShare: 'NONE',
+      autoShareCategories: [],
+    });
     expect(validateGroupRename({ name: '  Household  ' })).toEqual({ name: 'Household' });
+  });
+
+  // TICKET-P6-002 Slice C — `autoShare`/`autoShareCategories` are now
+  // accepted on create (the founder's own share settings for the group
+  // they're about to make), delegated to `shareValidator.ts`.
+  it('accepts the founder\'s own share settings on create', () => {
+    expect(
+      validateGroupCreate({ name: 'Household', autoShare: 'ALL' }),
+    ).toEqual({ name: 'Household', autoShare: 'ALL', autoShareCategories: [] });
+  });
+
+  it('still rejects an invalid autoShare value on create', () => {
+    expect(() => validateGroupCreate({ name: 'Household', autoShare: 'EVERYTHING' })).toThrow(
+      ShareValidationError,
+    );
   });
 
   it('accepts exactly 40 raw characters', () => {
@@ -36,13 +56,10 @@ describe('validateGroupCreate / validateGroupRename', () => {
     expect(() => validateGroupCreate({ name: 42 })).toThrow(GroupValidationError);
   });
 
-  it('rejects an unknown field (Slice C fields are not silently dropped)', () => {
-    expect(() => validateGroupCreate({ name: 'Household', autoShare: 'ALL' })).toThrow(
+  it('rejects a truly unknown field (not silently dropped)', () => {
+    expect(() => validateGroupCreate({ name: 'Household', ownerEmail: 'a@b.com' })).toThrow(
       GroupValidationError,
     );
-    expect(() =>
-      validateGroupCreate({ name: 'Household', autoShareCategories: ['wine'] }),
-    ).toThrow(GroupValidationError);
   });
 
   it('rejects a missing body', () => {
