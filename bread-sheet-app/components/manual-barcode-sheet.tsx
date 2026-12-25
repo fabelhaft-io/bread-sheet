@@ -96,8 +96,6 @@ function SheetBody({
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme];
   const router = useRouter();
-  // TICKET-P9-017 — centred dialog (max 480dp) from `medium` up, instead of a
-  // bottom sheet. A style override only; the tree is identical at every size.
   const dialogStyle = useSheetDialogStyle();
 
   const [value, setValue] = useState(() => sanitizeBarcodeInput(initialValue));

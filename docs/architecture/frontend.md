@@ -914,159 +914,40 @@ nothing is queued, and the user is told to retry once reconnected.
 
 ## Responsive Layouts — Foldables and Tablets (TICKET-P9-017)
 
-The app uses the extra width it's given — a folding phone unfolded, a tablet, a wide browser window
-— instead of stretching the same single-column phone layout edge to edge. Layout is driven by
-**window width in dp**, never device type or split-screen count (neither can be queried reliably):
+`hooks/use-window-class.ts` classifies the live window width in dp: compact below
+600, medium from 600 to 839, and expanded from 840. Split-screen and fold/unfold
+use the same classification; no device detection is needed.
 
-| Class | Width | Navigation | Grids | Forms | Sheets |
-|---|---|---|---|---|---|
-| compact | < 600dp | bottom tabs | 1 column | full width | full-width bottom sheet |
-| medium | 600–839dp | side rail | 2 columns | centred, capped 560dp | centred dialog, capped 480dp |
-| expanded | ≥ 840dp | side rail | 3 columns | centred, capped 560dp | centred dialog, capped 480dp |
+- **Navigation:** Compact keeps the bottom bar. Medium and expanded use a left
+  rail. Pair Material with below-icon labels to avoid the default 360 dp drawer.
+- **Content:** `CenteredColumn` caps forms at 560 dp. Home, Groups, custom-product
+  search, product detail, group detail and Profile use `GRID_CONTENT_MAX_WIDTH`
+  (900 dp) for their main content.
+- **Grids:** `ResponsiveGrid` measures the space left after the rail and page
+  gutters. It fits up to three columns with at least 280 dp per card when there
+  is more than one column, plus equal horizontal and vertical gaps. Cards retain
+  their keys across reorders and resizing.
+- **Sheets:** The add-choice, category and manual barcode sheets keep their tree
+  and apply `useSheetDialogStyle` for centred dialogs at medium and expanded.
+  The dialog is capped at 480 dp with space around it for the backdrop.
 
-`app.json` keeps `"orientation": "portrait"` — this ticket is about layout at a given window size,
-never rotation, and table-top/hinge postures are explicitly out of scope.
+**Product detail.** The photo/details and rating form stay stacked until the
+measured content fits two columns, each wide enough for the 372 dp stepper plus
+rating padding. The layout then switches styles without remounting the form.
 
-### The hook — `hooks/use-window-class.ts`
+**Group detail.** At 840 dp the invite code and leave/delete actions move from
+list slots into a sibling panel. Those blocks have no local state; the rename
+input stays in the list header and native confirmations are independent of the
+layout. Crossing the boundary does not discard a draft or an open confirmation.
 
-`useWindowClass()` derives everything off `useWindowDimensions()` — no device sniffing anywhere.
-Exports: `WINDOW_CLASS_MEDIUM_MIN` (600), `WINDOW_CLASS_EXPANDED_MIN` (840), `FORM_MAX_WIDTH` (560),
-`DIALOG_MAX_WIDTH` (480), `GRID_CONTENT_MAX_WIDTH` (900), `windowClassForWidth(width)`,
-`gridColumns(containerWidth, minCardWidth, maxColumns)` (pure — unit-tested directly, since it's the
-one piece of math every grid depends on), and the hook itself returning
-`{ windowClass, width, height, isLandscape, useSideRail, useDialogPresentation }`.
+**Scan.** Compact keeps the 260 dp frame. Wider layouts use 60% of the shorter
+window side, clamped to 200–340 dp. In landscape the controls use the dim strip
+beside the frame rather than the space below it.
 
-### Shared primitives — `components/responsive/`
-
-Three plain style/layout wrappers, each a **documented no-op below its own breakpoint** — the whole
-reason a screen that only gained one of these imports is provably pixel-identical at compact:
-
-- **`centered-column.tsx` (`CenteredColumn`)** — `{ width: '100%', alignSelf: 'center' }` plus a
-  `maxWidth` prop (default `FORM_MAX_WIDTH`). Wraps every form screen's body: login, signup, both
-  verify-email screens, change-email, change-password, upgrade, add-product, edit-product,
-  add-custom-product's create mode, manage-categories, and groups' create/join/display-name modes.
-  Also used (with `maxWidth={GRID_CONTENT_MAX_WIDTH}`) around every screen that wraps a
-  `ResponsiveGrid`, so the grid itself doesn't stretch full-width on a very wide window.
-- **`responsive-grid.tsx` (`ResponsiveGrid`)** — wraps a list of cards into a 1/2/3-column
-  `flexWrap` row, columns from `gridColumns(width, minCardWidth, maxColumns)`. Measures its **own**
-  `onLayout` width, never the raw window — a grid beside a side rail, or one half of a two-column
-  screen, is narrower than the window itself. At `columns === 1` (every compact screen) each item is
-  a 100%-wide box around the card's own unchanged styles — pixel-identical to the plain `.map()` list
-  it replaces, since no extra margin/padding is added here; a card supplies its own gutters
-  (`marginHorizontal`/`marginBottom`) exactly as it always did. Used by: Home's ratings/recents/
-  search-results grids, the groups list, and `add-custom-product`'s search-results list.
-- **`sheet-dialog.ts` (`useSheetDialogStyle()`)** — returns `{ backdrop, sheet }` style overrides that
-  render a modal as a centred dialog (max 480dp) over a dimmed backdrop from medium up, instead of a
-  full-width bottom sheet. Used by `manual-barcode-sheet.tsx`, `add-choice-sheet.tsx` and
-  `category-picker-sheet.tsx`.
-
-None of the three ever swaps which component tree renders — only styles change between renders. That
-is what lets a resize mid-session (the fold/unfold case) restyle in place instead of remounting and
-losing in-progress state (typed text, a chosen score, an open sheet, a scroll position, a search
-query). Proven end-to-end, not just asserted: `e2e/responsive-resize.spec.ts` resizes the browser
-window across the 600dp boundary (`page.setViewportSize`) mid-test and asserts a typed Home search
-query, and a half-typed, unsubmitted code in an open manual-barcode sheet, both survive a
-compact → medium → compact round trip.
-
-### Side rail — `app/(tabs)/_layout.tsx`
-
-Medium+ sets `tabBarPosition: 'left'`. A subtlety found only by measuring a live render, not by
-reading the API surface: the bundled `expo-router`/`@react-navigation/bottom-tabs` fork's
-`getDefaultSidebarWidth()` hardcodes `DEFAULT_DRAWER_WIDTH = 360` (Material 3's *permanent drawer*
-spec) whenever the rail's labels render horizontally — the `uikit` variant's default. That consumed
-360px of the window before any content got to lay out, leaving the Home grid much narrower than
-intended and producing 1 column where 2 were expected. `shouldUseHorizontalLabels()` only returns
-`false` — collapsing the rail to its intrinsic icon+short-label width (~80dp, the Material
-*navigation rail* spec) — when `tabBarLabelPosition === 'below-icon'` is explicitly set, and that
-value is only accepted by the fork's `tabBarVariant: 'material'` (setting it under the default
-`uikit` variant while `tabBarPosition` is left/right throws; setting `tabBarVariant: 'material'`
-while `tabBarPosition` is `'bottom'` also throws — so both have to travel together, and only
-conditionally):
-
-```ts
-const { useSideRail } = useWindowClass();
-const tabBarPosition = useSideRail ? 'left' : 'bottom';
-// ...
-screenOptions={{
-  // ...
-  tabBarPosition,
-  ...(useSideRail ? { tabBarVariant: 'material', tabBarLabelPosition: 'below-icon' } : null),
-}}
-```
-
-This also incidentally fixed a visual wart the review would otherwise have flagged separately: the
-active-tab highlight changed from an ugly full-width blue box (the drawer variant's selection
-indicator) to a small rounded pill (the rail variant's).
-
-### Product screen — side-by-side from medium
-
-`product/[id].tsx` wraps its whole body in `<CenteredColumn maxWidth={900}>`, then a
-`twoColRow`/`twoColRowWide`-styled row: photo+details on the left, the rating form on the right, once
-`windowClass !== 'compact'`. This is what keeps the Submit button visible without scrolling on a
-product with a description and an existing rating, the same acceptance criterion P9-015's smaller
-photo targeted at compact.
-
-### Group detail — side-by-side only at expanded, and the one accepted remount exception
-
-`group/[id].tsx`'s members list and admin panel (invite code, leave/delete "danger zone") render side
-by side only at `windowClass === 'expanded'` (≥840dp) — the screen is a `FlatList`, not a
-`ScrollView`, so achieving true side-by-side placement meant the invite-code box and the danger-zone
-block had to move from inside `ListHeaderComponent`/`ListFooterComponent` (compact/medium, unchanged)
-to a sibling `View` beside the list (expanded). Both blocks are built once per render into local JSX
-variables and placed in whichever slot applies. **This is the one accepted exception, in this whole
-ticket, to "a resize never remounts a screen"**: crossing the 840dp boundary mid-interaction (e.g.
-while "Code copied" feedback is showing in the invite-code box) remounts those two blocks
-specifically — nothing else on this screen (the member rows, scroll position) is affected. Documented
-in-code at the conditional and in `docs/P9-017-findings.md`.
-
-The same screen's `FlatList` also gained `keyboardShouldPersistTaps="handled"` (unrelated to the
-responsive work, found on a real Android emulator during this ticket — every other form already had
-it; the first tap on "Save" while renaming only closed the keyboard).
-
-### Scan tab — frame sized by the shorter side, controls beside it in landscape
-
-`app/(tabs)/scan.tsx`: the viewfinder's size is `clamp(round(min(width, height) * 0.6),
-VIEWFINDER_MIN, VIEWFINDER_MAX)` once not compact (unchanged literal default at compact). The
-torch/manual-entry controls move from below the frame to beside it (`controlsBesideFrame`,
-re-anchored via `top`/`right`/`height: '100%'` rather than the compact `bottom`-pinned layout) once
-the window is both wider than it is tall and not compact — the `overlayMiddle` row
-(`overlaySide | viewfinder | overlaySide`) already existed at every orientation, so this was a pure
-style change, no tree restructuring.
-
-### Taste slider — the track measures its own row
-
-`components/taste-slider.tsx`'s track width is a hardcoded `280` only at compact; otherwise it
-measures its own `stepperRow`'s `onLayout` width, subtracts the stepper buttons' chrome
-(`STEPPER_CHROME_WIDTH`), and clamps to `[MIN_TRACK_WIDTH, MAX_TRACK_WIDTH]` (`220`–`420`) — so a
-wider rating-form column (the product screen's two-column layout above) gets a wider, more precise
-slider instead of the same 280px track floating in extra whitespace.
-
-### Android fold/unfold — the Activity was being recreated
-
-Reported on a real foldable emulator: changing posture from phone to unfolded and back dropped the
-app onto the Home tab from wherever it had actually been (e.g. Groups), losing navigation state —
-only possible if the Activity itself was destroyed and recreated. Root-caused via a real
-`npx expo prebuild --platform android --no-install` run (not inferred): the base template's generated
-`MainActivity` carries `android:configChanges="keyboard|keyboardHidden|orientation|screenSize|
-screenLayout|uiMode|smallestScreenSize|assetsPaths"` — every category except `density`. A fold/unfold
-posture change can alter effective screen density, and Android destroys/recreates an Activity for any
-configuration-change category not listed there. `plugins/withFoldSafeConfigChanges.js` (a small
-`@expo/config-plugins` `withAndroidManifest` plugin, registered in `app.json`'s `plugins` array)
-appends `density` to the existing list if missing, idempotently, disturbing nothing else — verified
-both by a unit test (`plugins/withFoldSafeConfigChanges.test.js`) and by re-running `expo prebuild`
-after adding it and diffing the generated manifest.
-
-### What needed no change at all
-
-`hooks/use-fit-to-screen.ts` and `components/keyboard-avoiding-screen.tsx` both already derive
-everything from a live measurement (`onLayout`/`onContentSizeChange` for the former,
-`useWindowDimensions()` for the latter) rather than a one-time value, so both already react correctly
-to a resize — confirmed by reading their implementations, not assumed. Neither needed a line changed
-for this ticket.
-
-See `docs/P9-017-findings.md` for the full write-up, including the iOS/Android orientation
-config-plugin research (the brief's "iPad could rotate" assumption doesn't hold against the actual
-installed plugin source — flagged as an open question, not fixed here) and the screenshot review.
+**Android.** `withFoldSafeConfigChanges` adds `density` to `MainActivity`'s existing
+`configChanges` so a posture-related density change doesn't recreate the Activity.
+Orientation policy is unchanged. `e2e/responsive-resize.spec.ts` checks that a
+web resize preserves the Home search and an open manual barcode sheet.
 
 ---
 

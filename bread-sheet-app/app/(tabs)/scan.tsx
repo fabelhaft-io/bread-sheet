@@ -38,15 +38,6 @@ export default function ScanScreen() {
   const [permission, requestPermission, recheckPermission] = useCameraPermissions();
   const router = useRouter();
 
-  // TICKET-P9-017 — the viewfinder used to be a hardcoded 260px square, and
-  // the torch/manual-entry controls always sat below it. At `compact` both
-  // stay exactly as before (the literal `VIEWFINDER_DEFAULT`, controls below
-  // the frame) — a resize must not be observable there. From `medium` up the
-  // frame is sized off the window's own shorter side (clamped so it never
-  // reads as a postage stamp or an oversized banner), and when the window is
-  // wider than it is tall the controls move beside the frame — into the dim
-  // strip `overlayMiddle`'s row layout already leaves to its right — instead
-  // of below it, where landscape leaves comparatively little vertical room.
   const { width, height, windowClass, isLandscape } = useWindowClass();
   const isCompact = windowClass === 'compact';
   const shorterSide = Math.min(width, height);
@@ -311,7 +302,7 @@ export default function ScanScreen() {
         <View style={styles.overlayTop} />
         <View style={[styles.overlayMiddle, { height: viewfinderSize }]}>
           <View style={styles.overlaySide} />
-          <View testID="scan-viewfinder" style={[styles.viewfinder, { width: viewfinderSize, height: viewfinderSize }]}>
+          <View testID="scan-viewfinder" style={{ width: viewfinderSize, height: viewfinderSize }}>
             <View style={[styles.corner, styles.cornerTL]} />
             <View style={[styles.corner, styles.cornerTR]} />
             <View style={[styles.corner, styles.cornerBL]} />
@@ -353,11 +344,6 @@ export default function ScanScreen() {
   );
 }
 
-// TICKET-P9-017: `VIEWFINDER_DEFAULT` is the literal, pre-ticket value — kept
-// exactly as-is at `compact`. `VIEWFINDER_MIN`/`MAX` bound the shorter-side-
-// derived size from `medium` up (see `viewfinderSize` above) so the frame
-// never reads as too small to usefully aim at, or so large it crowds out
-// the dim margin the corner markers need to read against.
 const VIEWFINDER_DEFAULT = 260;
 const VIEWFINDER_MIN = 200;
 const VIEWFINDER_MAX = 340;
@@ -408,9 +394,6 @@ const styles = StyleSheet.create({
   overlaySide: {
     flex: 1,
     backgroundColor: OVERLAY_COLOR,
-  },
-  viewfinder: {
-    // width/height are overridden inline with the computed `viewfinderSize`.
   },
   overlayBottom: {
     flex: 1,
@@ -473,13 +456,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  // TICKET-P9-017 — medium/expanded + landscape only. `overlayMiddle` is
-  // already a row (`overlaySide | viewfinder | overlaySide`) at every size,
-  // so the dim strip to the right of the frame already exists; this just
-  // docks the controls into it instead of below the frame, where landscape
-  // leaves little vertical room. `bottom`/`alignSelf` are cleared (not
-  // merely left set) so this genuinely replaces the bottom-center anchor
-  // rather than fighting it.
+  // Clear the bottom anchor and use the dim strip beside the frame in landscape.
   controlsBesideFrame: {
     bottom: undefined,
     alignSelf: undefined,

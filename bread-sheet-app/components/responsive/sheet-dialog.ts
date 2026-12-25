@@ -7,16 +7,7 @@ export type SheetDialogStyle = {
   sheet: ViewStyle;
 };
 
-/**
- * TICKET-P9-017 — every bottom sheet (manual barcode entry, the category
- * picker, the add-choice sheet) renders as a centred dialog, max 480 dp,
- * from `medium` up, instead of a full-width sheet pinned to the bottom edge.
- *
- * Returns style overrides to spread *after* each sheet's own `backdrop`/
- * `sheet` styles — a pure style change, not a different component tree, so
- * resizing across the compact/medium boundary while a sheet is open (e.g.
- * unfolding mid-form) never remounts its `TextInput`/local state.
- */
+// Override only styles so an open sheet keeps its input state on resize.
 export function useSheetDialogStyle(): SheetDialogStyle {
   const { useDialogPresentation, width } = useWindowClass();
 

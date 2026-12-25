@@ -100,9 +100,6 @@ function SheetBody({
 }: Omit<Props, 'visible'>) {
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme];
-  // TICKET-P9-017 — centred dialog from `medium` up (style-only, same tree
-  // at every size), threaded through to both the list view and `Backdrop`
-  // (the create/confirm sub-screens' shared chrome).
   const dialogStyle = useSheetDialogStyle();
 
   const [mode, setMode] = useState<Mode>('list');

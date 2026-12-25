@@ -235,12 +235,12 @@ function RecentCard({
   );
 }
 
+const CARD_GAP = 8;
+
 const cardStyles = StyleSheet.create({
   card: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginHorizontal: 16,
-    marginBottom: 8,
     padding: 12,
     borderRadius: 12,
     gap: 12,
@@ -726,12 +726,6 @@ export default function HomeScreen() {
         />
       }
     >
-      {/*
-        TICKET-P9-017: caps the whole screen's content width from `medium` up
-        so it doesn't stretch edge-to-edge on a tablet. Pure CSS (`maxWidth`
-        only ever constrains) — a compact window is narrower than 900dp by
-        construction, so this renders byte-for-byte as if it weren't here.
-      */}
       <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}>
       {/* Header */}
       <View
@@ -871,7 +865,7 @@ export default function HomeScreen() {
               }}
             />
           ) : (
-            <ResponsiveGrid testID="home-ratings-grid">
+            <ResponsiveGrid gap={CARD_GAP} style={styles.cardGrid} testID="home-ratings-grid">
               {(mineResults ?? ratings ?? []).map((entry) => (
                 <RatingCard
                   key={entry.id}
@@ -897,7 +891,7 @@ export default function HomeScreen() {
               color={colors.icon}
             />
           ) : (
-            <ResponsiveGrid testID="home-recent-grid">
+            <ResponsiveGrid gap={CARD_GAP} style={styles.cardGrid} testID="home-recent-grid">
               {recentProducts.map((item) => (
                 <RecentCard
                   key={item.id}
@@ -1001,7 +995,7 @@ export default function HomeScreen() {
             </View>
           ) : (
             <>
-              <ResponsiveGrid testID="home-search-results-grid">
+              <ResponsiveGrid gap={CARD_GAP} style={styles.cardGrid} testID="home-search-results-grid">
                 {searchResults.map((result) => (
                   <SearchResultCard
                     key={result.id}
@@ -1045,6 +1039,7 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
+  cardGrid: { marginHorizontal: 16, marginBottom: CARD_GAP },
   container: {
     flex: 1,
   },

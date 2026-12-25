@@ -17,7 +17,7 @@ import { ResponsiveGrid } from '@/components/responsive/responsive-grid';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { GRID_CONTENT_MAX_WIDTH } from '@/hooks/use-window-class';
-import { SPACING_COMPACT } from '@/constants/spacing';
+import { SPACING, SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
 import { createGroup, getMyProfile, joinGroup, updateMyUsername } from '@/features/groups/api';
 import { formatGroupError, isUsernameRequired } from '@/features/groups/errors';
@@ -276,7 +276,7 @@ export default function GroupsScreen() {
           keyboardShouldPersistTaps="handled"
           {...scrollProps}
         >
-          <CenteredColumn>
+          <CenteredColumn style={[styles.sectionSpacing, compact && compactStyles.sectionSpacing]}>
           <ThemedText type="subtitle">Pick a display name</ThemedText>
           <ThemedText style={styles.body}>
             Group members will see this name — not your email. 2–30 characters.
@@ -340,7 +340,7 @@ export default function GroupsScreen() {
           keyboardShouldPersistTaps="handled"
           {...scrollProps}
         >
-          <CenteredColumn>
+          <CenteredColumn style={[styles.sectionSpacing, compact && compactStyles.sectionSpacing]}>
           <ThemedText type="subtitle">Create a group</ThemedText>
           <ThemedText style={styles.body}>
             You&apos;ll be its first admin and get an invite code to share.
@@ -401,7 +401,7 @@ export default function GroupsScreen() {
           keyboardShouldPersistTaps="handled"
           {...scrollProps}
         >
-          <CenteredColumn>
+          <CenteredColumn style={[styles.sectionSpacing, compact && compactStyles.sectionSpacing]}>
           <ThemedText type="subtitle">Join with a code</ThemedText>
           <ThemedText style={styles.body}>Ask one of the group&apos;s admins for the 8-character invite code.</ThemedText>
           <TextInput
@@ -460,7 +460,7 @@ export default function GroupsScreen() {
       contentContainerStyle={[styles.section, compact && compactStyles.section]}
       {...scrollProps}
     >
-      <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}>
+      <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH} style={[styles.sectionSpacing, compact && compactStyles.sectionSpacing]}>
       <ThemedText type="title" style={styles.title}>
         Groups
       </ThemedText>
@@ -508,7 +508,7 @@ export default function GroupsScreen() {
               </Text>
             </View>
           ) : null}
-          <ResponsiveGrid testID="groups-list-grid" minCardWidth={260}>
+          <ResponsiveGrid testID="groups-list-grid" gap={SPACING.sectionGap}>
             {groups.map((group) => (
               <TouchableOpacity
                 key={group.id}
@@ -557,8 +557,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 60,
     paddingBottom: 40,
-    gap: 12,
   },
+  sectionSpacing: { gap: SPACING.sectionGap },
   icon: { fontSize: 48 },
   title: { textAlign: 'center' },
   body: { fontSize: 14, opacity: 0.75, lineHeight: 20 },
@@ -621,7 +621,8 @@ const styles = StyleSheet.create({
 });
 
 const compactStyles = StyleSheet.create({
-  section: { paddingTop: SPACING_COMPACT.sectionPaddingV, gap: SPACING_COMPACT.tightGap },
+  section: { paddingTop: SPACING_COMPACT.sectionPaddingV },
+  sectionSpacing: { gap: SPACING_COMPACT.tightGap },
   row: { padding: SPACING_COMPACT.cardPaddingV },
   bottomPad: { height: SPACING_COMPACT.screenBottom },
 });

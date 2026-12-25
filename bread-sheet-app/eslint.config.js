@@ -33,8 +33,7 @@ module.exports = defineConfig([
     // code — the Expo preset assumes React Native/browser globals, so without this every
     // `require` and `__dirname` in an 800-line runner reads as an undefined variable and the
     // whole directory goes unlinted. `npm run lint` covers it via the second eslint pass.
-    // plugins/ (TICKET-P9-017) is the same situation — a config plugin runs under plain Node
-    // at `expo prebuild`/config-resolution time, not inside the RN app bundle.
+    // Config plugins also run in Node, outside the app bundle.
     files: ['scripts/**/*.js', 'plugins/**/*.js'],
     languageOptions: {
       sourceType: 'commonjs',

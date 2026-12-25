@@ -351,6 +351,21 @@ describe('ProductScreen — rating submission errors', () => {
     });
   });
 
+  it('switches columns only when the stepper fits and keeps the same draft input', async () => {
+    const { findByTestId, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const columns = await findByTestId('product-columns');
+    const input = getByTestId('rating-comment-input');
+    await fireEvent.changeText(input, 'Still tasting');
+
+    for (const [width, isRow] of [[843, false], [844, true], [673, false]] as const) {
+      await fireEvent(columns, 'layout', { nativeEvent: { layout: { width } } });
+      if (isRow) expect(columns).toHaveStyle({ flexDirection: 'row' });
+      else expect(columns).not.toHaveStyle({ flexDirection: 'row' });
+      expect(getByTestId('rating-comment-input')).toBe(input);
+      expect(input.props.value).toBe('Still tasting');
+    }
+  });
+
   it('shows the friendly "Could not submit your rating" copy on a 500 — never the raw Prisma message', async () => {
     mockApiPost.mockRejectedValue(
       new ApiError(

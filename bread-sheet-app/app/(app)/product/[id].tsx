@@ -7,6 +7,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  type LayoutChangeEvent,
 } from 'react-native';
 import { Image } from 'expo-image';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -25,7 +26,7 @@ import { formatApiError } from '@/lib/format-error';
 import { upsertCachedRating, productCache } from '@/lib/offline/caches';
 import { useCachedResource } from '@/hooks/use-cached-resource';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
-import { useWindowClass } from '@/hooks/use-window-class';
+import { FORM_MAX_WIDTH, GRID_CONTENT_MAX_WIDTH, useWindowClass } from '@/hooks/use-window-class';
 import { useMyCategories } from '@/hooks/use-my-categories';
 import { useMyRating } from '@/hooks/use-my-rating';
 import { useOutbox } from '@/hooks/use-outbox';
@@ -50,6 +51,11 @@ type Product = ProductDetail;
  * it has one — this screen only ever renders found / id-not-found / generic
  * error / the success card.
  */
+const RATING_PADDING = 20;
+const COLUMN_GAP = 20;
+// The unchanged stepper needs its 280 dp track, two buttons and their gaps.
+const RATING_COLUMN_MIN_WIDTH = 372 + 2 * RATING_PADDING;
+
 export default function ProductScreen() {
   const { id, focusRating } = useLocalSearchParams<{ id: string; focusRating?: string }>();
   const colorScheme = useColorScheme();
@@ -62,8 +68,13 @@ export default function ProductScreen() {
   const userId = session?.user.id ?? null;
 
   const { compact, scrollProps } = useFitToScreen();
-  // TICKET-P9-017 — drives the twoColRow/leftCol/rightCol style switch below.
   const { windowClass } = useWindowClass();
+  const [contentWidth, setContentWidth] = useState(0);
+  const onContentLayout = useCallback((event: LayoutChangeEvent) => {
+    setContentWidth(event.nativeEvent.layout.width);
+  }, []);
+  const sideBySide = contentWidth >= 2 * RATING_COLUMN_MIN_WIDTH + COLUMN_GAP;
+  const columnStyle = sideBySide ? styles.wideColumn : windowClass !== 'compact' && styles.stackedColumn;
 
   const fetchProduct = useCallback(() => api.get<Product>(`/api/products/${id}`), [id]);
 
@@ -577,19 +588,10 @@ export default function ProductScreen() {
         keyboardShouldPersistTaps="handled"
         {...scrollProps}
       >
-      <CenteredColumn maxWidth={900}>
-      {/*
-        TICKET-P9-017: photo + details left, rating form right from `medium`
-        up. `twoColRow`/`leftCol`/`rightCol` are the SAME three wrapping Views
-        at every window class — only their *styles* (flexDirection/width)
-        change with `windowClass`, never the tree — so resizing mid-edit
-        (typed comment, chosen score, open category sheet, scroll position)
-        never remounts anything inside. At compact, `twoColRow`'s default
-        column flex direction stacks `leftCol` then `rightCol` exactly as the
-        unwrapped siblings did before this ticket.
-      */}
-      <View style={[styles.twoColRow, windowClass !== 'compact' && styles.twoColRowWide]}>
-      <View style={[styles.leftCol, windowClass !== 'compact' && styles.leftColWide]}>
+      <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}>
+      {/* Change styles, not the tree, so resizing preserves the form. */}
+      <View testID="product-columns" onLayout={onContentLayout} style={sideBySide && styles.twoColRowWide}>
+      <View style={columnStyle}>
       {product?.image && !imageError ? (
         // TICKET-P9-015: `contain`, not `cover` — the whole pack should be
         // visible, never cropped — on a `heroImageWrap` backdrop so
@@ -778,17 +780,10 @@ export default function ProductScreen() {
         ) : null}
       </View>
 
-      {/* A horizontal rule only makes sense stacked (compact) — side by side
-          from `medium` up there is nothing for it to visually separate, so
-          it's omitted rather than floating under the left column alone.
-          Purely decorative, holds no state, so conditionally rendering it
-          carries none of the remount risk the rest of this layout avoids. */}
-      {windowClass === 'compact' ? (
-        <View style={[styles.divider, { backgroundColor: colors.icon + '33' }]} />
-      ) : null}
+      <View style={[styles.divider, { backgroundColor: colors.icon + '33' }, sideBySide && styles.hidden]} />
       </View>
 
-      <View style={[styles.rightCol, windowClass !== 'compact' && styles.rightColWide]}>
+      <View style={columnStyle}>
       <View style={[styles.ratingSection, compact && compactStyles.ratingSection]}>
         <ThemedText type="subtitle" style={styles.sectionTitle}>
           {isUpdate ? 'Your rating' : 'How does it taste?'}
@@ -956,25 +951,14 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingBottom: 40,
   },
-  // TICKET-P9-017 — see the comment at this screen's twoColRow JSX. Plain
-  // `View`s with no style at all (flex defaults to `column`) are what makes
-  // `compact` byte-for-byte identical to the pre-ticket flat list of siblings.
-  twoColRow: {},
   twoColRowWide: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 20,
+    gap: COLUMN_GAP,
   },
-  leftCol: {},
-  leftColWide: {
-    flex: 1,
-    minWidth: 0,
-  },
-  rightCol: {},
-  rightColWide: {
-    flex: 1,
-    minWidth: 0,
-  },
+  wideColumn: { flex: 1, minWidth: 0 },
+  stackedColumn: { width: '100%', maxWidth: FORM_MAX_WIDTH, alignSelf: 'center' },
+  hidden: { display: 'none' },
   // TICKET-P9-015: shrunk from 260 so a normal product's name, score and
   // submit button fit a 1080×2400@420dpi (≈412×915dp) screen at font scale
   // 1.0 without scrolling, or as near as possible — the single biggest
@@ -1026,7 +1010,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 20,
   },
   ratingSection: {
-    padding: 20,
+    padding: RATING_PADDING,
     gap: 4,
     alignItems: 'center',
   },

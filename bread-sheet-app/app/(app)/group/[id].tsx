@@ -1,3 +1,4 @@
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -30,7 +31,7 @@ import { validateGroupName } from '@/features/groups/validation';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
 import { useGroupDetail } from '@/hooks/use-group-detail';
-import { useWindowClass } from '@/hooks/use-window-class';
+import { GRID_CONTENT_MAX_WIDTH, useWindowClass } from '@/hooks/use-window-class';
 import { invalidateMyGroups } from '@/hooks/use-my-groups';
 import { useOutbox } from '@/hooks/use-outbox';
 import { useSession } from '@/hooks/use-session';
@@ -58,16 +59,7 @@ export default function GroupDetailScreen() {
   const { session } = useSession();
   const myUserId = session?.user.id ?? null;
   const { compact, scrollProps } = useFitToScreen();
-  // TICKET-P9-017 — members and admin actions (invite code, leave/delete) sit
-  // side by side at `expanded` only (not `medium` — a 600-839dp column still
-  // reads better as one list). Known, accepted limitation: the invite-code
-  // box and the leave/delete buttons move between the FlatList's header/
-  // footer and this sibling panel depending on `isExpanded`, which — unlike
-  // every other screen this ticket touches — is a genuine remount of those
-  // two blocks specifically if a fold/unfold crosses 840dp mid-interaction
-  // (e.g. while "Code copied" is still showing). The member list itself,
-  // the scroll position, and every other piece of this screen's state are
-  // unaffected; see docs/P9-017-findings.md.
+  // Only stateless invite/actions move into the panel; rename stays in the list.
   const { windowClass } = useWindowClass();
   const isExpanded = windowClass === 'expanded';
   const { reportOffline } = useOutbox();
@@ -470,7 +462,7 @@ export default function GroupDetailScreen() {
 
   return (
     <KeyboardAvoidingScreen style={[styles.flex, { backgroundColor: colors.background }]} headerShown>
-      <View style={[styles.detailRow, isExpanded && styles.detailRowWide]}>
+      <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH} style={[styles.flex, isExpanded && styles.detailRowWide]}>
       <FlatList
         testID="group-detail-screen"
         style={isExpanded ? styles.membersColWide : undefined}
@@ -630,17 +622,14 @@ export default function GroupDetailScreen() {
           {dangerZone}
         </View>
       ) : null}
-      </View>
+      </CenteredColumn>
     </KeyboardAvoidingScreen>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  // TICKET-P9-017 — transparent at compact/medium (same flat layout as
-  // before this ticket); `detailRowWide` only applies at `expanded`.
-  detailRow: {},
-  detailRowWide: { flex: 1, flexDirection: 'row', alignItems: 'stretch' },
+  detailRowWide: { flexDirection: 'row', alignItems: 'stretch' },
   membersColWide: { flex: 2 },
   adminPanel: { flex: 1, paddingHorizontal: 16, paddingTop: 16, gap: 16, maxWidth: 360 },
   footerInPanel: { paddingHorizontal: 0 },

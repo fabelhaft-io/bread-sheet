@@ -44,7 +44,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 32,
   },
-  // Moved off `container` (TICKET-P9-017) — see auth/login.tsx.
   formGap: {
     gap: 16,
   },

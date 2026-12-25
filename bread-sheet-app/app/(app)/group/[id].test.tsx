@@ -1,6 +1,6 @@
 import React from 'react';
 import { Dimensions, Platform } from 'react-native';
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 
 import { ApiError, NetworkError } from '@/lib/api';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
@@ -418,8 +418,6 @@ describe('GroupDetailScreen — share/copy code', () => {
   });
 });
 
-// TICKET-P9-017 — members and admin actions (invite code, leave/delete) move
-// into a side-by-side panel at `expanded` only.
 describe('GroupDetailScreen — side-by-side admin panel (TICKET-P9-017)', () => {
   function setWindow(width: number, height: number) {
     Dimensions.set({
@@ -437,23 +435,21 @@ describe('GroupDetailScreen — side-by-side admin panel (TICKET-P9-017)', () =>
     });
   });
 
-  it('keeps the invite code and leave/delete inside the list at compact/medium (no admin panel)', async () => {
-    setWindow(673, 841); // medium
+  it('moves the actions at expanded width without losing a rename draft', async () => {
+    setWindow(673, 841);
     primeGet(detail());
-    const { findByTestId, queryByTestId } = await render(<GroupDetailScreen />);
+    const { findByTestId, getByTestId, queryByTestId } = await render(<GroupDetailScreen />);
     await findByTestId('group-detail-code');
     await findByTestId('group-detail-leave');
     expect(queryByTestId('group-detail-admin-panel')).toBeNull();
-  });
+    await fireEvent.press(getByTestId('group-detail-rename-start'));
+    await fireEvent.changeText(getByTestId('group-detail-rename-input'), 'Draft group name');
 
-  it('moves the invite code and leave/delete into a sibling panel at expanded', async () => {
-    setWindow(841, 673); // expanded
-    primeGet(detail());
-    const { findByTestId } = await render(<GroupDetailScreen />);
-    const panel = await findByTestId('group-detail-admin-panel');
-    // Both blocks render inside the panel rather than inside the list.
-    expect(await findByTestId('group-detail-code')).toBeTruthy();
-    expect(await findByTestId('group-detail-leave')).toBeTruthy();
-    expect(panel).toBeTruthy();
+    await act(async () => setWindow(841, 673));
+
+    const panel = within(await findByTestId('group-detail-admin-panel'));
+    expect(panel.getByTestId('group-detail-code')).toBeTruthy();
+    expect(panel.getByTestId('group-detail-leave')).toBeTruthy();
+    expect(getByTestId('group-detail-rename-input').props.value).toBe('Draft group name');
   });
 });

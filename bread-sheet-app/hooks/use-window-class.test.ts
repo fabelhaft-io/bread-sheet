@@ -9,11 +9,6 @@ import {
   WINDOW_CLASS_EXPANDED_MIN,
 } from './use-window-class';
 
-// `useWindowDimensions()` itself is real RN code that reads `Dimensions.get`
-// and subscribes to `Dimensions`' change event (see
-// `node_modules/react-native/Libraries/Utilities/useWindowDimensions.js`) —
-// `Dimensions.set` is RN's own test seam for driving it, so these tests
-// exercise the hook exactly as a real fold/unfold/resize would.
 function setWindow(width: number, height: number) {
   Dimensions.set({
     window: { width, height, scale: 1, fontScale: 1 },
@@ -60,9 +55,6 @@ describe('gridColumns', () => {
   });
 
   it('respects a narrower container than the full window (e.g. beside a side rail)', () => {
-    // A 900dp window with a 220dp rail leaves 680dp for the grid — still 2
-    // columns at a 280dp card, not 3, because the grid reads its own
-    // measured width, not the window class.
     expect(gridColumns(680, 280, 3)).toBe(2);
   });
 });
@@ -77,31 +69,16 @@ describe('useWindowClass', () => {
     });
   });
 
-  it('reports compact, no side rail, no dialog presentation at phone width', async () => {
-    setWindow(412, 915);
+  it.each([
+    [412, 915, 'compact', false, false],
+    [673, 841, 'medium', true, false],
+    [1280, 800, 'expanded', true, true],
+  ])('reports the layout options at %i × %i', async (width, height, windowClass, wide, isLandscape) => {
+    setWindow(width, height);
     const { result } = await renderHook(() => useWindowClass());
-    await waitFor(() => expect(result.current).not.toBeNull());
-    expect(result.current.windowClass).toBe('compact');
-    expect(result.current.useSideRail).toBe(false);
-    expect(result.current.useDialogPresentation).toBe(false);
-    expect(result.current.isLandscape).toBe(false);
-  });
-
-  it('reports medium with a side rail and dialog presentation at fold-unfolded width', async () => {
-    setWindow(673, 841);
-    const { result } = await renderHook(() => useWindowClass());
-    await waitFor(() => expect(result.current).not.toBeNull());
-    expect(result.current.windowClass).toBe('medium');
-    expect(result.current.useSideRail).toBe(true);
-    expect(result.current.useDialogPresentation).toBe(true);
-  });
-
-  it('reports expanded at tablet width and isLandscape when wider than tall', async () => {
-    setWindow(1280, 800);
-    const { result } = await renderHook(() => useWindowClass());
-    await waitFor(() => expect(result.current).not.toBeNull());
-    expect(result.current.windowClass).toBe('expanded');
-    expect(result.current.isLandscape).toBe(true);
+    expect(result.current).toMatchObject({
+      windowClass, useSideRail: wide, useDialogPresentation: wide, isLandscape,
+    });
   });
 
   it('updates when the window reports a new size (fold/unfold, resize)', async () => {

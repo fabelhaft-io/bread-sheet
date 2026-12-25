@@ -1,13 +1,5 @@
 const { addDensityToConfigChanges, CONFIG_CHANGES_ATTRIBUTE } = require('./withFoldSafeConfigChanges');
 
-// TICKET-P9-017 — a fold/unfold posture change that isn't listed in
-// MainActivity's `android:configChanges` restarts the activity and drops
-// in-memory navigation state (confirmed on a real Android emulator fold
-// profile, before this plugin existed, switching away from and back to the
-// Groups tab landed back on Home). `density` was missing from the value
-// Expo's own base template ships; this plugin adds it without disturbing
-// anything else already declared there.
-
 function manifestWithMainActivity(configChanges) {
   const activityAttrs = { 'android:name': '.MainActivity' };
   if (configChanges !== undefined) activityAttrs[CONFIG_CHANGES_ATTRIBUTE] = configChanges;

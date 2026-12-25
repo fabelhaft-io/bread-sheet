@@ -12,28 +12,7 @@ import { View, StyleSheet } from 'react-native';
 export default function TabLayout() {
   const colorScheme = useColorScheme() ?? 'light';
   const { isAnonymous } = useSession();
-  // TICKET-P9-017 — a side rail replaces the bottom tab bar from `medium` up.
-  // The installed expo-router version bundles its own fork of
-  // `@react-navigation/bottom-tabs` with a `tabBarPosition` option built in
-  // (`node_modules/expo-router/build/react-navigation/bottom-tabs` — not a
-  // separate dependency, and not hand-rolled here): 'left'/'right' flip the
-  // tab bar to a vertical rail beside the screen content instead of writing a
-  // custom rail component. This is a pure `screenOptions` change — the same
-  // `Tabs`/`Tabs.Screen` tree renders regardless of window class, so
-  // unfolding or resizing mid-navigation never remounts a tab's screen.
-  //
-  // Left at its defaults, `tabBarPosition: 'left'` renders a full Material
-  // "navigation drawer" — `getDefaultSidebarWidth()` hardcodes 360dp (the M3
-  // permanent-drawer spec width), discovered by measuring the rendered rail
-  // in a browser, not from a doc comment — which ate more than 40% of an
-  // 841dp window and was the actual cause of the Home grid rendering one
-  // column instead of two at `expanded` (the grid had correctly measured
-  // its *own* available width; that width was just wrong). `tabBarVariant:
-  // 'material'` + `tabBarLabelPosition: 'below-icon'` is the fork's own
-  // compact "navigation rail" shape (icon over a short label, ~80dp) instead
-  // — `below-icon` throws for the default 'uikit' variant at left/right, so
-  // the two options are set together, and only while the rail itself is
-  // showing (compact's bottom bar keeps every default untouched).
+  // Material's below-icon labels give us a compact rail instead of a 360 dp drawer.
   const { useSideRail } = useWindowClass();
   const tabBarPosition = useSideRail ? 'left' : 'bottom';
 

@@ -41,7 +41,6 @@ export function AddChoiceSheet({ visible, onClose, onPickBarcode, onPickCustom }
 function SheetBody({ onClose, onPickBarcode, onPickCustom }: Omit<Props, 'visible'>) {
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme];
-  // TICKET-P9-017 — centred dialog from `medium` up (style-only, same tree).
   const dialogStyle = useSheetDialogStyle();
 
   return (

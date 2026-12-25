@@ -1,3 +1,5 @@
+import { CenteredColumn } from '@/components/responsive/centered-column';
+import { GRID_CONTENT_MAX_WIDTH } from '@/hooks/use-window-class';
 import { IconSymbol } from '@/components/ui/icon-symbol';
 import { SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
@@ -89,6 +91,7 @@ export default function ProfileScreen() {
       style={[styles.container, { backgroundColor: Colors[colorScheme].background === '#fff' ? '#F2F2F7' : '#1C1C1E' }]}
       {...scrollProps}
     >
+      <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}>
       {/* Account card */}
       <View
         testID="profile-account-card"
@@ -183,6 +186,7 @@ export default function ProfileScreen() {
           destructive
         />
       </View>
+      </CenteredColumn>
     </ScrollView>
   );
 }

@@ -16,7 +16,7 @@ import { CenteredColumn } from '@/components/responsive/centered-column';
 import { ResponsiveGrid } from '@/components/responsive/responsive-grid';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { SPACING_COMPACT } from '@/constants/spacing';
+import { SPACING, SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
@@ -472,7 +472,7 @@ export default function AddCustomProductScreen() {
         </View>
       ) : (
         <View style={[styles.section, compact && compactStyles.section]} testID="custom-product-results">
-          <ResponsiveGrid testID="custom-product-results-grid">
+          <ResponsiveGrid testID="custom-product-results-grid" gap={compact ? SPACING_COMPACT.sectionGap : SPACING.sectionGap}>
             {results.map((result) => (
               <TouchableOpacity
                 key={result.id}
@@ -546,7 +546,7 @@ const styles = StyleSheet.create({
   section: {
     paddingHorizontal: 20,
     paddingTop: 16,
-    gap: 12,
+    gap: SPACING.sectionGap,
   },
   icon: {
     fontSize: 48,
@@ -582,10 +582,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 12,
     padding: 12,
-    // TICKET-P9-017: previously spaced by the parent section's `gap: 12`;
-    // now a direct child of `ResponsiveGrid`, which doesn't apply its own
-    // gap (see that component's doc comment), so each row carries its own.
-    marginBottom: 12,
   },
   resultBody: {
     gap: 2,

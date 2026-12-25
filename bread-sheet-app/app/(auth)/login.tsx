@@ -114,8 +114,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 24,
   },
-  // Moved off `container` (TICKET-P9-017) now that its children sit inside
-  // `CenteredColumn` — `container` itself only ever has one child now.
   formGap: {
     gap: 12,
   },
