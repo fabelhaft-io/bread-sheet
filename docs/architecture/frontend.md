@@ -751,6 +751,168 @@ unchanged: it is keyed by `productId` alone and has never known about `kind`.
 
 ---
 
+## Groups — Membership (TICKET-P6-002 Slice B)
+
+The backend half (Slice A — ten `/api/groups*` endpoints, `requireAuth` + `requireRegistered`,
+admin/member roles, invite codes) is covered in `docs/architecture/backend.md`. This section is
+the client: the Explore tab (the Expo sample screen — `explore.tsx`, `collapsible.tsx`,
+`external-link.tsx`, `parallax-scroll-view.tsx`, the `react-logo` assets — all deleted, confirmed
+unused elsewhere first) becomes the **Groups** tab, `app/(tabs)/groups.tsx`, icon
+`person.3.fill` → MaterialIcons `groups`.
+
+**Sharing does not exist yet.** `RatingShare`, `autoShare`, an Activity feed, "My sharing" — all
+Slice C/D. Nothing in this screen or the detail screen claims a group member can see another
+member's ratings; the empty-state copy says so explicitly ("sharing ratings into a group is
+coming soon") specifically so it doesn't read as a promise already kept.
+
+**Business logic lives in `features/groups/`**, mirroring `features/categories/`'s split:
+- `types.ts` — wire types (`GroupSummary`, `GroupMemberView`, `GroupDetail`, …) mirroring
+  `groupController.ts#serializeSummary`/`serializeMember`/`serializeDetail` and
+  `userController.ts#getMe`/`updateMe` exactly, down to `GroupDetail.code` being an **optional**
+  key (`code?: string`) rather than `code: string | null` — the server omits the key entirely for
+  a non-admin rather than sending `null` (Slice A fix-cycle-1), and that distinction is what lets
+  overwriting the whole cached document drop a stale invite code on a demoted admin's next read
+  (see the cache section below).
+- `api.ts` — one function per endpoint (`listMyGroups`, `createGroup`, `joinGroup`, `getGroup`,
+  `renameGroup`, `deleteGroup`, `leaveGroup`, `kickMember`, `changeMemberRole`,
+  `regenerateInviteCode`), plus `getMyProfile`/`updateMyUsername` for `GET`/`PATCH /api/users/me`.
+- `validation.ts` — client-side mirrors of the server's validators: `validateGroupName` (1–40 raw
+  chars), `validateUsername` (2–30), and `normalizeInviteCode`/`validateJoinCode` — the exact same
+  `raw.replace(/[\s-]+/g, '').toUpperCase()` the server runs, so a code that normalises to empty
+  (all separators) is rejected locally before a request is ever made.
+- `errors.ts` — `formatGroupError(err, fallback?)` layers on top of `lib/format-error.ts`'s
+  `formatApiError`, overriding only the codes where the generic status-based copy would be less
+  helpful than naming the situation: `group_not_found` (a `404` on an unknown invite code),
+  `not_a_group_member` (a `403` that fires once the caller is no longer actually in the group),
+  `cannot_kick_self`, `group_admin_required`, `member_not_found`. Every other code —
+  `already_member`, `group_full`, `group_limit_reached`, `last_admin` — already carries a safe,
+  specific, server-written message that `formatApiError` passes through unchanged for a 4xx, so
+  there is nothing to override.
+
+**`lib/confirm.ts`** is a small shared helper the detail screen needed once it had more than two
+destructive/confirmable actions (make/remove admin, kick, regenerate, delete, leave): `Alert.alert`
+is a no-op on web (RN's own limitation, not new to this ticket — `app/(tabs)/profile.tsx` and
+`manage-categories.tsx` already worked around it inline with their own `window.confirm` branch, and
+are deliberately left as they are rather than retrofitted onto this helper, out of scope for this
+ticket). `confirmAction({ title, message, confirmLabel, destructive }, onConfirm)` branches on
+`Platform.OS === 'web'` (`window.confirm`) vs. native (`Alert.alert`, with the confirm button styled
+`destructive` by default — the three non-destructive confirmations, make-admin/remove-admin/"last
+admin, promote someone first", pass `destructive: false` so the button doesn't render red for an
+action that isn't actually dangerous).
+
+### The list — `app/(tabs)/groups.tsx`
+
+**Guest.** Exactly the same pattern as TICKET-P6-007's custom-product create gate: a screen *mode*
+(`isAnonymous` from `useSession()`), not a route guard, so browsing isn't blocked — except here
+there is nothing to browse without an account (a group's membership is private to its members), so
+the entire screen is the sign-up prompt, reusing the `returnTo` convention
+(`router.push({ pathname: '/(auth)/signup', params: { returnTo: '/groups' } })`). **No `/api/groups`
+request is made for a guest** — confirmed in `groups.test.tsx`.
+
+**List.** `hooks/use-my-groups.ts` wraps `useCachedResource` over `GET /api/groups` and the new
+`groupsCache` (below) — the standard stale-while-revalidate shape: cached groups paint instantly
+with an offline strip (`groups-offline-indicator`) if a revalidation then fails, a distinct
+"offline, nothing cached yet" state (`groups-offline`) if there's truly nothing on disk, and a
+`formatApiError`-mapped message for any other failure. Each row shows member count and role
+(Admin/Member badge) and pushes `/(app)/group/[id]` on tap. An empty list gets a one-or-two-sentence
+explainer of what a group is for (see the sharing caveat above) rather than a bare "no groups" — the
+same instinct as the categories chip row's "haven't rated anything yet" vs. "no match" distinction.
+
+**Create / join.** Two inline forms (not modals), following `add-custom-product.tsx`'s
+mode-switching convention (`'list' | 'create' | 'join' | 'display-name'` screen state rather than a
+separate route) — `validateGroupName`/`validateJoinCode` reject locally before any request.
+Creating or joining routes straight into the new group's detail screen on success
+(`router.push('/(app)/group/[id]', { id })`), after an awaited `refresh()` of the groups list so the
+cache is warm by the time the user navigates back.
+
+**The display-name detour.** A group only makes sense with a name members recognise each other by
+— the server requires `User.username` to be set before `POST /api/groups`/`POST /api/groups/join`
+will succeed (`409 username_required`). `GET /api/users/me` is read proactively (best-effort,
+silently swallowed on failure) so the common case — a name already set — never shows an extra step;
+`openCreate`/`openJoin` check the result and, if it's `null`, divert straight to a `display-name`
+mode instead of the form the user asked for. Either way, **the server's `409` is still caught
+defensively** on submit (`isUsernameRequired`) in case the proactive read was stale, failed, or
+raced a change on another device — the same ticket requirement either path satisfies: ask for a
+name, then **continue with whatever the user had already typed, without making them retype it**
+(`pendingIntent` — a ref, not state, since it only needs to survive one round trip and never drives
+a render on its own — carries the in-flight `{ kind: 'create' | 'join', value }` across the detour
+and is replayed into the original form's state once the name is saved).
+
+### The detail screen — `app/(app)/group/[id].tsx`
+
+Registered in `app/(app)/_layout.tsx`. `hooks/use-group-detail.ts` is the same
+`useCachedResource` shape as the list, keyed per group id (`groupDetailCache(id)`, below).
+
+**Members** render in a `FlatList` (not a `ScrollView` + `.map`, unlike the list screen — this one
+needs to stay smooth at the ticket's 100-members-per-group ceiling), each row showing name, role,
+and `" (You)"` appended to the caller's own row; admin-only member actions (make/remove admin,
+remove) are hidden on **your own row even as an admin** — demoting or removing yourself has its own
+dedicated flows (role change isn't self-service, kicking yourself is always `400
+cannot_kick_self` server-side — "use leave instead").
+
+**The invite code** renders only `isAdmin && group.code` — both conditions matter: a non-admin never
+gets the key at all (see `GroupDetail.code` above), and a *demoted* admin's next successful read
+simply won't carry it, so nothing client-side has to notice the demotion specially to stop showing
+a stale code. **Share / copy** uses React Native's own `Share` API (no new native dependency) on
+native; on web, where `Share` doesn't exist, it tries `navigator.share` first (same message text,
+so a real system share sheet is offered where the browser supports one), then
+`navigator.clipboard.writeText` with a transient "Code copied to clipboard" confirmation
+(`group-detail-copy-feedback`, cleared after 3 s), and finally `window.prompt` as a last-resort
+manual-copy fallback if neither API is available. **Regenerate** warns explicitly that the old code
+stops working *immediately* before sending the request — the ticket's requirement that this
+destructive-ish action not be a silent surprise to whoever already shared the old code.
+
+**Rename, make/remove admin, kick, regenerate and delete** are all admin-only and all confirmed via
+`confirmAction` with copy that says what actually happens — "their ratings are kept" on kick and
+delete (ratings have no FK to `Group`/`GroupMember`, so this is literally true, not just
+reassuring), "lose admin permissions" (not membership) on remove-admin, "stops working immediately"
+on regenerate. **`runAction`** (the shared wrapper around every admin mutation) calls `refresh()`
+after a *failure* too, not only on success — the server re-checks the actor's admin status again at
+write time, inside its own advisory lock (Slice A's `assertActingAdmin`), so a `403
+group_admin_required` here means the caller's own role changed server-side since this screen last
+loaded (demoted or kicked from another device, mid-session), and the fix is to resync the screen's
+stale admin controls, not just show an error over them.
+
+**Leave** has three distinct copies, decided client-side from the already-loaded member list (no
+extra request): a sole admin of a group with other members is **blocked** with an informational,
+non-destructive dialog ("promote another member to admin before you can leave" — the server would
+otherwise answer `409 last_admin`, but catching it before the request reads better than showing a
+raw server error for something the client already knows); the sole admin who is **also** the sole
+member gets "Leave" relabelled "Delete and leave" with copy saying the group is gone for good (this
+really does delete the group, since there would be nothing left); everyone else gets a plain "you
+will stop seeing this group, your ratings are kept."
+
+**The `403 not_a_group_member` friendly state** (kicked, left on another device, or the group itself
+was deleted) takes priority over *everything* else once confirmed by the server — including a
+group that's still sitting in the on-disk cache from before. Continuing to render a stale member
+list after the server has said "you're not a member any more" would be a worse failure than losing
+the stale-while-revalidate benefit for this one terminal case, so the check runs ahead of the
+loading/offline/generic-error branches rather than only covering the "nothing cached" path. The
+first time this fires, `dropGroupFromCaches(id)` removes the group from both caches (a `useRef`
+guard stops it from re-running on every re-render) — a later visit should not resurrect a group
+you've confirmed you're no longer in.
+
+### Offline caches — `lib/offline/caches.ts`
+
+Two new `ResourceCache` documents, same LRU-over-one-document pattern as `productCache`:
+`groupsCache` (the whole `GET /api/groups` list, one document) and `groupDetailCache(id)` (one
+`GroupDetail` per group id, LRU-capped at 20 — a user is capped at 20 groups server-side, so this
+never actually evicts anything live, but the cap exists for the same defensive reason
+`productCache`'s 200 does). `dropGroupFromCaches(id)` removes an id from both documents in one call
+— used by the detail screen's `403` handling above. Writing a `GroupDetail` **replaces the whole
+cached entry** rather than merging fields, which is what makes a demoted admin's dropped `code` key
+actually disappear from the cache instead of lingering from an earlier, stale write. No cache schema
+version bump was needed — these are new documents, not a reshape of an existing one.
+
+**Every write here is online-only.** Unlike ratings, there is no outbox entry for any
+`/api/groups*` mutation — the server has no offline-safe path for any of them (the per-user/
+per-group caps and the last-admin invariant are all enforced inside an advisory-locked transaction
+that has to see live state), so `formatGroupError`/`formatApiError`'s existing `NetworkError` →
+"you appear to be offline" handling is the entire offline story for writes: the error surfaces,
+nothing is queued, and the user is told to retry once reconnected.
+
+---
+
 ## Marginal Scroll Compaction (TICKET-P5-006 FE Fixes)
 
 A screen that overflows the viewport by only a handful of pixels reads as broken: the scroll indicator flashes, the content rubber-bands, and there is nothing meaningful below the fold. Every screen-level `ScrollView` host therefore measures itself and tightens its vertical spacing when — and only when — that closes the gap.

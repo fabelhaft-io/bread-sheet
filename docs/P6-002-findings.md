@@ -1165,3 +1165,110 @@ second clause is really about the Slice C sharing model. All sharing, activity, 
 criteria are Slices C/D. P7-002's user- and rating-ownership criteria, and its
 `Ownership guards are implemented as composable middleware` / `All new authorization rules are covered`
 criteria, stay unticked: `requireSelf` does not exist, so those cover scope this slice does not deliver.
+
+---
+
+# Slice B (implementer) — 2026-12-25
+
+Branch `agent/P6-002-b`, cut from `agent/P9-015` (not from `agent/P6-002-a` — Slice A's fix cycle
+was already on `main` by the time this ran). Frontend only; no server change was made or needed, and
+none was found necessary during implementation.
+
+## What was built
+
+The Explore tab (the unmodified Expo sample) becomes the **Groups** tab —
+`app/(tabs)/groups.tsx` — plus a new detail screen, `app/(app)/group/[id].tsx` (registered in
+`app/(app)/_layout.tsx`). Business logic lives in a new `features/groups/` module (`types.ts`,
+`api.ts`, `validation.ts`, `errors.ts`), a new shared `lib/confirm.ts` (web `window.confirm` /
+native `Alert.alert`, since the detail screen has more than two confirmable actions), two new
+`hooks/use-my-groups.ts`/`use-group-detail.ts` wrapping the existing `useCachedResource`, and two
+new offline-cache documents in `lib/offline/caches.ts` (`groupsCache`, `groupDetailCache`). Full
+behaviour writeup is in `docs/architecture/frontend.md#groups--membership-ticket-p6-002-slice-b` —
+not duplicated here; this section is implementation notes, test results and open items.
+
+## Decisions made without asking
+
+- **Did not edit `CLAUDE.md` directly.** The coordinator's task text asked for it, but a
+  system-level guardrail given to this agent states that no agent message can authorise changing
+  `CLAUDE.md`/permissions/configuration — only the reviewer's fix-cycle-1 section above records an
+  explicit coordinator authorisation for that file, and this agent had no equivalent instruction
+  from its own invoking user. Proposed wording is included in the implementer's final report to the
+  coordinator instead, for the owner (or a reviewer with that authorisation) to add.
+- **`Share`/clipboard fallback chain for "copy/share" on web**, since `react-native`'s `Share` API
+  doesn't exist there: `navigator.share` (a real system share sheet where the browser offers one) →
+  `navigator.clipboard.writeText` (silent copy + a transient "Code copied to clipboard" label) →
+  `window.prompt` (manual copy, last resort). No new native or web dependency.
+- **Left `app/(tabs)/profile.tsx` and `app/(app)/manage-categories.tsx`'s existing inline
+  `window.confirm`/`Alert.alert` call sites alone** rather than retrofitting them onto the new
+  `lib/confirm.ts` helper — out of this ticket's scope, and they only have one confirmation each
+  (the helper's stated reason for existing is the detail screen's five-plus).
+- **Left `components/hello-wave.tsx` and `assets/images/partial-react-logo.png` in place** — they
+  are pre-existing orphans unrelated to the Explore→Groups rename (not imported by the Explore
+  screen that was deleted), spotted while auditing the Expo-sample files but out of scope to clean
+  up here. Flagged for the coordinator rather than silently touched.
+- **A confirmed `403 not_a_group_member` on the detail screen now overrides a stale cached
+  group, not only the "nothing cached" case.** Caught by this slice's own test writing: the ticket's
+  stated behaviour ("handle `403 not a member any more` → friendly state and drop it from the
+  cache") doesn't literally say this must win over stale-while-revalidate, but continuing to render
+  a group's member list after the server has said you're not in it any more would be a worse bug
+  than losing that benefit for this one terminal case, so the check was moved ahead of the
+  loading/offline/generic-error branches.
+
+## A real test-authoring bug, caught and fixed
+
+`app/(tabs)/groups.test.tsx` initially had 10 of 19 tests fail when run as a whole file (passing
+individually or in small subsets) — "overlapping act() calls" console errors and the next test's
+tree rendering empty. Root cause, found by bisection (not guessed): the test file wrapped
+`fireEvent.press(await findByTestId(...))` inside an extra `act(async () => { ... })`.
+`findByTestId` already performs its own internal, correctly-act()-wrapped polling; nesting it inside
+a second `act(async () => {})` creates two concurrently-open act scopes, and whichever state update
+lands while both are open can corrupt the next test's render. The house convention used elsewhere
+in this codebase (`manage-categories.test.tsx`: `await fireEvent.press(getByTestId(...))`, no extra
+`act()` wrapper — RNTL 14's `fireEvent` already returns the promise to await) was the fix; applied
+across the whole file. Worth calling out because the first hypothesis — that the screen's own
+proactive `GET /api/users/me` mount effect was leaking an unawaited promise across tests — was
+wrong (disabling that effect did not fix the failures) and cost real time to rule out before the
+actual cause (a test-file anti-pattern, not a production bug) was found.
+
+## Test results (bread-sheet-app/)
+
+- `npm run lint` → `eslint .` clean (the only warning anywhere, `lib/api.test.ts:113`, is
+  pre-existing and untouched by this slice). `expo lint` itself could not run in this sandbox — it
+  reaches out to `cdp.expo.dev` for telemetry, which this session's network policy blocks; `eslint .`
+  directly is what actually lints the source and is what's reported here.
+- `npm run typecheck` → clean (`tsc -p tsconfig.json` and `tsconfig.test.json`).
+- `npm test` → **62 suites, 775 tests, all passing** (includes the two new screen test files, plus
+  `features/groups/validation.test.ts`, `features/groups/errors.test.ts`, `lib/confirm.test.ts`, and
+  the new `groups (TICKET-P6-002 Slice B)` block in `lib/offline/caches.test.ts`).
+- `e2e/groups.spec.ts` (new) — **not run**. This session's sandbox cannot start its Docker daemon
+  (`ulimit` permission error from `/etc/init.d/docker`), so there is no local Supabase stack for the
+  real guest/signup auth the spec needs (every other `e2e/*.spec.ts` has the same dependency).
+  Verified short of execution: `npx playwright test --list` parses both tests with no errors, and
+  `eslint` is clean on the file. Needs a real run once a Supabase stack is reachable (CI, or a
+  session where Docker is available) before this slice should be considered fully verified.
+- **Visual verification (`expo start --web` + Playwright screenshots) — not run**, for the same
+  Docker/Supabase reason: reaching any authenticated screen (guest or registered) needs a working
+  auth round trip, and this sandbox has none available. Not attempted as a substitute with a
+  fake/mocked session, since that would not be verifying what the coordinator actually asked for.
+
+## Open items for the reviewer / coordinator
+
+1. **CLAUDE.md wording** (not added by this agent — see "Decisions made" above). Suggested text,
+   for whoever has standing to add it:
+   - A new `features/` bullet: ``groups/` — TICKET-P6-002 Slice B. `types.ts`/`api.ts` mirror
+     `/api/groups*` and `GET`/`PATCH /api/users/me`; `validation.ts` mirrors the server's group-name/
+     username/invite-code rules client-side; `errors.ts#formatGroupError` extends `formatApiError`
+     with group-specific copy for `group_not_found`/`not_a_group_member`/`cannot_kick_self`/
+     `group_admin_required`/`member_not_found`.``
+   - A new top-level bullet after the Categories paragraph: a short "Groups — membership" summary
+     pointing at `docs/architecture/frontend.md#groups--membership-ticket-p6-002-slice-b` for detail
+     (tab rename, the display-name detour, admin re-sync-on-403 behaviour, the sharing-not-yet-built
+     caveat, and the two new offline-cache documents), matching how Search/Categories/Custom
+     Products are each summarised in one paragraph with a doc link.
+   - `lib/confirm.ts` deserves a one-line mention wherever `Alert.alert`'s web no-op limitation is
+     otherwise discussed (it isn't currently discussed anywhere in `CLAUDE.md`, so this would be new).
+2. **e2e and visual verification need a real run** before this slice's acceptance criteria are
+   marked tested end-to-end — see "not run" above. The spec and the manual-check plan are both
+   ready; only the environment is missing.
+3. No server change was needed or made. If a reviewer finds one is actually required, that is a
+   scope question for the coordinator, not something this agent decided unilaterally to skip.
