@@ -4,7 +4,7 @@ import type { RatingCategory, UserCategory } from '@/features/categories/types';
 import type { CategoryFilterSelection } from '@/features/categories/filter';
 import type { GroupDetail, GroupSummary } from '@/features/groups/types';
 
-import { peekCache, readCache, writeCache } from './store';
+import { getActiveCacheUser, peekCache, readCache, writeCache } from './store';
 
 /**
  * The three read caches Phase 8 keeps on disk (P8-002), expressed as
@@ -145,8 +145,13 @@ export function findCachedRating(
  * product screen reflect it immediately — including when the write is still
  * sitting in the outbox and the server has never seen it.
  */
-export async function upsertCachedRating(entry: RatingEntry): Promise<void> {
+export async function upsertCachedRating(
+  entry: RatingEntry,
+  userId = getActiveCacheUser(),
+): Promise<void> {
+  if (getActiveCacheUser() !== userId) return;
   const current = (await ratingsCache.read()) ?? [];
+  if (getActiveCacheUser() !== userId) return;
   const without = current.filter((item) => item.product.id !== entry.product.id);
   await ratingsCache.write([entry, ...without]);
 }
@@ -179,11 +184,11 @@ export interface QueuedRatingIntent {
  * `products` cache for enough to render — id, name, brand, image — and is
  * only dropped if that device has never seen the product at all either.
  */
-export function reconcileRatingsWithOutbox(
+export async function reconcileRatingsWithOutbox(
   serverRatings: RatingEntry[],
   queuedItems: readonly QueuedRatingIntent[],
   previousCached: RatingEntry[] | null,
-): RatingEntry[] {
+): Promise<RatingEntry[]> {
   if (queuedItems.length === 0) return serverRatings;
 
   const queuedByProduct = new Map(queuedItems.map((item) => [item.productId, item]));
@@ -196,10 +201,13 @@ export function reconcileRatingsWithOutbox(
   });
 
   const serverIds = new Set(serverRatings.map((entry) => entry.product.id));
-  const newlyQueued = queuedItems
-    .filter((item) => !serverIds.has(item.productId))
+  const missing = queuedItems.filter((item) => !serverIds.has(item.productId));
+  const products = missing.some((item) => !previousByProduct.has(item.productId))
+    ? await readCache<ProductsDoc>(PRODUCTS_DOC)
+    : null;
+  const newlyQueued = missing
     .map((item) => {
-      const base = previousByProduct.get(item.productId) ?? fallbackRatingBase(item.productId);
+      const base = previousByProduct.get(item.productId) ?? fallbackRatingBase(products?.byId[item.productId]?.data);
       return base ? overlayQueuedIntent(base, item, base.category) : null;
     })
     .filter((entry): entry is RatingEntry => entry != null);
@@ -213,11 +221,10 @@ export function reconcileRatingsWithOutbox(
  * `null` when this device has never cached the product either, at which
  * point there is nothing left to render it with.
  */
-function fallbackRatingBase(productId: string): RatingEntry | null {
-  const product = productCache(productId).peek();
+function fallbackRatingBase(product?: ProductDetail): RatingEntry | null {
   if (!product) return null;
   return {
-    id: `local:${productId}`,
+    id: `local:${product.id}`,
     score: 0,
     taste: 0,
     comment: null,
