@@ -5,6 +5,8 @@ import {
   signIn,
   signUp,
   signOut,
+  SIGN_OUT_FAILED_MESSAGE,
+  SIGN_OUT_OFFLINE_MESSAGE,
   signInAsGuest,
   upgradeAccount,
 } from './index';
@@ -29,6 +31,7 @@ jest.mock('@/lib/supabase', () => ({
       signUp: jest.fn(),
       updateUser: jest.fn(),
       signOut: jest.fn(),
+      getSession: jest.fn(),
     },
   },
 }));
@@ -138,5 +141,40 @@ describe('isEmailAlreadyRegistered (P8-003)', () => {
 
   it('offers copy that tells the user what to do next', () => {
     expect(EMAIL_ALREADY_REGISTERED_MESSAGE).toMatch(/sign in/i);
+  });
+});
+
+describe('signOut when Supabase reports an error (P9-016)', () => {
+  const session = { user: { id: 'u1' } };
+  const offlineError = { name: 'AuthRetryableFetchError', status: 0, message: 'Failed to fetch' };
+
+  beforeEach(() => (clearAllCaches as jest.Mock).mockClear());
+
+  it('keeps the saved data, unsent ratings included, while still signed in', async () => {
+    (mockAuth.signOut as jest.Mock).mockResolvedValue({ error: offlineError });
+    (mockAuth.getSession as jest.Mock).mockResolvedValue({ data: { session }, error: null });
+    await expect(signOut()).resolves.toEqual({ error: { message: SIGN_OUT_OFFLINE_MESSAGE } });
+    expect(clearAllCaches).not.toHaveBeenCalled();
+  });
+
+  it('does not blame the connection when the server failed', async () => {
+    (mockAuth.signOut as jest.Mock).mockResolvedValue({ error: { ...offlineError, status: 503 } });
+    (mockAuth.getSession as jest.Mock).mockResolvedValue({ data: { session }, error: null });
+    await expect(signOut()).resolves.toEqual({ error: { message: SIGN_OUT_FAILED_MESSAGE } });
+    expect(clearAllCaches).not.toHaveBeenCalled();
+  });
+
+  it('keeps the data when it cannot tell whether the session ended', async () => {
+    (mockAuth.signOut as jest.Mock).mockResolvedValue({ error: offlineError });
+    (mockAuth.getSession as jest.Mock).mockResolvedValue({ data: { session: null }, error: offlineError });
+    expect((await signOut()).error).not.toBeNull();
+    expect(clearAllCaches).not.toHaveBeenCalled();
+  });
+
+  it('still clears everything when the session is gone despite the error', async () => {
+    (mockAuth.signOut as jest.Mock).mockResolvedValue({ error: { name: 'AuthApiError', status: 500, message: 'x' } });
+    (mockAuth.getSession as jest.Mock).mockResolvedValue({ data: { session: null }, error: null });
+    await expect(signOut()).resolves.toEqual({ error: null });
+    expect(clearAllCaches).toHaveBeenCalledTimes(1);
   });
 });

@@ -55,10 +55,34 @@ export async function upgradeAccount(email: string, password: string) {
   return supabase.auth.updateUser({ email, password }, { emailRedirectTo: getAuthRedirectUrl() } );
 }
 
-export async function signOut() {
-  const result = await supabase.auth.signOut();
-  // Drop every user-namespaced cache and the pending outbox: the next account
-  // to sign in on this device must never see the previous one's data.
+/** Shown when a sign-out never reached Supabase and the user is still signed in. */
+export const SIGN_OUT_OFFLINE_MESSAGE =
+  "You're still signed in. Signing out needs an internet connection. Please try again once you're online.";
+
+/** Shown when Supabase answered but refused or failed the sign-out. */
+export const SIGN_OUT_FAILED_MESSAGE =
+  "You're still signed in. Signing out didn't work. Please try again in a moment.";
+
+/**
+ * Ends the session and, only once it really has ended, drops every
+ * user-namespaced cache and the pending outbox: the next account to sign in on
+ * this device must never see the previous one's data.
+ *
+ * Supabase keeps the session when its request fails (offline, 5xx) and reports
+ * that as `error`. Wiping anyway would leave the user signed in with their
+ * unsent offline ratings destroyed (P9-016). It can also report an error after
+ * the session is already gone, so ask what is left instead of trusting `error`
+ * alone; when even that is unclear, keep the data.
+ */
+export async function signOut(): Promise<{ error: { message: string } | null }> {
+  const { error } = await supabase.auth.signOut();
+  if (error) {
+    const { data, error: sessionError } = await supabase.auth.getSession();
+    if (data.session || sessionError) {
+      const offline = error.name === 'AuthRetryableFetchError' && !error.status;
+      return { error: { message: offline ? SIGN_OUT_OFFLINE_MESSAGE : SIGN_OUT_FAILED_MESSAGE } };
+    }
+  }
   await clearAllCaches();
-  return result;
+  return { error: null };
 }
