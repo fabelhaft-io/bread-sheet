@@ -1831,22 +1831,22 @@ function into their own files instead of growing that one screen file further.
       Submit button with no scroll required; the hero photo uses `contentFit="contain"` (whole
       pack visible) at a reduced height; the placeholder icon is reduced to match; no floating or
       sticky submit bar was added.
-- [ ] A zero-result "All products" search — only once that exact query has settled, never while
+- [x] A zero-result "All products" search — only once that exact query has settled, never while
       offline or on a failed search — offers `home-search-add-custom` (routes to
       `add-custom-product` with the query pre-filled) and `home-search-scan-barcode` (opens the
       manual-entry sheet); the duplicate-name gate and guest sign-up gate on the create screen
       still fire.
-- [ ] The guest subtitle (profile tab) and the Home guest banner no longer claim ratings are
+- [x] The guest subtitle (profile tab) and the Home guest banner no longer claim ratings are
       local-only/device-tied, and read consistently with each other; the sign-out confirmation
       copy is unchanged.
 - [ ] Home's Mine/All scope control is visually distinct from the category chip row (a segmented
       control vs. chips) and the chip row renders under the "My Ratings" heading, not above it;
       `home-search-scope-mine`/`home-search-scope-all` and `category-chip-row` testIDs are
       unchanged and every existing Playwright/Maestro flow that asserts on them still passes.
-- [ ] `scoreTextColor` clears 4.5:1 (small) / 3:1 (large) contrast against the real light and dark
+- [x] `scoreTextColor` clears 4.5:1 (small) / 3:1 (large) contrast against the real light and dark
       screen backgrounds for every 0.5-step score from 0 to 10, verified by a test that computes
       the ratio numerically (not by eye); the track fill colour is unchanged.
-- [ ] `npm run lint`, `npx tsc --noEmit`, `npm test` all pass in `bread-sheet-app/`.
+- [x] `npm run lint`, `npx tsc --noEmit`, `npm test` all pass in `bread-sheet-app/`.
 
 ### [TICKET-P9-014] Fix Unreliable Product Lookups (`GET /api/products/gtin/:gtin`)
 **Goal:** A barcode scan or manual entry for a product not yet cached locally resolves reliably, instead

@@ -327,3 +327,371 @@ check happens separately, on a new APK, after this work lands.
 
 No file outside `bread-sheet-app/` plus the explicitly-assigned doc set above was touched. No
 `workflows/`, `terraform/`, or `.claude/` file was touched. Nothing was pushed; no PR was opened.
+
+---
+
+# Reviewer review — **BLOCKED** (fix cycle 1)
+
+**Reviewer role.** Independent review of TICKET-P9-015 only. Branch `agent/P9-015`, reviewed at
+HEAD **`3362e0b`** (`a53be7a` plus the merge of `agent/P9-013`'s `a662e86`, a one-line type fix in
+`lib/offline/outbox.test.ts`). P9-015's own commits are `a7c2f96 15efa5e 69d14ac caaf211 2488241
+ebde02f c734d1e a53be7a`; the diff reviewed is `0be19b3..HEAD` restricted to those paths. The
+merged-in P9-013 and P9-016 work is another reviewer's scope — only its *interaction* with P9-015
+was checked (offline submit path, `KeyboardAvoidingScreen` wrapper on the product screen, the
+sign-out change in `profile.tsx`): no conflict, `profile.tsx` merged cleanly into two separate
+hunks, `npm run typecheck` and the full Jest suite are green across the merge.
+
+## Verdict
+
+**BLOCKED** on one deterministic, CI-visible regression (B1) with a verified one-line fix, plus one
+cheap test-coverage gap the ticket's own acceptance criterion asks for (B2). Everything else this
+ticket set out to do works and was verified by execution, not inspection — including the parts the
+implementer could not run (the Playwright suite, the slider's drag/tap gestures, 0.0, the
+screen-reader value, and the contrast numbers re-derived independently of both the module and its
+own test).
+
+## Test matrix (all commands run in this worktree at `3362e0b`)
+
+| Command | Exit | Observed |
+|---|---|---|
+| `npm run typecheck` (`bread-sheet-app/`) | 0 | clean — both `tsconfig.json` and `tsconfig.test.json` |
+| `npm run lint` (`bread-sheet-app/`) | 0 | no errors, no warnings printed |
+| `npx jest --ci` (`bread-sheet-app/`) | 0 | **57 suites, 684 tests, 0 failed** (9.5 s) |
+| Playwright `e2e/` at `3362e0b` | **1** | **10 passed, 1 failed** — `home-search.spec.ts:82` (see **B1**) |
+| Playwright `e2e/` at base `0be19b3` | 0 | **11 passed** — same runner, same stub, same browser |
+| Playwright `e2e/` at `3362e0b` with B1's one-line fix | 0 | **11 passed** |
+| `MAESTRO_PREREQS_ONLY=1 npm run test:maestro` | 0 | `ERROR: Android SDK not found` — environment gap, see below |
+| `server/` suite | not_run | no server file is touched by this ticket |
+
+**How the Playwright suite was run.** `npm run test:e2e` as written cannot run here: the local
+Supabase stack is down (`curl http://localhost:54321/auth/v1/health` → `000`, `docker ps` →
+`Cannot connect to the Docker daemon`) and the browser build this repo's Playwright version wants
+is not installed (`/opt/pw-browsers/chromium_headless_shell-1248/...` missing; 1243 is present).
+Rather than record that as "couldn't run", the suite was executed for real against: this branch's
+own Expo web server on **:8098**, a 40-line stand-in for Supabase's anonymous-sign-in endpoints on
+:54321 (`/auth/v1/signup|token|user|logout`), and `/usr/bin/google-chrome`, driven by a reviewer-side
+config outside the repo. Nothing in the repo was modified. The specs stub `/api/*` themselves, so
+no API server is involved — the same shape CI uses. The base-branch comparison run used a second
+Expo server on :8097 from `git archive 0be19b3`.
+
+**Maestro.** Not required for this ticket: P9-015's own diff touches no camera/scan code (nothing
+under `app/(tabs)/scan.tsx`, `features/products/barcode.ts`, the OCR wrapper or `e2e/maestro/`).
+The absence of the SDK was proved, not inferred: `ANDROID_HOME` unset, `ls ~/Android/Sdk` and
+`ls /usr/local/lib/android/sdk` → "No such file or directory", `command -v maestro adb` → nothing
+(only `/usr/bin/java`). Both Maestro flows assert on `product-(screen|not-found|offline|error)`
+testIDs, all of which this ticket preserves (see the testID audit below).
+
+**Device evidence (coordinator, recorded here as theirs, not mine).** Release APK of `a53be7a`,
+Android API 37, 1080×2400, 2026-12-25: unrated product shows `–/10` with the hint; tapping the
+disabled Submit sends nothing; `+` gives 5.0; the Home scope control and chips are fine in light,
+dark and at font scale 2.0; the no-results "Add" opens the add screen with the query filled in;
+scores are readable in both themes. Submit is **not** visible without scrolling for a real product
+(Nutella: the comment field is the last thing visible, the button just below).
+
+## Blocking
+
+### B1 — this branch breaks an existing Playwright spec, deterministically
+
+`e2e/home-search.spec.ts:82 "the scope toggle switches to All products and renders a global
+result"` fails **3 runs out of 3** on `3362e0b` and passes **3 out of 3** on `0be19b3`, same
+runner, same stub, same browser:
+
+```
+Error: strict mode violation: getByText('Pepsi') resolved to 2 elements:
+    1) <div …>Pepsi</div>      2) <div …>PepsiCo</div>
+  at e2e/home-search.spec.ts:106
+```
+
+**Root cause, and it is interesting.** The final DOM is byte-identical before and after (both
+render the result card's name *and* brand, so `getByText('Pepsi')` — a case-insensitive substring
+locator — always resolves to 2 nodes once the results paint). The spec passed before only because
+it was **satisfied earlier, by the wrong element**: during the 300 ms debounce the old code fell
+straight through to the stale zero-result branch and rendered *"No products found for “pepsi”."*,
+a single node containing "pepsi", which `toBeVisible()` accepted — the assertion never waited for
+the real search result at all. P9-015's `!searchHasSettled` gate correctly removes that stale
+state, so the assertion now has to wait for the genuine result list, and hits the locator's
+pre-existing ambiguity. **The ticket fixed a real bug and, in doing so, removed the crutch an
+existing spec was leaning on.** That is exactly the case the brief's "Playwright specs updated"
+line is for.
+
+**Fix (verified, one line).** `e2e/home-search.spec.ts:106`:
+
+```ts
+await expect(page.getByText('Pepsi', { exact: true })).toBeVisible({ timeout: 10_000 });
+```
+
+the same `{ exact: true }` the spec already applies to `'Coca-Cola'` on line 48, for the same
+reason, with the comment above it explaining it. With that single change the whole suite is
+**11 passed** against this branch (run and confirmed). Worth adding a sentence to the spec's
+comment noting that the assertion now genuinely waits for the result list.
+
+Why this blocks rather than being a note: the `e2e` job in `.github/workflows/test.yml` runs this
+suite on every PR, so opening the PR as-is produces a red required check.
+
+### B2 — AC 1 asks for a test that does not exist; the three behaviours it names are unguarded
+
+AC 1 says `0.0` must be "reachable and distinguishable from the unset state (**verified via a test
+that does not rely on truthiness**)" and that the slider's `accessibilityValue.text` must read
+`"Not chosen"` while unset. The shipped **code is correct** — I verified all of it by executing it
+(below) — but **no test covers it**, and `grep` finds no test in the repo touching `taste-step-minus`,
+a 0 score, or `"Not chosen"`. Mutation testing in a scratch copy confirms the gap: with the full
+684-test suite as the oracle,
+
+| Mutation (scratch copy) | Suite result |
+|---|---|
+| `taste === null` → `!taste` in `handleSubmit`, the Submit gate, the hint gate **and** `isUnset = !value` in `taste-slider.tsx` (i.e. "0 means unset" reintroduced) | **survives — suite still green** |
+| `accessibilityValue.text`: `'Not chosen'` → `'5 out of 10'` | **survives — suite still green** |
+| guest copy on Home and Profile reverted to the old, untrue strings | **survives — suite still green** |
+| stepper no longer jumps to 5.0 from unset | killed (11 tests) |
+| Submit not disabled while unset | killed (`product-screen.test.tsx`) |
+| `!searchHasSettled` branch deleted | killed (`home-search-all.test.tsx`) |
+| `router.setParams({ query: undefined })` deleted | killed (`add-custom-product.test.tsx`) |
+| `scoreTextColor` returns the un-adjusted base colour | killed (`score-color.test.ts`, 2 cases) |
+
+So the new tests are real tests (six of eight mutations killed), but the single most load-bearing
+invariant of this ticket — *0 is a score, not "no score"* — is the one nothing holds down. Please
+add, in `components/taste-slider.test.tsx` (new) or `product-screen.test.tsx`:
+
+1. a product screen test that steps down to `0.0`, asserts the badge reads `0.0` (not `–`), that
+   `rating-score-hint` is gone and Submit is enabled, and that submitting posts `taste: 0`;
+2. an assertion that the slider's `accessibilityValue` is `{ min: 0, max: 10, now: undefined,
+   text: 'Not chosen' }` while unset and `{ …, now: 5, text: '5.0 out of 10' }` after one `+`.
+
+Both pass against the current code — I wrote and ran exactly these as throwaway probes (output
+below), so this is adding a guard, not chasing a defect.
+
+## What I executed, criterion by criterion
+
+Everything below was **run**, not read. Probe files lived outside the repo / in a scratch copy and
+are not part of the branch.
+
+**AC 1 — no accidental 5.0.**
+- Unset state rendered and photographed in light and dark, 412×915 and 320×568: grey `–/10` badge,
+  **no** filled track, `rating-score-hint` "Choose a score first", Submit visibly dimmed.
+- Track fill and thumb are genuinely `opacity: 0` while unset, `1` once set (dumped from the
+  rendered tree: `UNSET: [{opacity:1,bg:'#f0ece4'},{opacity:0,bg:'#9BA1A6'},{opacity:0,bg:'#9BA1A6'},…]`
+  → `SET 5.0: […,{opacity:1,bg:'rgb(240,208,96)'},…]`).
+- Submit's disabled state **is** exposed to assistive tech: `accessibilityState.disabled === true`
+  in RNTL, `aria-disabled="true"` in the DOM, and a forced click on it changed nothing (still on
+  the form, no POST).
+- `+` and `−` **both** jump from unset to `5.0` (not 4.5, not 5.5), and neither stepper is disabled
+  while unset.
+- **Drag and tap were executed**, not inferred — the gesture path is the one part unit tests can't
+  reach. Driving the real `GestureDetector` in the browser from the unset state: tap at 80 % of the
+  track → `8.0`; drag to 20 % → `2.0`; drag past the right edge → clamps to `10.0`; past the left
+  edge → clamps to `0.0`.
+- **0.0**: reached via `+` then ten `−`, renders as `0.0` with a coloured (not neutral) badge, hint
+  gone, Submit enabled, `−` correctly disabled at the floor, and `POST /api/ratings` carried
+  `{ productId: 'p1', taste: 0, comment: undefined }` with the success card reading "You gave it a
+  0.0/10". No truthiness anywhere on that path.
+- `accessibilityRole="adjustable"`, `accessibilityValue.text` `"Not chosen"` → `"5.0 out of 10"`,
+  and the `increment`/`decrement` accessibility actions both move the score (unset → 5.0 → 5.5 → 5.0).
+- **Switching products** on the same mounted screen (id `p1` → `p2`) resets to unset — the new
+  product does not inherit the previous one's chosen score.
+- **Offline path identical**: the four offline submit tests pass, and the gate is upstream of every
+  network branch. Nothing else in the app writes a rating — `enqueue(` and `POST /api/ratings` have
+  exactly one call site each, both downstream of the `taste === null` guard.
+- Success card → "Back to product" returns the form with the submitted score intact; the
+  focus-effect cleanup still retires the card (existing tests, green).
+- `focusRating=1` only focuses the comment field; it cannot set a score.
+
+**AC 2 — smaller photo, no scroll.** Measured, not eyeballed, at 412×915 web (deviceScaleFactor 1):
+
+| Product | Submit while **unset** | Submit after a score is chosen |
+|---|---|---|
+| plain, no description, no photo | top 882, bottom 934 → **19 px below the fold** | bottom 898 → **fully visible** |
+| plain, no description, with photo | top 882, bottom 934 → **19 px below the fold** | bottom 898 → **fully visible** |
+| with a description | bottom 1016 → 101 px below | bottom 980 → 65 px below |
+
+So the criterion as literally written ("a plain packaged product … shows name, score and the
+Submit button with no scroll required") is **not met in the state the user arrives in** — and the
+thing that costs exactly those ~36 px is this ticket's own new "Choose a score first" hint, which
+sits between the comment box and the button. It is met the moment a score is chosen. The *brief*
+says "or as near as possible", and the coordinator accepted the same result on the device, so this
+is not treated as blocking — but the box is left unticked rather than ticked with a footnote.
+See **D1** for a change that would make it strictly true and read better at the same time.
+`contentFit="contain"` (whole pack visible), 140 px height and the 44 px placeholder icon are all
+confirmed in the renders; no floating/sticky bar was added.
+
+**AC 3 — no-results next steps.** Executed in the browser against a stubbed search:
+`Add "<query>"` and `Scan or enter a barcode` appear only after the query settles; the Scan button
+opens the manual sheet **in place** (URL unchanged); the Add button pushes
+`/(app)/add-custom-product?query=…` and the create screen's search box is pre-filled. Edge cases
+driven through the real UI: trailing/leading whitespace (trimmed), `a"b”c 🍹 <script>` (rendered as
+text, round-tripped intact, no injection), RTL (`שלום עולם`), and a 95-character query. Offline and
+error branches never reach the CTA (unit tests, and they branch earlier in the same chain). For an
+anonymous user, pressing Create on the add screen lands on `add-custom-product-signup-gate` — the
+guest gate still fires; the duplicate-name nudge is unchanged and its tests pass.
+
+**AC 4 — guest wording.** Both strings confirmed on screen (Home banner and Profile subtitle, light
+and dark). The sign-out confirmation is byte-identical to before (`git diff` on `profile.tsx` shows
+only the subtitle hunk from this ticket and P9-016's separate `signOut` hunk).
+
+**AC 5 — segmented control and chip placement.** Confirmed visually in all four
+theme × size combinations: the scope control now reads as part of the search field and the category
+chips sit under "MY RATINGS", filtering the list beneath them. Simulated font scale 2.0 at 320 px
+wide: "All products" wraps to two lines and the control grows — nothing clips or drops below 44 px.
+**testID audit** (`git show 0be19b3:… | grep -o 'testID=…'` vs HEAD, per file): nothing removed or
+renamed anywhere — `home-search-scope-mine`/`-all` simply moved into the `SCOPE_OPTIONS` constant,
+`category-chip-row`/`-all`/`-<id>`/`-uncategorized` unchanged, every product-screen testID the
+Maestro flows match on unchanged; three testIDs added (`home-search-add-custom`,
+`home-search-scan-barcode`, `rating-score-hint`, plus `rating-submit-button`,
+`taste-step-minus`/`-plus`). The *flows* clause of this criterion is what **B1** fails.
+
+**AC 6 — score colour.** Re-derived the WCAG ratios myself, with my own luminance/contrast code,
+independent of both `lib/score-color.ts` and `lib/score-color.test.ts`, for all 21 half-step scores:
+
+```
+worst-case contrast on the declared backgrounds:
+  light small 4.50   light large 3.00   dark small 6.47   dark large 6.47
+```
+
+Clears 4.5:1 / 3:1 everywhere — criterion met, and `scoreFillColor` is byte-identical to the old
+gradient (`rgb(245,166,35)` / `rgb(240,208,96)` / `rgb(76,175,80)`). **Against the real
+backgrounds, not just the declared ones:** both call sites are correct — the Home `ScoreBadge` sits
+inside a `RatingCard` whose background is `colors.background` (`#fff` / `#151718`), not the page
+colour (`#F2F2F7` / `#1C1C1E`), and the product badge sits on the screen background. Worth knowing
+for the future: on the Home *page* colour the same palette would drop to **4.03:1** (light, score
+9), so the headroom is zero by construction — the search tab's own `grep` shows no other score text
+in the app today (`scoreTextColor`/`scoreFillColor` have exactly two call sites), but any new
+surface that is not `colors.background` needs a third background in `BACKGROUND_RGB`. See **F3**.
+
+## Findings
+
+### F1 — a late-arriving prefill silently replaces a score the user already chose (medium, pre-existing code, newly meaningful)
+
+`product/[id].tsx`'s prefill effect fires whenever `existingRating` arrives, with no regard for
+whether the user has already touched the control. Executed probe:
+
+```
+PROBE late-prefill → user 5.0 kept: false | server 8.0 applied: true
+```
+
+(product paints, ratings list still in flight, user presses `+` → badge shows 5.0, ratings list
+resolves with a stored 8 → badge becomes 8.0 and the typed comment is replaced). Submitting then
+sends a score the user did not choose, which is precisely what this ticket exists to prevent. The
+window is narrow — it needs a cold ratings cache (fresh install, post-`v3` wipe, sign-out, account
+switch) *and* an existing rating for that product *and* a tap inside a few hundred ms — and the
+code is unchanged from before the ticket, so this is not a regression. It is only now *expressible*:
+before, "5" on screen meant nothing, so overwriting it was free; now a value on screen is a promise
+that the user chose it. Suggested fix (small): gate the prefill on a `userTouchedRef` that
+`setTaste`/`setComment` set, i.e. prefill only while the user has not interacted.
+
+### F2 — the unset badge's "–" fails the brief's own 3:1 target on white (medium)
+
+`#9BA1A6` on `#fff` is **2.61:1** against a 3:1 large-text target (dark is fine: `#6b7177` on
+`#151718` = 3.64:1). The implementer flagged this as unchecked; it is now checked and it does not
+clear. The dash is the single most important glyph of the new unset state. `#8A9096` would give
+3.0:1, `#7d8287` ≈ 3.4:1 with room to spare, and both still read as "neutral, not on the
+amber→green scale".
+
+### F3 — other fixed colours in and around the score badge (low, pre-existing)
+
+Same measurement pass, same method:
+
+| Element | Colour / bg | Ratio | Target |
+|---|---|---|---|
+| `"/10"` next to the big score, 18 px / 500 (light) | `#999` on `#fff` | **2.85:1** | 4.5:1 |
+| `"/10"` in Home's `ScoreBadge`, 10 px (light) | `#aaa` on card `#fff` | **2.32:1** | 4.5:1 |
+| slider scale labels `0 / 5 / 10`, 12 px (light) | `#aaa` on `#fff` | **2.32:1** | 4.5:1 |
+| unfilled slider track (the only cue the control exists while unset) | `#e0ddd8` on `#fff` | **1.35:1** | 3:1 (WCAG 1.4.11) |
+| segmented control label, unselected (light) | `#687076` on `#e7e8ed` | **4.11:1** | 4.5:1 |
+| segmented control label, selected (light) | `#0a7ea4` on `#d3e3ec` | **3.51:1** | 4.5:1 |
+| `Add "<query>"` label (light) | `#0a7ea4` on `#F2F2F7` | **4.15:1** | 4.5:1 |
+
+All dark-theme equivalents pass. None of these is inside AC 6's wording (which scopes the
+requirement to `scoreTextColor`), and all but the last two predate the ticket — but the segmented
+control and the Add button are new surfaces introduced *by* an accessibility-motivated ticket, so
+they are worth a pass with the same ruler. A single darker tint for light mode (e.g. `#0b6e8f`,
+5.0:1 on `#F2F2F7`) would fix both new ones.
+
+### F4 — the `Add "<query>"` label can promise more than the create screen will accept (low)
+
+`isSearchableQuery` allows up to 100 raw characters, but `add-custom-product` clamps the handed-over
+query to `CUSTOM_PRODUCT_NAME_MAX_RAW_CHARS` (80). Executed: a 95-character query renders a
+101-character button label and silently arrives as 80 characters in the create box. Either ellipsise
+the label (`Add "qqqq…"`) or carry the clamp into the label so the button does not promise a name
+the next screen will quietly shorten.
+
+### F5 — `compactStyles.searchContainer` on the chip row is now the wrong override (low)
+
+`CategoryChipRow` still applies `compact && compactStyles.searchContainer` (`marginTop:
+SPACING_COMPACT.tightGap`) although `a53be7a` changed the row's base style from `marginTop: 12` to
+`marginBottom: 12`. In compact mode the row therefore *gains* a top margin it does not have
+uncompacted, and its new `marginBottom` is never compacted — compaction nudging spacing up instead
+of down. One line: give the row its own `compactStyles` entry with `marginBottom:
+SPACING_COMPACT.tightGap`.
+
+### F6 — `test-results/` is not git-ignored (low, pre-existing)
+
+Running the Playwright suite leaves `bread-sheet-app/test-results/` as untracked files in the
+worktree (removed again here, worktree verified clean). A `.gitignore` line would stop the next
+agent or contributor from committing trace zips.
+
+## Design & usability (proposals for the owner — nothing was changed)
+
+**D1 — move "Choose a score first" to the slider it is about.** It currently sits between the
+comment box and the button, roughly a screen away from the control it refers to, and it is what
+pushes Submit 19 px below the fold in the as-arrived state (AC 2 above). Putting it directly under
+the badge (or using it as the disabled button's own label, "Choose a score first" instead of
+"Submit Rating") puts the instruction next to the thing to act on *and* makes AC 2 strictly true
+for a plain product. This is my main recommendation on these screens.
+
+**D2 — the unset slider is barely discoverable.** With the fill and thumb at `opacity: 0`, the only
+evidence a slider exists is an 8 px `#e0ddd8` bar at 1.35:1 against white, plus tick marks at even
+lower contrast. The copy ("Drag the slider or use − / + to set your score.") carries the whole
+affordance. A hollow/outlined thumb parked at the middle — clearly unfilled, clearly grabbable —
+would keep "no score chosen" honest while giving the user something to grab. (The `−`/`+` buttons
+are a perfectly good fallback, so this is a polish item, not a dead end.)
+
+**D3 — the hero backdrop should be white in light mode.** Agreed with the coordinator's device
+observation, and reproduced here: `heroImageWrap` uses `colors.icon + '11'`, a pale grey, and most
+product photos (Open Food Facts, and anything shot on a light surface) have a white background, so
+the pack renders as a white rectangle sitting on a grey mat with a visible seam — see the tall-image
+render. White in light mode (and keeping the tint in dark, where a white photo on `#151718` is the
+harsher case) removes the seam. Also note `contain` in a full-width 140 px box makes a portrait pack
+very small — a 3:8 image occupies ~52 px of the 412 px width. If that proves too small on device,
+constraining the wrap's width rather than its height is the lever.
+
+**D4 — the dash glyph.** `–` at 52 px / weight 800 renders as a short thick bar that reads a little
+like a redaction mark. `?` is wrong (it implies a question), but a lighter weight for the unset
+glyph only, or `—/10` in the same weight as `/10`, would read more like "nothing here yet".
+
+**D5 — the sign-out warning is now the last untrue bit of guest copy.** "You will lose all your
+guest data. This cannot be undone." The brief says to keep it, and losing *access* is real, but it
+sits oddly next to the newly-corrected "your ratings can only be reached from this phone". "You
+will not be able to reach these ratings again." would be both true and more frightening in the
+right way. Owner's call — explicitly out of scope for this ticket.
+
+**D6 — dark-mode selected segment.** With `tint === '#fff'` in dark mode the selected segment's
+background is `#ffffff22`, so selection is carried almost entirely by the label colour. It is
+legible (11.31:1) but the "which one is on" signal is weaker than in light mode. A brighter selected
+fill in dark would help.
+
+**Nothing found** on: the chip row's behaviour in the empty / no-match / All-products / compact
+states (chips are correctly absent when there is nothing rated, correctly present above the
+no-match state, and never rendered in All-products scope); wording truthfulness of the two new guest
+strings; the no-results CTA ordering; the segmented control at 320 px and font scale 2.0.
+
+## Documentation check
+
+`CLAUDE.md` and `docs/architecture/frontend.md` both describe the code as shipped and were read
+against it line by line — the slider contract, the `null` state, the two colour functions and their
+call sites, the `hasSettled` gate, the consumed-once `query` param, the chip relocation and the
+testID preservation all match. `grep` confirms `scoreTextColor`/`scoreFillColor` really do have only
+two call sites, so "one shared function" is accurate. No endpoint changed, so no `docs/bruno/*.bru`
+update was due; no architecturally significant choice was made, so no ADR is due; `README.md` needs
+nothing. One nuance worth adding when B1/B2 are fixed: the docs say the contrast target is "against
+the real screen background" — true today only because the Home rating card's background happens to
+equal `colors.background`; saying so explicitly would keep the next person from putting a score on
+the `#F2F2F7` page surface (F3).
+
+## What a fix cycle needs to do
+
+1. `e2e/home-search.spec.ts:106` → `getByText('Pepsi', { exact: true })` (**B1**, verified).
+2. Two or three assertions locking `0.0` and `accessibilityValue.text === 'Not chosen'` (**B2**).
+3. Optional in the same pass, each one line: F5, and F2 if the owner wants the unset dash to meet
+   the brief's own contrast bar.
+
+F1, F3, F4, F6 and every **D** item are follow-ups, not fix-cycle work, unless the owner says
+otherwise.
