@@ -6,11 +6,23 @@ import { IconSymbol } from '@/components/ui/icon-symbol';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useSession } from '@/hooks/use-session';
+import { useWindowClass } from '@/hooks/use-window-class';
 import { View, StyleSheet } from 'react-native';
 
 export default function TabLayout() {
   const colorScheme = useColorScheme() ?? 'light';
   const { isAnonymous } = useSession();
+  // TICKET-P9-017 — a side rail replaces the bottom tab bar from `medium` up.
+  // The installed expo-router version bundles its own fork of
+  // `@react-navigation/bottom-tabs` with a `tabBarPosition` option built in
+  // (`node_modules/expo-router/build/react-navigation/bottom-tabs` — not a
+  // separate dependency, and not hand-rolled here): 'left'/'right' flip the
+  // tab bar to a vertical rail beside the screen content instead of writing a
+  // custom rail component. This is a pure `screenOptions` change — the same
+  // `Tabs`/`Tabs.Screen` tree renders regardless of window class, so
+  // unfolding or resizing mid-navigation never remounts a tab's screen.
+  const { useSideRail } = useWindowClass();
+  const tabBarPosition = useSideRail ? 'left' : 'bottom';
 
   return (
     <Tabs
@@ -18,6 +30,7 @@ export default function TabLayout() {
         tabBarActiveTintColor: Colors[colorScheme].tint,
         headerShown: false,
         tabBarButton: HapticTab,
+        tabBarPosition,
       }}>
       <Tabs.Screen
         name="index"
