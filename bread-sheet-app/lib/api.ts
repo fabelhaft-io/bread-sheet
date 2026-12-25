@@ -39,8 +39,11 @@ export class NetworkError extends Error {
   }
 }
 
-async function authHeaders(): Promise<Record<string, string>> {
+async function authHeaders(expectedUserId?: string): Promise<Record<string, string>> {
   const { data: { session } } = await supabase.auth.getSession();
+  if (expectedUserId !== undefined && session?.user.id !== expectedUserId) {
+    throw new ApiError(401, 'The active account changed', null);
+  }
   if (!session) return {};
   return { Authorization: `Bearer ${session.access_token}` };
 }
@@ -50,13 +53,19 @@ async function authHeaders(): Promise<Record<string, string>> {
 // Matched against the WAF's "edge-bypass" rule (terraform/dev-geo-restriction.tf)
 const EDGE_BYPASS_SECRET = process.env.EXPO_PUBLIC_EDGE_BYPASS_SECRET;
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const headers = await authHeaders();
+interface AuthOptions {
+  /** Refuse to send the request with credentials for a different account. */
+  expectedUserId?: string;
+}
+
+async function request<T>(path: string, options: RequestInit & AuthOptions = {}): Promise<T> {
+  const { expectedUserId, ...fetchOptions } = options;
+  const headers = await authHeaders(expectedUserId);
 
   let res: Response;
   try {
     res = await fetch(`${BASE_URL}${path}`, {
-      ...options,
+      ...fetchOptions,
       headers: {
         'Content-Type': 'application/json',
         ...headers,
@@ -106,14 +115,14 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 /** Options a caller may pass through to `fetch` on a `GET`. Currently just `signal`
  * (TICKET-P6-008 — cancelling a superseded debounced search request). */
-export interface GetOptions {
+export interface GetOptions extends AuthOptions {
   signal?: AbortSignal;
 }
 
 export const api = {
   get: <T>(path: string, options?: GetOptions) => request<T>(path, options),
-  post: <T>(path: string, body: unknown) =>
-    request<T>(path, { method: 'POST', body: JSON.stringify(body) }),
+  post: <T>(path: string, body: unknown, options?: AuthOptions) =>
+    request<T>(path, { ...options, method: 'POST', body: JSON.stringify(body) }),
   put: <T>(path: string, body: unknown) =>
     request<T>(path, { method: 'PUT', body: JSON.stringify(body) }),
   patch: <T>(path: string, body: unknown) =>

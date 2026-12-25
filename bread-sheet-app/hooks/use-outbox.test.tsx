@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native';
 import { AppState } from 'react-native';
+import type { OutboxRating } from '@/lib/offline/outbox';
 
 import { OutboxProvider, useOutbox } from './use-outbox';
 
@@ -40,41 +41,43 @@ describe('OutboxProvider', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockReadOutbox.mockResolvedValue([]);
-    mockFlushOutbox.mockResolvedValue({ synced: [], dropped: [], remaining: [] });
+    mockFlushOutbox.mockResolvedValue({ aborted: false, synced: [], dropped: [], remaining: [] });
     mockProbeConnectivity.mockResolvedValue({ ok: true, backoff: false });
   });
 
-  it('does not apply a flush’s result once the signed-in user has changed while it was in flight', async () => {
+  it('keeps hydrated badges when the flush reports an abandoned pass', async () => {
     mockUseSession.mockReturnValue(session('A'));
-    let resolveFlush: (value: { synced: string[]; dropped: never[]; remaining: never[] }) => void = () => {};
-    mockFlushOutbox.mockImplementation(
-      () => new Promise((resolve) => { resolveFlush = resolve; }),
-    );
+    mockReadOutbox.mockResolvedValue([{ productId: 'a' }]);
+    mockFlushOutbox.mockResolvedValue({ aborted: true, synced: [], dropped: [], remaining: [] });
 
-    const { result, rerender } = await renderHook(() => useOutbox(), { wrapper: OutboxProvider });
+    const { result } = await renderHook(() => useOutbox(), { wrapper: OutboxProvider });
 
-    let flushPromise!: Promise<void>;
-    await act(async () => {
-      flushPromise = result.current.flush();
-    });
-
-    // The session changes to a different user while that flush is still
-    // pending — a sign-out/sign-in, or an anonymous→registered upgrade.
-    mockUseSession.mockReturnValue(session('B'));
-    await act(async () => {
-      rerender({});
-    });
-
-    await act(async () => {
-      resolveFlush({ synced: ['111'], dropped: [], remaining: [] });
-      await flushPromise;
-    });
-
-    // The result belonged to A's flush; it must not bump B's ratingsVersion
-    // or otherwise touch state now that B is signed in.
-    expect(result.current.ratingsVersion).toBe(0);
-    expect(result.current.failures).toEqual([]);
+    expect(mockFlushOutbox).toHaveBeenCalledWith('A');
+    expect(result.current.isQueued('a')).toBe(true);
   });
+
+  it('hides A’s badges while B hydrates and preserves B’s badges when A finishes', async () => {
+    mockUseSession.mockReturnValue(session('A'));
+    mockReadOutbox.mockResolvedValueOnce([{ productId: 'a' }]);
+    let resolveB!: (items: Pick<OutboxRating, 'productId'>[]) => void;
+    mockReadOutbox.mockImplementationOnce(() => new Promise((resolve) => { resolveB = resolve; }));
+    let resolveA!: () => void;
+    mockFlushOutbox.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveA = () => resolve({ aborted: false, synced: ['a'], dropped: [], remaining: [] });
+    })).mockResolvedValueOnce({ aborted: false, synced: [], dropped: [], remaining: [{ productId: 'b' }] });
+    const { result, rerender } = await renderHook(() => useOutbox(), { wrapper: OutboxProvider });
+    expect(result.current.isQueued('a')).toBe(true);
+
+    mockUseSession.mockReturnValue(session('B'));
+    await rerender({});
+    expect(result.current.isQueued('a')).toBe(false);
+    await act(async () => { resolveB([{ productId: 'b' }]); });
+    expect(result.current.isQueued('b')).toBe(true);
+    await act(async () => { resolveA(); });
+    expect(result.current.isQueued('b')).toBe(true);
+    expect(result.current.ratingsVersion).toBe(0);
+  });
+
 });
 
 describe('OutboxProvider — connectivity self-healing (P9-013)', () => {
@@ -90,7 +93,7 @@ describe('OutboxProvider — connectivity self-healing (P9-013)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockReadOutbox.mockResolvedValue([]);
-    mockFlushOutbox.mockResolvedValue({ synced: [], dropped: [], remaining: [] });
+    mockFlushOutbox.mockResolvedValue({ aborted: false, synced: [], dropped: [], remaining: [] });
     mockProbeConnectivity.mockResolvedValue({ ok: true, backoff: false });
     mockClearOutboxBackoff.mockResolvedValue([]);
   });
@@ -266,7 +269,7 @@ describe('OutboxProvider — connectivity self-healing (P9-013)', () => {
     mockFlushOutbox.mockClear();
     mockProbeConnectivity.mockClear();
     mockProbeConnectivity.mockResolvedValue({ ok: false, backoff: false });
-    let resolveFlush: (value: { synced: string[]; dropped: never[]; remaining: never[] }) => void =
+    let resolveFlush: (value: { aborted: boolean; synced: string[]; dropped: never[]; remaining: never[] }) => void =
       () => {};
     mockFlushOutbox.mockImplementation(
       () => new Promise((resolve) => { resolveFlush = resolve; }),
@@ -290,7 +293,7 @@ describe('OutboxProvider — connectivity self-healing (P9-013)', () => {
     expect(mockProbeConnectivity).not.toHaveBeenCalled();
 
     await act(async () => {
-      resolveFlush({ synced: [], dropped: [], remaining: [] });
+      resolveFlush({ aborted: false, synced: [], dropped: [], remaining: [] });
       await Promise.resolve();
       await Promise.resolve();
     });

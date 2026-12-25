@@ -184,13 +184,13 @@ export async function readCache<T>(name: string): Promise<T | null> {
   try {
     envelope = JSON.parse(raw) as Envelope<T>;
   } catch {
-    await removeCache(name);
+    await removeUserCache(userId, name);
     return null;
   }
 
   if (!envelope || envelope.v !== CACHE_SCHEMA_VERSION) {
     // Wipe rather than migrate — see the module comment.
-    await removeCache(name);
+    await removeUserCache(userId, name);
     return null;
   }
 
@@ -255,8 +255,10 @@ async function writeRaw(userId: string, name: string, contents: string): Promise
 
 /** Delete a single document for the active user. */
 export async function removeCache(name: string): Promise<void> {
-  const userId = activeUserId;
-  if (!userId) return;
+  if (activeUserId) await removeUserCache(activeUserId, name);
+}
+
+async function removeUserCache(userId: string, name: string): Promise<void> {
   memory.delete(memoryKey(userId, name));
   const uri = documentUri(userId, name);
   if (!uri) {

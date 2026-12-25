@@ -1,4 +1,5 @@
 import { ApiError, NetworkError, api } from './api';
+import { supabase } from './supabase';
 
 jest.mock('./supabase', () => ({
   supabase: {
@@ -25,6 +26,24 @@ describe('api', () => {
     });
     const product = await api.get<{ id: string; name: string }>('/api/products/123');
     expect(product).toEqual({ id: '1', name: 'Bread' });
+  });
+
+  it('does not send a queued POST if auth resolves with the newly active account', async () => {
+    const getSession = jest.mocked(supabase.auth.getSession);
+    const session = (id: string) => ({
+      data: { session: { user: { id }, access_token: `token-${id}` } },
+    } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+    getSession.mockResolvedValueOnce(session('B'));
+    await expect(api.post('/api/ratings', { taste: 8 }, { expectedUserId: 'A' }))
+      .rejects.toMatchObject({ status: 401 });
+    expect(global.fetch).not.toHaveBeenCalled();
+
+    getSession.mockResolvedValueOnce(session('A'));
+    jest.mocked(global.fetch).mockResolvedValueOnce({ ok: true, status: 204 } as Response);
+    await api.post('/api/ratings', { taste: 8 }, { expectedUserId: 'A' });
+    expect(global.fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer token-A' }),
+    }));
   });
 
   it('throws ApiError carrying the HTTP status on a non-2xx response', async () => {

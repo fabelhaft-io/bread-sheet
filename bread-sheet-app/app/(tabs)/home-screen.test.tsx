@@ -3,7 +3,8 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 
 import { NetworkError } from '@/lib/api';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
-import { categoryFilterCache, ratingsCache, upsertCachedRating } from '@/lib/offline/caches';
+import { categoryFilterCache, productCache, ratingsCache, upsertCachedRating } from '@/lib/offline/caches';
+import { enqueueRating, peekOutbox } from '@/lib/offline/outbox';
 import type { RatingEntry } from '@/features/ratings/types';
 
 import HomeScreen from './index';
@@ -129,6 +130,29 @@ describe('HomeScreen — offline ratings list (P8-002/P8-003)', () => {
     const { findByText, findByTestId } = await render(<HomeScreen />);
 
     await findByText('Sourdough Loaf');
+    await findByTestId('offline-indicator');
+  });
+
+  it('recovers a queued rating from the disk-only product cache on an offline cold start', async () => {
+    const id = 'disk-product';
+    await productCache(id).write({
+      id, name: 'Disk-only loaf', kind: 'PACKAGED', brand: null, image: null,
+      description: null, packaged: null,
+    });
+    await enqueueRating({ productId: id, taste: 8, comment: null });
+    __resetOfflineStoreForTests();
+    setActiveCacheUser('u1');
+    expect(productCache(id).peek()).toBeNull();
+    expect(ratingsCache.peek()).toBeNull();
+    mockUseOutbox.mockReturnValue({
+      ...outbox(),
+      isQueued: (productId: string) => peekOutbox().some((item) => item.productId === productId),
+    });
+    mockApiGet.mockRejectedValue(new NetworkError());
+
+    const { findByText, findByTestId } = await render(<HomeScreen />);
+    await findByText('Disk-only loaf');
+    await findByTestId(`rating-pending-sync-${id}`);
     await findByTestId('offline-indicator');
   });
 

@@ -1,4 +1,4 @@
-import { readDirectoryAsync, writeAsStringAsync } from 'expo-file-system/legacy';
+import { readAsStringAsync, readDirectoryAsync, writeAsStringAsync } from 'expo-file-system/legacy';
 
 import {
   CACHE_SCHEMA_VERSION,
@@ -127,6 +127,21 @@ describe('offline store', () => {
 
     expect(readDirectoryAsync).toHaveBeenCalled();
     expect(files.has(uriFor('u1', 'ratings', CACHE_SCHEMA_VERSION - 1))).toBe(false);
+  });
+
+  it.each(['not JSON', '{}'])('removes an invalid document only from the account that read it (%s)', async (raw) => {
+    setActiveCacheUser('B');
+    await writeCache('ratings', ['B rating']);
+    setActiveCacheUser('u1');
+    await writeAsStringAsync(uriFor('u1', 'ratings'), raw);
+    jest.mocked(readAsStringAsync).mockImplementationOnce(async () => {
+      setActiveCacheUser('B');
+      return raw;
+    });
+
+    expect(await readCache('ratings')).toBeNull();
+    expect(await readCache('ratings')).toEqual(['B rating']);
+    expect(files.has(uriFor('u1', 'ratings'))).toBe(false);
   });
 
   it('reads null and swallows writes when no user is active', async () => {
