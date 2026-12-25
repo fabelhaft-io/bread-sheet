@@ -77,6 +77,21 @@ import { useSession } from './use-session';
  * e.g. the whole tree tearing down) — without this flag, that late call's
  * `maybeSchedulePoll()` would schedule a brand new real timer with nothing
  * left mounted to ever clear it, leaking it for as long as the process runs.
+ *
+ * ## Per-screen resources beyond the ratings list (P9-013 follow-up)
+ *
+ * `ratingsVersion` only ever tells a consumer "the *ratings* cache was
+ * rewritten" — exactly right for the Home tab, but useless to the product
+ * screen (its own `useCachedResource<Product>` call) or the gtin resolver
+ * (not a cached resource at all, just a one-shot lookup): re-reading the
+ * ratings cache would never refresh either of those. `reportOffline` therefore
+ * takes an optional `onReconnect` callback alongside the id; a successful
+ * probe invokes every registered id's callback (if it supplied one) in the
+ * same tick as the extra flush above, so each screen refreshes *its own*
+ * resource the same ~30 s after connectivity returns, without a second
+ * polling mechanism or any extra requests when nothing is actually offline —
+ * only the ids currently registered (i.e. currently reporting offline) ever
+ * get called.
  */
 
 interface OutboxContextValue {
@@ -106,8 +121,12 @@ interface OutboxContextValue {
    * stable id. While any id is registered, the self-healing poll (above)
    * also probes connectivity, not just flushes the queue. Safe to call with
    * the same id repeatedly; calling with `isOffline: false` unregisters it.
+   * `onReconnect`, when supplied, is called once a probe actually confirms
+   * connectivity is back — the hook to refresh whatever resource that
+   * specific screen owns (the ratings list is covered for free via
+   * `ratingsVersion` instead; this is for everything else).
    */
-  reportOffline: (id: string, isOffline: boolean) => void;
+  reportOffline: (id: string, isOffline: boolean, onReconnect?: () => void) => void;
 }
 
 const OutboxContext = createContext<OutboxContextValue>({
@@ -148,8 +167,9 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
     queuedRef.current = queued;
   }, [queued]);
 
-  // Screens currently reporting "I'm showing offline" (see `reportOffline`).
-  const offlineReportersRef = useRef<Set<string>>(new Set());
+  // Screens currently reporting "I'm showing offline" (see `reportOffline`),
+  // each with the callback (if any) to run once a probe confirms reconnection.
+  const offlineReportersRef = useRef<Map<string, (() => void) | undefined>>(new Map());
 
   // The app is assumed active at mount — nothing in this tree would be
   // rendering if it weren't — and only flips on an explicit background
@@ -226,6 +246,14 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
           // tick, rather than on whatever its own backoff happens to allow.
           await clearOutboxBackoff();
           await flushRef.current();
+          // Tell every currently-offline screen its own resource is worth
+          // refreshing now — the ratings list is covered for free by the
+          // `ratingsVersion` bump the flush above may have just caused, but a
+          // screen with no queued item of its own (the product screen, the
+          // gtin resolver) only ever hears about reconnection through this.
+          for (const onReconnect of offlineReportersRef.current.values()) {
+            onReconnect?.();
+          }
         } else if (!result.backoff) {
           probeBackoffAttemptsRef.current = 0;
         } else {
@@ -243,9 +271,9 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
   }, [runPollTick]);
 
   const reportOffline = useCallback(
-    (id: string, isOffline: boolean) => {
+    (id: string, isOffline: boolean, onReconnect?: () => void) => {
       if (isOffline) {
-        offlineReportersRef.current.add(id);
+        offlineReportersRef.current.set(id, onReconnect);
       } else {
         offlineReportersRef.current.delete(id);
       }

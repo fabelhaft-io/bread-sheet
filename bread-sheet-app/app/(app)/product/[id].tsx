@@ -354,7 +354,7 @@ export default function ProductScreen() {
 
   const { addRecentProduct } = useRecentProducts();
   const { isAnonymous, session } = useSession();
-  const { enqueue, isQueued } = useOutbox();
+  const { enqueue, isQueued, reportOffline } = useOutbox();
   const userId = session?.user.id ?? null;
 
   const { compact, scrollProps } = useFitToScreen();
@@ -381,6 +381,19 @@ export default function ProductScreen() {
   // existed). Unlike the gtin resolver's not-found state there is no gtin to
   // offer "add this product" against — an id is opaque.
   const notFound = loadError instanceof ApiError && loadError.status === 404;
+
+  // P9-013: unlike the Home tab's ratings list, this screen's own resource is
+  // not covered by `ratingsVersion` — a reseed of the ratings cache would do
+  // nothing for `product-offline-indicator`/`product-offline` below. Register
+  // under a stable per-product id with an `onReconnect` that re-runs the real
+  // fetch, so both of those states clear within the same ~30s window the
+  // self-healing poll already gives the Home tab, the same request already
+  // paid for (nothing extra while the product loaded fine).
+  useEffect(() => {
+    const reporterId = `product-${id}`;
+    reportOffline(reporterId, isOffline, () => { void refreshProduct(); });
+    return () => reportOffline(reporterId, false);
+  }, [id, isOffline, reportOffline, refreshProduct]);
 
   // Pending edit on a VERIFIED product (P5-006). Drives both the "review this
   // change" banner and the hide-edit-button-with-notice state.

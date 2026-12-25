@@ -7,6 +7,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { Colors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useOutbox } from '@/hooks/use-outbox';
 import { useSession } from '@/hooks/use-session';
 import { lookupProductByGtin } from '@/features/products/api';
 import { sanitizeBarcodeInput } from '@/features/products/barcode';
@@ -33,6 +34,7 @@ export default function ProductGtinResolverScreen() {
   const colors = Colors[colorScheme];
   const router = useRouter();
   const { isAnonymous } = useSession();
+  const { reportOffline } = useOutbox();
 
   const [state, setState] = useState<'resolving' | 'invalid' | 'not-found' | 'offline' | 'error'>(
     'resolving',
@@ -42,6 +44,17 @@ export default function ProductGtinResolverScreen() {
   // Bumped by the "Try again" buttons to re-run the effect below.
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
+
+  // P9-013: unlike a cached resource, this screen doesn't even have a stale
+  // value to keep showing — "offline with nothing cached" means the lookup
+  // simply never ran. Retrying it (not merely clearing a banner) is the only
+  // thing that means anything here once connectivity returns; `retry` is the
+  // exact same mechanism the "Try again" button already uses below.
+  useEffect(() => {
+    const reporterId = `gtin-${gtin}`;
+    reportOffline(reporterId, state === 'offline', retry);
+    return () => reportOffline(reporterId, false);
+  }, [gtin, state, reportOffline, retry]);
 
   useEffect(() => {
     let cancelled = false;
