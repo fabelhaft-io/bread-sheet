@@ -13,6 +13,7 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { SPACING_COMPACT } from '@/constants/spacing';
@@ -461,6 +462,7 @@ function AddProductFlow({
         testID="add-product-screen"
         {...scrollProps}
       >
+      <CenteredColumn>
         <View style={[styles.infoSection, compact && compactStyles.infoSection]}>
           <ThemedText type="title">Add a product</ThemedText>
           <ThemedText style={styles.body}>
@@ -580,6 +582,7 @@ function AddProductFlow({
             </TouchableOpacity>
           </View>
         ) : null}
+      </CenteredColumn>
       </ScrollView>
     </KeyboardAvoidingScreen>
   );

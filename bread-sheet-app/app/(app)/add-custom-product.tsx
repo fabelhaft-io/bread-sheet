@@ -12,6 +12,8 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
+import { CenteredColumn } from '@/components/responsive/centered-column';
+import { ResponsiveGrid } from '@/components/responsive/responsive-grid';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { SPACING_COMPACT } from '@/constants/spacing';
@@ -20,6 +22,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
 import { useProductSearch } from '@/hooks/use-product-search';
 import { useSession } from '@/hooks/use-session';
+import { GRID_CONTENT_MAX_WIDTH } from '@/hooks/use-window-class';
 import { formatApiError, OFFLINE_MESSAGE } from '@/lib/format-error';
 
 import { createCustomProduct, uploadProductImage } from '@/features/products/api';
@@ -310,6 +313,7 @@ export default function AddCustomProductScreen() {
           testID="custom-product-create-form"
           {...scrollProps}
         >
+        <CenteredColumn>
           <View style={[styles.section, compact && compactStyles.section]}>
             <ThemedText type="subtitle">Add it</ThemedText>
             <ThemedText style={styles.body}>
@@ -411,6 +415,7 @@ export default function AddCustomProductScreen() {
               </Text>
             </TouchableOpacity>
           </View>
+        </CenteredColumn>
         </ScrollView>
       </KeyboardAvoidingScreen>
     );
@@ -425,6 +430,7 @@ export default function AddCustomProductScreen() {
       testID="add-custom-product-screen"
       {...scrollProps}
     >
+    <CenteredColumn maxWidth={GRID_CONTENT_MAX_WIDTH}>
       <View style={[styles.section, compact && compactStyles.section]}>
         <ThemedText type="subtitle">Add something with no barcode</ThemedText>
         <ThemedText style={styles.body}>
@@ -466,29 +472,31 @@ export default function AddCustomProductScreen() {
         </View>
       ) : (
         <View style={[styles.section, compact && compactStyles.section]} testID="custom-product-results">
-          {results.map((result) => (
-            <TouchableOpacity
-              key={result.id}
-              testID={`custom-product-result-${result.id}`}
-              style={[styles.resultRow, { borderColor: colors.icon + '22' }]}
-              onPress={() => router.push({ pathname: '/(app)/product/[id]', params: { id: result.id } })}
-            >
-              <View style={styles.resultBody}>
-                <ThemedText style={styles.resultName}>{result.name}</ThemedText>
-                {result.brand ? (
-                  <ThemedText style={styles.resultBrand}>{result.brand}</ThemedText>
-                ) : null}
-                {result.unverified ? (
-                  <ThemedText
-                    testID={`custom-product-result-unverified-${result.id}`}
-                    style={[styles.resultUnverified, { color: colors.tint }]}
-                  >
-                    🔎 Needs review
-                  </ThemedText>
-                ) : null}
-              </View>
-            </TouchableOpacity>
-          ))}
+          <ResponsiveGrid testID="custom-product-results-grid">
+            {results.map((result) => (
+              <TouchableOpacity
+                key={result.id}
+                testID={`custom-product-result-${result.id}`}
+                style={[styles.resultRow, { borderColor: colors.icon + '22' }]}
+                onPress={() => router.push({ pathname: '/(app)/product/[id]', params: { id: result.id } })}
+              >
+                <View style={styles.resultBody}>
+                  <ThemedText style={styles.resultName}>{result.name}</ThemedText>
+                  {result.brand ? (
+                    <ThemedText style={styles.resultBrand}>{result.brand}</ThemedText>
+                  ) : null}
+                  {result.unverified ? (
+                    <ThemedText
+                      testID={`custom-product-result-unverified-${result.id}`}
+                      style={[styles.resultUnverified, { color: colors.tint }]}
+                    >
+                      🔎 Needs review
+                    </ThemedText>
+                  ) : null}
+                </View>
+              </TouchableOpacity>
+            ))}
+          </ResponsiveGrid>
           {searchHasMore ? (
             <TouchableOpacity
               testID="custom-product-load-more"
@@ -519,6 +527,7 @@ export default function AddCustomProductScreen() {
           </TouchableOpacity>
         </View>
       ) : null}
+    </CenteredColumn>
     </ScrollView>
   );
 }
@@ -573,6 +582,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 12,
     padding: 12,
+    // TICKET-P9-017: previously spaced by the parent section's `gap: 12`;
+    // now a direct child of `ResponsiveGrid`, which doesn't apply its own
+    // gap (see that component's doc comment), so each row carries its own.
+    marginBottom: 12,
   },
   resultBody: {
     gap: 2,
