@@ -1272,3 +1272,16 @@ actual cause (a test-file anti-pattern, not a production bug) was found.
    ready; only the environment is missing.
 3. No server change was needed or made. If a reviewer finds one is actually required, that is a
    scope question for the coordinator, not something this agent decided unilaterally to skip.
+
+### Slice B — coordinator's browser test (2026-12-25)
+
+Two registered users in two browsers against the real API, local Postgres and Supabase: name prompt, create,
+copy code, unknown code, join in lower case with a space, join twice, last admin cannot leave, make/remove
+admin, new code, offline list/detail and recovery (30 s), removal, sole member leaving, and guest → sign up →
+back to Groups. All pass. Found and fixed on the way:
+
+- A refused rename left a former admin with admin controls and the invite code on screen.
+- Copy no longer announces sharing; "ask an admin" (only admins see the code); removing a member says they can
+  return while the current code works.
+- A server error no longer hides the cached list; leaving or deleting drops the group from the caches and goes
+  to the list, also when the screen was opened from a link.
