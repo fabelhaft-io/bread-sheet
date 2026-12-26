@@ -57,7 +57,7 @@ type Product = ProductDetail;
  */
 const RATING_PADDING = 20;
 // The stepper row needs 372 dp (280 track, two buttons, gaps).
-const RATING_COLUMN_MIN_WIDTH = 372 + 2 * RATING_PADDING;
+const RATING_COLUMN_WIDTH = 372 + 2 * RATING_PADDING;
 /** Leaves about 290 dp for photo and details: opened foldables and tablets. */
 const SIDE_BY_SIDE_MIN_WIDTH = 720;
 
@@ -913,7 +913,8 @@ const styles = StyleSheet.create({
     gap: 20,
   },
   photoColumn: { flex: 1 },
-  ratingColumn: { flex: 1, minWidth: RATING_COLUMN_MIN_WIDTH },
+  // A fixed width: with flex + minWidth, Android squeezed the photo column or cut this one off.
+  ratingColumn: { width: RATING_COLUMN_WIDTH },
   stackedColumn: { width: '100%', maxWidth: FORM_MAX_WIDTH, alignSelf: 'center' },
   hidden: { display: 'none' },
   // TICKET-P9-015: shrunk from 260 so a normal product's name, score and
