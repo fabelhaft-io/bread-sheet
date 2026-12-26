@@ -31,9 +31,13 @@ export default defineConfig({
     ? undefined
     : {
         command: 'npm run web',
-        // Signing up refuses to run without it. Never opened here: the local stack
-        // needs no email confirmation.
-        env: { EXPO_PUBLIC_AUTH_REDIRECT_URL: 'http://localhost:3000/auth/callback' },
+        env: {
+          // Specs stub the API; without an address, request paths would start with "/undefined".
+          EXPO_PUBLIC_API_URL: 'http://localhost:3000',
+          // Signing up refuses to run without it. Never opened here: the local stack
+          // needs no email confirmation.
+          EXPO_PUBLIC_AUTH_REDIRECT_URL: 'http://localhost:3000/auth/callback',
+        },
         url: 'http://localhost:8081',
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
