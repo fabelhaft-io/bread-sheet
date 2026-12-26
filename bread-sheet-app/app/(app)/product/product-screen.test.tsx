@@ -1,4 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { ratingsCache } from '@/lib/offline/caches';
+import { enqueueRating, flushOutbox } from '@/lib/offline/outbox';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
 import type { PropsWithChildren } from 'react';
 import { OutboxProvider } from '@/hooks/use-outbox';
@@ -538,6 +540,33 @@ describe('ProductScreen — existing rating pre-fill', () => {
     expect(getByTestId('rating-comment-input').props.value).toBe('My new note');
   });
 
+  it('prefills the synced score when a cold GET arrives after the queued write', async () => {
+    const saved = ratingEntry(PRODUCT, 8, null);
+    let finishGet: ((entries: unknown[]) => void) | undefined;
+    const getRatings = jest.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { finishGet = resolve; }))
+      .mockResolvedValue([saved]);
+    mockProductAndNoExistingRating(PRODUCT);
+    const getOther = mockApiGet.getMockImplementation()!;
+    mockApiGet.mockImplementation((path: string) =>
+      path === '/api/users/me/ratings' ? getRatings() : getOther(path));
+    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
+    await waitFor(() => expect(finishGet).toBeDefined());
+
+    mockApiPost.mockResolvedValue(saved);
+    await act(async () => {
+      await enqueueRating({ productId: PRODUCT.id, taste: 8, comment: null });
+      expect((await flushOutbox()).remaining).toEqual([]);
+    });
+    expect(await ratingsCache.read()).toEqual([saved]);
+
+    await act(async () => { finishGet!([ratingEntry(PRODUCT, 5, null)]); });
+    expect(getRatings).toHaveBeenCalledTimes(3);
+    await findByText('8.0');
+    expect(queryByText('5.0')).toBeNull();
+    expect(await ratingsCache.read()).toEqual([saved]);
+  });
+
   it('shows the "Submit Rating" button when the user has no existing rating', async () => {
     mockProductAndNoExistingRating(PRODUCT);
     const { findByText, findByTestId, queryByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
@@ -575,6 +604,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
   });
 
   it('pre-fills an anonymous user’s own previous rating (P8-003)', async () => {
+    setActiveCacheUser('guest');
     mockUseSession.mockReturnValue({
       session: { user: { id: 'guest', is_anonymous: true } },
       isAnonymous: true,

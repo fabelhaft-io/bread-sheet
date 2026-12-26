@@ -43,9 +43,8 @@ import { useOutbox } from '@/hooks/use-outbox';
 import { useProductSearch } from '@/hooks/use-product-search';
 import { useSession } from '@/hooks/use-session';
 import { useRecentProducts, RecentProduct } from '@/hooks/use-recent-products';
-import { api } from '@/lib/api';
 import { categoryFilterCache } from '@/lib/offline/caches';
-import { readRatingsWithOutbox, visibleRatingsCache } from '@/lib/offline/outbox';
+import { fetchAndReconcileRatings, visibleRatingsCache } from '@/lib/offline/outbox';
 import { formatApiError, OFFLINE_MESSAGE } from '@/lib/format-error';
 import { cardStyles, ProductThumb, RatingCard, relativeTime } from '@/components/rating-card';
 
@@ -356,11 +355,6 @@ export default function HomeScreen() {
 
   // A rating still queued — new, or a change to one the server already has —
   // must survive this fetch; read the disk-backed queue at response time.
-  const fetchRatings = useCallback(async () => {
-    const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings');
-    return (await readRatingsWithOutbox(fresh)) ?? fresh;
-  }, []);
-
   // Anonymous sessions are no longer skipped (P8-003): their ratings live on
   // the server under their anonymous user id, and now that the session survives
   // a restart they are the same ratings tomorrow as they were today.
@@ -374,7 +368,8 @@ export default function HomeScreen() {
   } = useCachedResource<RatingEntry[]>({
     key: userId ? `ratings:${userId}` : null,
     cache: visibleRatingsCache,
-    fetcher: fetchRatings,
+    fetcher: () => fetchAndReconcileRatings(userId),
+    persist: false,
   });
 
   // Optimistic writes and sync outcomes both update Home from disk.

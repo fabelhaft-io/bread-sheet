@@ -46,6 +46,8 @@ export interface CachedResourceOptions<T> {
   key: string | null;
   cache: ResourceCache<T>;
   fetcher: () => Promise<T>;
+  /** False when the fetcher already publishes to the cache. */
+  persist?: boolean;
   /** When false the hook idles — no cache read, no request. Default true. */
   enabled?: boolean;
   /**
@@ -60,6 +62,7 @@ export function useCachedResource<T>({
   cache,
   fetcher,
   enabled = true,
+  persist = true,
   revalidate = true,
 }: CachedResourceOptions<T>): CachedResource<T> {
   const active = enabled && key !== null;
@@ -100,7 +103,7 @@ export function useCachedResource<T>({
       setError(null);
       setIsOffline(false);
       setIsStale(false);
-      void cacheRef.current.write(fresh);
+      if (persist) void cacheRef.current.write(fresh);
     } catch (err) {
       if (gen !== generation.current) return;
       if (err instanceof NetworkError) {
@@ -117,7 +120,7 @@ export function useCachedResource<T>({
         setIsLoading(false);
       }
     }
-  }, [active]);
+  }, [active, persist]);
 
   // Seeding state from the cache *is* the "subscribe to an external system"
   // case the rule exists to permit — the external system here is the on-disk

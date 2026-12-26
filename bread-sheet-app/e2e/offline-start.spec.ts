@@ -42,23 +42,37 @@ test('an expired guest login opens cached Home offline and recovers in place', a
 });
 
 test('cached Home and rating stay usable while API and expired auth requests hang', async ({ page }) => {
-  const hang = () => new Promise<never>(() => {});
+  test.setTimeout(85_000);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const sent: { productId: string; comment: string }[] = [];
+  let currentRatings = ratings;
   let hangApi = false;
   let hangAuth = false;
   let apiRequestsHeld = 0;
   let authRequestsHeld = 0;
-  await page.route('**/auth/v1/**', route => {
+  await page.route('**/auth/v1/**', async route => {
     if (!hangAuth) return route.continue();
-    authRequestsHeld++;
-    return hang();
+    if (new URL(route.request().url()).pathname.endsWith('/token')) authRequestsHeld++;
+    await held;
+    await route.abort().catch(() => {}); // The client may already have aborted it.
   });
-  await page.route('**/api/**', route => {
+  await page.route('**/api/**', async route => {
     if (hangApi) {
       apiRequestsHeld++;
-      return hang();
+      await held;
+      await route.abort().catch(() => {});
+      return;
     }
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/users/me/ratings') return route.fulfill({ json: ratings });
+    if (path === '/api/users/me/ratings') return route.fulfill({ json: currentRatings });
+    if (path === '/api/ratings' && route.request().method() === 'POST') {
+      const rating = route.request().postDataJSON();
+      sent.push(rating);
+      const saved = { ...ratings[0], taste: rating.taste, score: rating.taste };
+      currentRatings = [saved];
+      return route.fulfill({ json: saved });
+    }
     if (path === '/api/products/p1') {
       return route.fulfill({ json: { ...ratings[0].product, packaged: { gtin: '0000000000001' } } });
     }
@@ -93,8 +107,25 @@ test('cached Home and rating stay usable while API and expired auth requests han
   await expect.poll(() => authRequestsHeld).toBeGreaterThan(0);
   await cachedRating.click();
   await page.getByTestId('taste-step-plus').click({ timeout: 3_000 });
+  await page.getByTestId('rating-comment-input').fill('Queued while offline');
   await page.getByTestId('rating-submit-button').click();
   await expect(page.getByText('Saved on this device')).toBeVisible({ timeout: 3_000 });
   await page.getByTestId('rating-submitted-home').click();
   await expect(cachedRating).toBeVisible({ timeout: 3_000 });
+  const notice = page.getByTestId('offline-indicator');
+  await expect(notice).toBeVisible({ timeout: 11_000 });
+  // A retry can only start once auth-js gives up the first held request.
+  await expect.poll(() => authRequestsHeld, { timeout: 12_000 }).toBeGreaterThan(1);
+  expect(sent).toEqual([]);
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+
+  hangAuth = false;
+  hangApi = false;
+  release();
+  await expect(notice).not.toBeVisible({ timeout: 45_000 });
+  await expect.poll(() => sent, { timeout: 45_000 }).toEqual([
+    expect.objectContaining({ productId: 'p1', comment: 'Queued while offline' }),
+  ]);
+  await expect(home.getByTestId('rating-pending-sync-p1')).not.toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
 });

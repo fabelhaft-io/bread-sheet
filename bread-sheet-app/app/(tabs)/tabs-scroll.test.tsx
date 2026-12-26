@@ -1,3 +1,4 @@
+import { setActiveCacheUser } from '@/lib/offline/store';
 import React from 'react';
 import { act, render, waitFor } from '@testing-library/react-native';
 import { PixelRatio, StyleSheet } from 'react-native';
@@ -60,11 +61,13 @@ describe('Tab screens — scroll host (P5-006)', () => {
       isAnonymous: false,
       isLoading: false,
     });
+    setActiveCacheUser('u1');
     api.get.mockResolvedValue([]);
   });
 
   afterEach(() => {
     fontScaleSpy.mockRestore();
+    setActiveCacheUser(null);
   });
 
   it('suppresses the rubber-band bounce on the home screen', async () => {

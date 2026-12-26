@@ -144,6 +144,12 @@ export async function enqueueRating(input: {
   return next;
 }
 
+const ratingsRevision = new Map<string, number>();
+
+function invalidateRatingsRequests(userId: string): void {
+  ratingsRevision.set(userId, (ratingsRevision.get(userId) ?? 0) + 1);
+}
+
 const inFlight = new Map<string, Promise<FlushResult>>();
 const abortedFlush: FlushResult = { aborted: true, synced: [], dropped: [], remaining: [] };
 
@@ -180,6 +186,7 @@ async function runFlush(flushUserId: string, onSynced?: (result: FlushResult) =>
         ...(item.seedSlug !== undefined && { seedSlug: item.seedSlug }),
         ...(item.shareGroupIds !== undefined && { shareGroupIds: item.shareGroupIds }),
       }, { expectedUserId: flushUserId });
+      invalidateRatingsRequests(flushUserId);
       synced.push(item.productId);
       outcomes.set(item.productId, { kind: 'synced' });
       // Replace the optimistic local entry with what the server stored, so ids
@@ -221,6 +228,8 @@ async function runFlush(flushUserId: string, onSynced?: (result: FlushResult) =>
     return [];
   });
 
+  // The overlay changes as completed intents leave the queue.
+  if (synced.length || dropped.length) invalidateRatingsRequests(flushUserId);
   await writeCache(OUTBOX_DOC, remaining);
   if (getActiveCacheUser() !== flushUserId) return abortedFlush;
 
@@ -235,23 +244,27 @@ async function runFlush(flushUserId: string, onSynced?: (result: FlushResult) =>
   return result;
 }
 
-/**
- * Re-fetches the ratings list once and reconciles it against whatever is
- * still queued — replacing a synced rating's made-up local id with the
- * server's real one, and reverting a dropped rating to the server's actual
- * state (no longer queued, so nothing re-injects it). Throws on failure; see
- * the two callers below for why each handles that differently.
- */
-async function fetchAndReconcileRatings(
-  flushUserId: string,
-): Promise<void> {
-  const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings', { expectedUserId: flushUserId });
-  if (getActiveCacheUser() !== flushUserId) return;
-  const [previousCached, queued] = await Promise.all([ratingsCache.read(), readOutbox()]);
-  if (getActiveCacheUser() !== flushUserId) return;
-  const merged = await reconcileRatingsWithOutbox(fresh, queued, previousCached);
-  if (getActiveCacheUser() !== flushUserId) return;
-  await ratingsCache.write(merged);
+function assertRatingsUser(userId: string | null): asserts userId is string {
+  if (!userId || getActiveCacheUser() !== userId) {
+    throw new ApiError(401, 'The active account changed', null);
+  }
+}
+
+/** Fetch, overlay pending edits, and publish only a still-current snapshot. */
+export async function fetchAndReconcileRatings(userId: string | null): Promise<RatingEntry[]> {
+  assertRatingsUser(userId);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const revision = ratingsRevision.get(userId);
+    const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings', { expectedUserId: userId });
+    assertRatingsUser(userId);
+    const merged = (await readRatingsWithOutbox(fresh, userId)) ?? fresh;
+    assertRatingsUser(userId);
+    if (revision !== ratingsRevision.get(userId)) continue;
+    await ratingsCache.write(merged);
+    assertRatingsUser(userId);
+    if (revision === ratingsRevision.get(userId)) return merged;
+  }
+  throw new Error('Ratings changed while refreshing. Please try again.');
 }
 
 async function revalidateRatingsAfterFlush(
@@ -324,8 +337,11 @@ export async function clearOutboxBackoff(): Promise<OutboxRating[]> {
 }
 
 /** Ratings as seen by the UI, including queued rows recoverable only from disk. */
-export async function readRatingsWithOutbox(fresh?: RatingEntry[]): Promise<RatingEntry[] | null> {
+export async function readRatingsWithOutbox(
+  fresh?: RatingEntry[], expectedUserId?: string,
+): Promise<RatingEntry[] | null> {
   const [cached, queued] = await Promise.all([ratingsCache.read(), readOutbox()]);
+  if (expectedUserId !== undefined) assertRatingsUser(expectedUserId);
   const base = fresh ?? cached;
   if (!queued.length) return base;
   const merged = await reconcileRatingsWithOutbox(base ?? [], queued, cached);
