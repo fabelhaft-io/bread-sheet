@@ -1,6 +1,6 @@
 import { listGroupProducts, listMyGroups } from '@/features/groups/api';
 import type { GroupProducts } from '@/features/groups/types';
-import { groupProductsCache, dropGroupFromCaches, ratingsSummaryCache, excludedGroupsCache } from './caches';
+import { groupProductsCache, groupsCache, dropGroupFromCaches, ratingsSummaryCache, excludedGroupsCache } from './caches';
 import { refreshGroupProducts } from './group-products';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from './store';
 
@@ -26,6 +26,7 @@ it('skips guests and registered users with no group', async () => {
   await refreshGroupProducts('solo');
   expect(list).toHaveBeenCalledWith('solo');
   expect(download).not.toHaveBeenCalled();
+  expect(groupsCache.peek()).toEqual([]);
 });
 
 it('throttles periodic refreshes but downloads after a join or share, retaining data on failure', async () => {
@@ -35,6 +36,7 @@ it('throttles periodic refreshes but downloads after a join or share, retaining 
   await refreshGroupProducts('member');
   await refreshGroupProducts('member');
   expect(download).toHaveBeenCalledTimes(1);
+  expect(groupsCache.peek()?.map(({ id }) => id)).toEqual(['g1']);
   expect(groupProductsCache.peek()).toEqual(data);
   await refreshGroupProducts('member', 'joined');
   download.mockRejectedValueOnce(new Error('offline'));

@@ -16,7 +16,12 @@ export async function refreshGroupProducts(userId: string | null, mutation?: 'jo
   try {
     // A successful join is already proof of membership. Otherwise consult
     // the existing list (or discover membership when it isn't cached yet).
-    const groups = mutation === 'joined' ? null : (await groupsCache.read()) ?? await listMyGroups(userId);
+    let groups = mutation === 'joined' ? null : await groupsCache.read();
+    if (mutation !== 'joined' && !groups) {
+      groups = await listMyGroups(userId);
+      if (!current()) return;
+      await groupsCache.write(groups);
+    }
     if (!current()) return;
     const result = groups?.length === 0 ? { products: [] } : await listGroupProducts(userId);
     if (current()) await groupProductsCache.write(result);

@@ -414,13 +414,20 @@ For registered users on `VERIFIED` products the screen additionally calls `GET /
 ## Search — Personal Scope, then Global (TICKET-P6-008)
 
 One search bar in the Home tab header (`app/(tabs)/index.tsx`), with a scope toggle
-(`home-search-scope-mine` / `home-search-scope-all`) that defaults to **Mine**. The same `query`
-state drives both scopes — switching scope re-interprets what's already typed rather than
-clearing it, and the query itself is plain component state, so it does **not** survive a cold
-start (unlike the P6-003 category-chip selection below, which is persisted).
+(`home-search-scope-mine` / `home-search-scope-all`) that defaults to **Mine**. Registered group
+members also have **Groups** (`home-search-scope-groups`). The same query drives every scope:
+switching scope keeps the query, but a cold start clears it.
+
+**Offline rated lists (TICKET-P6-016).** `components/home/rated-list.tsx` renders Mine and Groups
+from the ratings and group-products caches. Both match names, brands and GTIN prefixes of at
+least four digits, and combine search with category chips and user-scoped Newest/Best sorting.
+Best compares raw scores (the highest group average in Groups), newest first on ties. Groups
+maps `suggestedCategory` to seed labels or Other, never to a member's private labels. The shared
+list renders 30 cards at a time with Show more; filters always search the entire cache. Only
+All products uses the live search endpoint.
 
 **Segmented control, not a pill pair (TICKET-P9-015).** The scope toggle is rendered with
-`components/segmented-control.tsx`, a small reusable two-option control (44px-tall segments,
+`components/segmented-control.tsx`, a small reusable control (44px-tall segments,
 `accessibilityRole="button"` + `accessibilityState={{ selected }}` per segment), replacing two
 free-floating `TouchableOpacity` "pills" that read as near-identical to the P6-003 category chip
 row directly below them. The `home-search-scope-mine`/`home-search-scope-all` testIDs are

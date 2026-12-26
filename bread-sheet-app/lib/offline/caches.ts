@@ -1,3 +1,4 @@
+import type { HomeSort } from '@/features/home/rated-products';
 import type { RatingEntry, RatingsSummary } from '@/features/ratings/types';
 import type { ProductDetail } from '@/features/products/types';
 import type { RatingCategory, UserCategory } from '@/features/categories/types';
@@ -333,6 +334,8 @@ export const categoryFilterCache: ResourceCache<CategoryFilterSelection> = {
   write: (value) => writeCache(CATEGORY_FILTER_DOC, value),
 };
 
+export const homeSortCache: ResourceCache<HomeSort> = sharingCache<HomeSort>('home-sort');
+
 // ─── Groups (TICKET-P6-002 Slice B) ───────────────────────────────────────────
 
 /**
@@ -344,8 +347,16 @@ export const categoryFilterCache: ResourceCache<CategoryFilterSelection> = {
  */
 export const groupsCache: ResourceCache<GroupSummary[]> = {
   peek: () => peekCache<GroupSummary[]>(GROUPS_DOC),
-  read: () => readCache<GroupSummary[]>(GROUPS_DOC),
-  write: (value) => writeCache(GROUPS_DOC, value),
+  async read() {
+    const groups = await readCache<GroupSummary[]>(GROUPS_DOC);
+    notifyGroupProducts();
+    return groups;
+  },
+  write(value) {
+    const write = writeCache(GROUPS_DOC, value);
+    notifyGroupProducts();
+    return write;
+  },
 };
 
 interface GroupDetailCacheEntry {
@@ -418,7 +429,7 @@ export async function dropGroupFromCaches(id: string): Promise<void> {
   }
   const list = (await readCache<GroupSummary[]>(GROUPS_DOC)) ?? [];
   if (list.some((g) => g.id === id)) {
-    await writeCache(GROUPS_DOC, list.filter((g) => g.id !== id));
+    await groupsCache.write(list.filter((g) => g.id !== id));
   }
 }
 
