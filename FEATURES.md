@@ -1608,11 +1608,11 @@ ticket is blocked on it and should not be started first.
 **Goal:** Opening the app in a supermarket never waits for the network.
 **Context:** Found 2026-12-26: without reception and with a login older than an hour the screen stayed blank, because the token refresh was awaited. On a weak connection requests hung without a limit.
 **Acceptance Criteria:**
-- [ ] A stored login opens Home with cached ratings within 3 seconds, offline or with requests that never answer. Only a real answer from the server ends a login.
-- [ ] Every request, the token refresh included, ends after a set time and counts as offline.
-- [ ] A rating is confirmed within about 2 seconds without waiting for the server, and is sent once later.
-- [ ] Reception coming back clears the notices, refreshes the login and sends queued ratings without a restart.
-- [ ] An answer requested before a rating was sent never brings the old score back.
+- [x] A stored login opens Home with cached ratings within 3 seconds, offline or with requests that never answer. Only a real answer from the server ends a login.
+- [x] Every request, the token refresh included, ends after a set time and counts as offline.
+- [x] A rating is confirmed within about 2 seconds without waiting for the server, and is sent once later.
+- [x] Reception coming back clears the notices, refreshes the login and sends queued ratings without a restart.
+- [x] An answer requested before a rating was sent never brings the old score back.
 
 ## Phase 9: Agentic Dev Team Infrastructure
 
