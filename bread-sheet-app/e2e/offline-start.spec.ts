@@ -1,4 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Route } from '@playwright/test';
+
+// CI sets no API address, so the path there starts with "/undefined".
+const apiPath = (route: Route) => new URL(route.request().url()).pathname.replace(/^.*(?=\/api\/)/, '');
 
 const ratings = [{
   id: 'r1', score: 8, taste: 8, comment: null, createdAt: '2026-01-01T00:00:00Z',
@@ -11,7 +14,7 @@ test('an expired guest login opens cached Home offline and recovers in place', a
   await page.route('**/auth/v1/**', route => offline ? route.abort() : route.continue());
   await page.route('**/api/**', route => {
     if (offline) return route.abort();
-    if (new URL(route.request().url()).pathname === '/api/users/me/ratings') return route.fulfill({ json: ratings });
+    if (apiPath(route) === '/api/users/me/ratings') return route.fulfill({ json: ratings });
     return route.continue();
   });
 
@@ -64,7 +67,7 @@ test('cached Home and rating stay usable while API and expired auth requests han
       await route.abort().catch(() => {});
       return;
     }
-    const path = new URL(route.request().url()).pathname;
+    const path = apiPath(route);
     if (path === '/api/users/me/ratings') return route.fulfill({ json: currentRatings });
     if (path === '/api/ratings' && route.request().method() === 'POST') {
       const rating = route.request().postDataJSON();
