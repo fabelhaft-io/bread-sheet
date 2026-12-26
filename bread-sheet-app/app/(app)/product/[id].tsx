@@ -56,9 +56,9 @@ type Product = ProductDetail;
  * error / the success card.
  */
 const RATING_PADDING = 20;
-// The stepper row needs 372 dp (280 track, two buttons, gaps).
-const RATING_COLUMN_WIDTH = 372 + 2 * RATING_PADDING;
-/** Leaves about 290 dp for photo and details: opened foldables and tablets. */
+// The stepper row needs 384 dp (280 track, two 40 dp buttons, two 12 dp gaps).
+const RATING_COLUMN_WIDTH = 384 + 2 * RATING_PADDING;
+/** Leaves about 275 dp for photo and details: opened foldables and tablets. */
 const SIDE_BY_SIDE_MIN_WIDTH = 720;
 
 export default function ProductScreen() {
