@@ -88,7 +88,7 @@ test('cached Home and rating stay usable while API and expired auth requests han
   const cachedRating = home.getByTestId('home-ratings-grid').getByText('Cached Sourdough', { exact: true });
   await expect(cachedRating).toBeVisible({ timeout: 15_000 });
   await cachedRating.click();
-  await expect(page.getByTestId('rating-submit-button')).toBeEnabled();
+  await expect(page.getByText('Update my rating')).toBeVisible();
   await page.goBack();
   await expect(cachedRating).toBeVisible();
 
@@ -109,7 +109,8 @@ test('cached Home and rating stay usable while API and expired auth requests han
   await expect(cachedRating).toBeVisible({ timeout: 3_000 });
   await expect.poll(() => authRequestsHeld).toBeGreaterThan(0);
   await cachedRating.click();
-  await page.getByTestId('taste-step-plus').click({ timeout: 3_000 });
+  await page.getByText('Update my rating').click({ timeout: 3_000 });
+  await page.getByTestId('taste-step-plus').click();
   await page.getByTestId('rating-comment-input').fill('Queued while offline');
   await page.getByTestId('rating-submit-button').click();
   await expect(page.getByText('Saved on this device')).toBeVisible({ timeout: 3_000 });

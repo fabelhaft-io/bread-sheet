@@ -742,7 +742,7 @@ function ProductScreenContent({ id, focusRating }: { id: string; focusRating?: s
           omitted entirely rather than shown as "not provided".
         */}
         {gtin ? <ThemedText style={styles.barcodeChip}>{gtin}</ThemedText> : null}
-        {!fullProduct && <ThemedText>Details load when you&apos;re online.</ThemedText>}
+        {!fullProduct && !loading && <ThemedText>Details load when you&apos;re online.</ThemedText>}
 
         {/*
           Edit entry point (P5-006). Registered users only — absent (not

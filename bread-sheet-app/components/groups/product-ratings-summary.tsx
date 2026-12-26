@@ -3,6 +3,7 @@ import { useRouter } from 'expo-router';
 import { ScoreBadge } from '@/components/rating-card';
 import { ThemedText } from '@/components/themed-text';
 import { Colors } from '@/constants/theme';
+import { roundAverage } from '@/features/ratings/round-average';
 import type { RatingEntry, RatingsSummary } from '@/features/ratings/types';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { SharingButton } from './sharing-controls';
@@ -21,7 +22,7 @@ export function ProductRatingsSummary({ mine, groups, global, pending, onEdit }:
 
   const stats = (average: number, count?: number) => (
     <View style={styles.stats}>
-      <ScoreBadge score={Math.round(average * 2) / 2} theme={theme} />
+      <ScoreBadge score={roundAverage(average)} theme={theme} />
       {count !== undefined && <ThemedText>{count} {count === 1 ? 'rating' : 'ratings'}</ThemedText>}
     </View>
   );

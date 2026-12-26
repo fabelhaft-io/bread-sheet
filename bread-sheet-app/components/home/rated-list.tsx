@@ -14,6 +14,7 @@ import {
 } from '@/features/categories/filter';
 import type { GroupProduct } from '@/features/groups/types';
 import { groupRatedRows, selectRatedRows, type HomeRatedRow, type HomeScope, type HomeSort } from '@/features/home/rated-products';
+import { roundAverage } from '@/features/ratings/round-average';
 import type { RatingEntry } from '@/features/ratings/types';
 import { formatApiError } from '@/lib/format-error';
 import { categoryFilterCache, homeSortCache, type ResourceCache } from '@/lib/offline/caches';
@@ -127,11 +128,11 @@ export function RatedList(props: RatedListProps) {
 
   const title = groups ? 'Group Ratings' : 'My Ratings';
   let content;
-  if (!groups && loadingRatings) {
+  if (groups ? !rows && !offline : loadingRatings) {
     content = <ActivityIndicator style={styles.loading} size="small" color={colors.tint} />;
   } else if (!groups && ratingsError && !ratings) {
     content = <EmptyState icon="⚠️" message={formatApiError(ratingsError, 'Could not load your ratings.')} color={colors.icon} />;
-  } else if (!groups && offline && !ratings) {
+  } else if (offline && !rows) {
     content = <EmptyState icon="📴" message="You're offline and haven't opened this list on this device yet." color={colors.icon} />;
   } else if (!rows?.length) {
     content = <EmptyState icon="⭐" color={colors.icon}
@@ -170,9 +171,9 @@ function RatedGrid({ results, scope, theme, openProduct, isQueued }: Pick<RatedL
         {results.slice(0, limit).map((entry) => {
           const visibleGroups = entry.groups?.slice(0, 2);
           const more = (entry.groups?.length ?? 0) - (visibleGroups?.length ?? 0);
-          const label = visibleGroups?.map((group) => `${group.name} ${group.average.toFixed(1)} (${group.count})`).join(' · ');
-          const a11yGroups = visibleGroups?.map((group) => `${group.name}, ${group.average.toFixed(1)} out of 10, ${group.count} ${group.count === 1 ? 'rating' : 'ratings'}`);
-          const score = entry.groups ? Number(entry.score.toFixed(1)) : entry.score;
+          const label = visibleGroups?.map((group) => `${group.name} ${roundAverage(group.average).toFixed(1)} (${group.count})`).join(' · ');
+          const a11yGroups = visibleGroups?.map((group) => `${group.name}, ${roundAverage(group.average).toFixed(1)} out of 10, ${group.count} ${group.count === 1 ? 'rating' : 'ratings'}`);
+          const score = entry.groups ? roundAverage(entry.score) : entry.score;
           return <RatingCard key={entry.id} entry={{ ...entry, score }} bg={colors.background} textColor={colors.text}
             iconColor={colors.icon} theme={theme} onPress={() => openProduct(entry.product.id)}
             pendingSync={!entry.groups && isQueued(entry.product.id)}
