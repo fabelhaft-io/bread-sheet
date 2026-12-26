@@ -124,7 +124,9 @@ export async function enqueueRating(input: {
   seedSlug?: string;
   shareGroupIds?: string[];
 }): Promise<OutboxRating[]> {
+  const userId = getActiveCacheUser();
   const queue = await readOutbox();
+  if (!userId || getActiveCacheUser() !== userId) throw new Error('The active account changed.');
   const previous = queue.find((item) => item.productId === input.productId);
   const item: OutboxRating = {
     productId: input.productId,
@@ -142,20 +144,26 @@ export async function enqueueRating(input: {
   return next;
 }
 
+const ratingsRevision = new Map<string, number>();
+
+function invalidateRatingsRequests(userId: string): void {
+  ratingsRevision.set(userId, (ratingsRevision.get(userId) ?? 0) + 1);
+}
+
 const inFlight = new Map<string, Promise<FlushResult>>();
 const abortedFlush: FlushResult = { aborted: true, synced: [], dropped: [], remaining: [] };
 
 /** Concurrent callers for the same user share a pass, never another user's. */
-export function flushOutbox(flushUserId = getActiveCacheUser()): Promise<FlushResult> {
+export function flushOutbox(flushUserId = getActiveCacheUser(), onSynced?: (result: FlushResult) => void): Promise<FlushResult> {
   if (!flushUserId || getActiveCacheUser() !== flushUserId) return Promise.resolve(abortedFlush);
   const existing = inFlight.get(flushUserId);
   if (existing) return existing;
-  const pass = runFlush(flushUserId).finally(() => inFlight.delete(flushUserId));
+  const pass = runFlush(flushUserId, onSynced).finally(() => inFlight.delete(flushUserId));
   inFlight.set(flushUserId, pass);
   return pass;
 }
 
-async function runFlush(flushUserId: string): Promise<FlushResult> {
+async function runFlush(flushUserId: string, onSynced?: (result: FlushResult) => void): Promise<FlushResult> {
   const queue = await readOutbox();
 
   const now = Date.now();
@@ -174,10 +182,11 @@ async function runFlush(flushUserId: string): Promise<FlushResult> {
         productId: item.productId,
         taste: item.taste,
         comment: item.comment ?? undefined,
-        categoryId: item.categoryId,
-        seedSlug: item.seedSlug,
+        ...(item.categoryId !== undefined && { categoryId: item.categoryId }),
+        ...(item.seedSlug !== undefined && { seedSlug: item.seedSlug }),
         ...(item.shareGroupIds !== undefined && { shareGroupIds: item.shareGroupIds }),
       }, { expectedUserId: flushUserId });
+      invalidateRatingsRequests(flushUserId);
       synced.push(item.productId);
       outcomes.set(item.productId, { kind: 'synced' });
       // Replace the optimistic local entry with what the server stored, so ids
@@ -219,44 +228,50 @@ async function runFlush(flushUserId: string): Promise<FlushResult> {
     return [];
   });
 
+  // The overlay changes as completed intents leave the queue.
+  if (synced.length || dropped.length) invalidateRatingsRequests(flushUserId);
   await writeCache(OUTBOX_DOC, remaining);
   if (getActiveCacheUser() !== flushUserId) return abortedFlush;
 
-  // A sync or drop needs authoritative ratings even if no screen is mounted.
-  if (synced.length > 0 || dropped.length > 0) {
-    await revalidateRatingsAfterFlush(remaining, flushUserId);
+  const result = { aborted: false, synced, dropped, remaining };
+  // Successful POSTs already supplied authoritative entries. Publish those
+  // before the secondary list request, which might hang after the write worked.
+  if (synced.length && !dropped.length) onSynced?.(result);
+  if (synced.length || dropped.length) {
+    await revalidateRatingsAfterFlush(flushUserId);
     if (getActiveCacheUser() !== flushUserId) return abortedFlush;
   }
-
-  return { aborted: false, synced, dropped, remaining };
+  return result;
 }
 
-/**
- * Re-fetches the ratings list once and reconciles it against whatever is
- * still queued — replacing a synced rating's made-up local id with the
- * server's real one, and reverting a dropped rating to the server's actual
- * state (no longer queued, so nothing re-injects it). Throws on failure; see
- * the two callers below for why each handles that differently.
- */
-async function fetchAndReconcileRatings(
-  remaining: OutboxRating[],
-  flushUserId: string,
-): Promise<void> {
-  const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings', { expectedUserId: flushUserId });
-  if (getActiveCacheUser() !== flushUserId) return;
-  const previousCached = await ratingsCache.read();
-  if (getActiveCacheUser() !== flushUserId) return;
-  const merged = await reconcileRatingsWithOutbox(fresh, remaining, previousCached);
-  if (getActiveCacheUser() !== flushUserId) return;
-  await ratingsCache.write(merged);
+function assertRatingsUser(userId: string | null): asserts userId is string {
+  if (!userId || getActiveCacheUser() !== userId) {
+    throw new ApiError(401, 'The active account changed', null);
+  }
+}
+
+/** Fetch, overlay pending edits, and publish only a still-current snapshot. */
+export async function fetchAndReconcileRatings(userId: string | null): Promise<RatingEntry[]> {
+  assertRatingsUser(userId);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const revision = ratingsRevision.get(userId);
+    const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings', { expectedUserId: userId });
+    assertRatingsUser(userId);
+    const merged = (await readRatingsWithOutbox(fresh, userId)) ?? fresh;
+    assertRatingsUser(userId);
+    if (revision !== ratingsRevision.get(userId)) continue;
+    await ratingsCache.write(merged);
+    assertRatingsUser(userId);
+    if (revision === ratingsRevision.get(userId)) return merged;
+  }
+  throw new Error('Ratings changed while refreshing. Please try again.');
 }
 
 async function revalidateRatingsAfterFlush(
-  remaining: OutboxRating[],
   flushUserId: string,
 ): Promise<void> {
   try {
-    await fetchAndReconcileRatings(remaining, flushUserId);
+    await fetchAndReconcileRatings(flushUserId);
   } catch {
     // The next natural revalidation (a mount, a foreground, a pull-to-refresh,
     // or the P9-013 connectivity poll below) will retry this; must not throw,
@@ -292,8 +307,7 @@ export interface ConnectivityProbeResult {
 export async function probeConnectivity(userId: string | null): Promise<ConnectivityProbeResult> {
   if (!userId) return { ok: true, backoff: false };
   try {
-    const queue = await readOutbox();
-    await fetchAndReconcileRatings(queue, userId);
+    await fetchAndReconcileRatings(userId);
     return { ok: true, backoff: false };
   } catch (err) {
     return { ok: false, backoff: isProbeBackoffError(err) };
@@ -323,8 +337,11 @@ export async function clearOutboxBackoff(): Promise<OutboxRating[]> {
 }
 
 /** Ratings as seen by the UI, including queued rows recoverable only from disk. */
-export async function readRatingsWithOutbox(fresh?: RatingEntry[]): Promise<RatingEntry[] | null> {
+export async function readRatingsWithOutbox(
+  fresh?: RatingEntry[], expectedUserId?: string,
+): Promise<RatingEntry[] | null> {
   const [cached, queued] = await Promise.all([ratingsCache.read(), readOutbox()]);
+  if (expectedUserId !== undefined) assertRatingsUser(expectedUserId);
   const base = fresh ?? cached;
   if (!queued.length) return base;
   const merged = await reconcileRatingsWithOutbox(base ?? [], queued, cached);

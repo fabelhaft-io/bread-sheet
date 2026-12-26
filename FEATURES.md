@@ -1629,6 +1629,16 @@ ticket is blocked on it and should not be started first.
 - [x] Removing any single active-user check fails a test.
 - [x] A queued rating whose product is only cached on disk still shows after a cold start.
 
+### [TICKET-P8-006] Usable at Once With No or Weak Reception
+**Goal:** Opening the app in a supermarket never waits for the network.
+**Context:** Found 2026-12-26: without reception and with a login older than an hour the screen stayed blank, because the token refresh was awaited. On a weak connection requests hung without a limit.
+**Acceptance Criteria:**
+- [ ] A stored login opens Home with cached ratings within 3 seconds, offline or with requests that never answer. Only a real answer from the server ends a login.
+- [ ] Every request, the token refresh included, ends after a set time and counts as offline.
+- [ ] A rating is confirmed within about 2 seconds without waiting for the server, and is sent once later.
+- [ ] Reception coming back clears the notices, refreshes the login and sends queued ratings without a restart.
+- [ ] An answer requested before a rating was sent never brings the old score back.
+
 ## Phase 9: Agentic Dev Team Infrastructure
 
 Follow-ups from setting up the agentic dev team (`docs/architecture/agent-dev-team.md`,
@@ -2051,6 +2061,15 @@ postures are explicitly out of scope.
       (`e2e/responsive-resize.spec.ts`) that resizes the browser window mid-test.
 - [x] On a real Android build, folding keeps the open screen and half-entered data, and nothing is cut off.
 - [x] `npm run lint`, `npx tsc --noEmit`, `npm test` and `npm run test:e2e` all pass in `bread-sheet-app/`.
+
+### [TICKET-P9-018] Request Limits per Person Instead of per Connection
+**Goal:** People sharing one internet connection don't use up each other's requests.
+**Context:** `apiLimiter` allowed 100 requests per 15 minutes per IP; two people using groups at home reached it within minutes. Decided 2026-12-26: 100 per signed-in person, plus a higher limit per connection.
+**Acceptance Criteria:**
+- [x] Each user has their own budget of 100 requests per 15 minutes, also behind a shared IP and across changing IPs.
+- [x] 600 requests per 15 minutes per IP still stop unauthenticated floods and account cycling.
+- [x] Every authenticated request counts exactly once; a new route can't be left out.
+- [x] Sync and join keep their stricter limits, both per user.
 
 # Future Plans and Ideas
 

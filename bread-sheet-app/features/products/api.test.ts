@@ -38,7 +38,7 @@ describe('uploadProductImage', () => {
       }),
     }) as unknown as typeof fetch;
 
-    const result = await uploadProductImage('file:///tmp/p.jpg', 'product', 'Bearer tok');
+    const result = await uploadProductImage('file:///tmp/p.jpg', 'product');
 
     expect(result).toEqual({
       imageKey: 'processed/uuid.jpg',
@@ -55,7 +55,7 @@ describe('uploadProductImage', () => {
       json: async () => ({ imageKey: 'processed/uuid.jpg' }),
     }) as unknown as typeof fetch;
 
-    const result = await uploadProductImage('file:///tmp/p.jpg', 'product', 'Bearer tok');
+    const result = await uploadProductImage('file:///tmp/p.jpg', 'product');
 
     expect(result).toEqual({
       imageKey: 'processed/uuid.jpg',
@@ -74,7 +74,7 @@ describe('uploadProductImage', () => {
     }) as unknown as typeof fetch;
 
     await expect(
-      uploadProductImage('file:///tmp/p.jpg', 'product', 'Bearer tok'),
+      uploadProductImage('file:///tmp/p.jpg', 'product'),
     ).rejects.toMatchObject({
       name: 'ApiError',
       status: 422,
@@ -89,7 +89,7 @@ describe('uploadProductImage', () => {
       json: async () => ({}),
     }) as unknown as typeof fetch;
 
-    const err = await uploadProductImage('file:///tmp/p.jpg', 'product', null).catch((e) => e);
+    const err = await uploadProductImage('file:///tmp/p.jpg', 'product').catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.status).toBe(500);
   });
@@ -105,7 +105,7 @@ describe('uploadProductImage', () => {
       json: async () => ({ imageKey: 'processed/uuid.jpg' }),
     }) as unknown as typeof fetch;
 
-    await uploadProductImage('file:///tmp/p.jpg', 'product', 'Bearer tok');
+    await uploadProductImage('file:///tmp/p.jpg', 'product');
 
     // A real File instance (implements Blob) — not the legacy plain
     // `{ uri, name, type }` object that WinterCG fetch rejects.

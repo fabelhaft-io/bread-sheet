@@ -37,12 +37,12 @@ Applied in order in `app.ts`:
 | 1 | `cors` | global | Origins from `ALLOWED_ORIGINS`, `credentials: true`. **Deliberately first** — see the note below the table |
 | 2 | `requireOriginSecret` | `/api/*` | ADR 0005 Phase 2 — 403s any request lacking the `X-Origin-Verify` header the CloudFront distribution sends as an origin `custom_header`. No-op when `ORIGIN_VERIFY_SECRET` is unset (local dev, tests, any stage with no CloudFront front end) |
 | 3 | `requestLogger` | global | Structured per-request log (`request:start` + `request:finish`) including method, path, status, duration, userId, isAnonymous, IP, and `x-request-id` |
-| 4 | `apiLimiter` | every method, `/api/*` | 100 req / 15 min, IP-keyed. Mounted once, globally (`app.use('/api', apiLimiter)`) — no route also mounts it, so every `/api/*` request counts exactly once against this budget |
-| 5 | `userLimiter` | per-user `/api/*` routes (ratings, categories, product search/reads, group reads) | 60 req / 15 min, keyed on `req.user.id`; `skip`s (no-ops) for an unauthenticated caller, who is still covered by `apiLimiter` above |
-| 6 | `syncLimiter` | `POST /api/users/sync` only | IP-keyed, 1 hr window; cap is `20` in production, `500` otherwise (`NODE_ENV`-gated in `rateLimit.ts`). Mounted **before** `requireAuth` on this one route, so it applies regardless of auth outcome |
-| 6b | `joinLimiter` | `POST /api/groups/join` only | Per-user, 10 req / 15 min (TICKET-P6-002 Slice A) — stricter than `userLimiter` and dedicated, since `join` is the one group write that takes caller-supplied, guessable input (the invite code); every other group write relies on the 20-group/100-member hard caps instead of a request-rate ceiling (see Groups below) |
-| 7 | `requireAuth` | protected routes | Validates Supabase Bearer JWT; injects `req.user` |
-| 8 | `requireRegistered` | contribution routes | Checks `is_anonymous !== true`; rejects guests with `403` |
+| 4 | `apiLimiter` | every method, `/api/*` | 600 req / 15 min per IP, before the Supabase token check |
+| 5 | `requireAuth` | `/api/*` | Validates Supabase Bearer JWT; injects `req.user` |
+| 6 | `userLimiter` | `/api/*` | 100 req / 15 min per authenticated user. Mounted once with `requireAuth`, before route guards; all authenticated requests share this budget |
+| 7 | `requireRegistered` | contribution routes | Checks `is_anonymous !== true`; rejects guests with `403` |
+| 8 | `syncLimiter` | `POST /api/users/sync` only | Per user, 1 hr window; cap is `20` in production, `500` otherwise. Runs after authentication and the shared budget |
+| 8b | `joinLimiter` | `POST /api/groups/join` only | Per user, 10 req / 15 min in addition to the shared budget; runs after `requireRegistered` |
 | 9 | `requireSelf(param)` | user-scoped routes | **Not yet implemented** — planned by TICKET-P7-002, out of scope of TICKET-P6-002 Slice A |
 | 10 | `requireGroupMember` | every `/api/groups/:id*` route | TICKET-P6-002 Slice A. Looks up the caller's `GroupMember` row for `:id`; `403 { code: 'not_a_group_member' }` if none — a non-existent group id answers with the identical body, so an outsider learns nothing about which case it was |
 | 11 | `requireGroupAdmin` | admin-only `/api/groups/:id*` routes (rename, delete, kick, role change, code regenerate) | TICKET-P6-002 Slice A. Same lookup as above, plus asserts `role === 'ADMIN'`; `403 { code: 'group_admin_required' }` for a non-admin member, the same `not_a_group_member` body as above for a non-member. This is the fast path only — `groupService.ts` re-checks the actor's role again inside its own locked transaction (fix-cycle-1 F1), since this guard's lookup predates that lock and can be stale by the time the write runs. See Groups below |
@@ -50,7 +50,7 @@ Applied in order in `app.ts`:
 | 13 | Controllers | — | Handle request, call service, send response |
 | 14 | `errorHandler` | global | Two-channel sanitiser — full detail to logs, generic copy to client; returns early if the response already started |
 
-Authorization guards (10–11) are composable and applied at the **router layer** (`src/routes/groupRoutes.ts`), not inside controllers — `src/middlewares/groupAuth.ts`. `server/src/__tests__/rateLimiters.test.ts` drives each rate limiter (rows 4–6b) to a real `429` and walks the live router tree to confirm no route carries a limiter more than once; `server/src/__tests__/groupRouteGuards.test.ts` does the equivalent for rows 10–11 — it boots the real app and asserts, route by route, that a non-member/non-admin caller is actually rejected by the mounted guard, so dropping a guard from one route definition fails that route's own assertion.
+Authorization guards (10–11) are composable and applied at the **router layer** (`src/routes/groupRoutes.ts`), not inside controllers — `src/middlewares/groupAuth.ts`. `server/src/__tests__/rateLimiters.test.ts` drives each rate limiter (rows 4, 6, 8 and 8b) to a real `429` and walks the live router tree to confirm no route carries a limiter more than once; `server/src/__tests__/groupRouteGuards.test.ts` does the equivalent for rows 10–11 — it boots the real app and asserts, route by route, that a non-member/non-admin caller is actually rejected by the mounted guard, so dropping a guard from one route definition fails that route's own assertion.
 
 **Why `cors` is mounted first.** It only *adds* response headers, so its position grants no access — but
 every middleware below it can reject a request, and a rejection without `Access-Control-Allow-Origin` is
@@ -63,7 +63,7 @@ browser sends no `X-Origin-Verify` on an `OPTIONS` request, so a gate above `cor
 and the real request is never attempted. Pinned by the `CORS runs ahead of the gates` block in
 `src/app.test.ts`, which fails if the order is swapped back.
 
-`app.ts` also sets `app.set('trust proxy', 2)` ahead of the stack (raised from `1` by ADR 0005 Phase 2). Two proxy hops sit in front of Express now: the **CloudFront distribution** (`../../terraform/dev-geo-restriction.tf`) adds the viewer's IP to `X-Forwarded-For` when it forwards to the API Gateway custom origin, and **API Gateway/the VPC Link** contribute the second — the VPC Link itself is just ENIs in the VPC and adds no hop of its own, so this "1" is the same one ADR 0003 already relied on when the ALB was removed, now with CloudFront's own hop added in front of it. Trusting both hops makes `req.ip` resolve to the actual client rather than CloudFront's edge IP, so the IP-keyed limiters (`apiLimiter`, `syncLimiter`) throttle per client rather than per edge location, and avoids `express-rate-limit`'s `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR` error. The value is `2` (not `true`) so forged `X-Forwarded-For` headers can't be used to dodge limits; bump it only if another proxy is added in front of CloudFront.
+`app.ts` also sets `app.set('trust proxy', 2)` ahead of the stack (raised from `1` by ADR 0005 Phase 2). Two proxy hops sit in front of Express now: the **CloudFront distribution** (`../../terraform/dev-geo-restriction.tf`) adds the viewer's IP to `X-Forwarded-For` when it forwards to the API Gateway custom origin, and **API Gateway/the VPC Link** contribute the second — the VPC Link itself is just ENIs in the VPC and adds no hop of its own, so this "1" is the same one ADR 0003 already relied on when the ALB was removed, now with CloudFront's own hop added in front of it. Trusting both hops makes `req.ip` resolve to the actual client rather than CloudFront's edge IP, so the IP-keyed `apiLimiter` throttles per client rather than per edge location, and avoids `express-rate-limit`'s `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR` error. The value is `2` (not `true`) so forged `X-Forwarded-For` headers can't be used to dodge limits; bump it only if another proxy is added in front of CloudFront.
 
 ---
 
@@ -213,9 +213,9 @@ avoidable `403`).
 | Method | Path | Guard | Description |
 |--------|------|-------|-------------|
 | `POST` | `/groups` | — | `{ name, autoShare?, autoShareCategories? }` (1–40 raw chars, no control characters; no other key allowed). Creator becomes `ADMIN`. `201 { group, code }`. `409 { code: 'group_limit_reached' }` past 20 memberships (created + joined, combined); `409 { code: 'username_required' }` with no `User.username` set. `autoShare`/`autoShareCategories` (Slice C) are the founder's own share-settings, defaulting to `NONE`/`[]` when both are omitted — same validation as `PATCH /:id/share-settings` below |
-| `GET` | `/groups` | — | `userLimiter`. Every group the caller belongs to, with `memberCount`, `myRole`, and the caller's own `autoShare`/`autoShareCategories` |
+| `GET` | `/groups` | — | Every group the caller belongs to, with `memberCount`, `myRole`, and the caller's own `autoShare`/`autoShareCategories` |
 | `POST` | `/groups/join` | — | `joinLimiter` (10/15min, per user). `{ code }` — case/space/dash-insensitive; a code that normalises to the empty string is `400`, not a pointless lookup. `404 { code: 'group_not_found' }` for an unknown code (same body whether the code never existed or its group was since deleted); `409 already_member`; `409 { code: 'group_full' }` past 100 members; `409 username_required` as above. A new membership always starts `autoShare: NONE` — joining carries no share-settings body |
-| `GET` | `/groups/:id` | Member | `userLimiter`. Members (name, role, joined date), own role, own `autoShare`/`autoShareCategories`; `code` key present only when the caller is an `ADMIN` (omitted entirely for a plain member, not sent as `null`) |
+| `GET` | `/groups/:id` | Member | Members (name, role, joined date), own role, own `autoShare`/`autoShareCategories`; `code` key present only when the caller is an `ADMIN` (omitted entirely for a plain member, not sent as `null`) |
 | `PATCH` | `/groups/:id` | Admin | `{ name }` rename, same validation as create |
 | `DELETE` | `/groups/:id` | Admin | Cascades `GroupMember` AND `RatingShare` rows (via `Group`'s FK); `Rating` has no FK to either table, so ratings are untouched by construction |
 | `DELETE` | `/groups/:id/members/me` | Member | Leave. `409 { code: 'last_admin' }` if the caller is the sole `ADMIN` and other members remain; a sole admin who is also the sole member leaving deletes the whole group. Also deletes the leaving member's `RatingShare` rows for this group (Slice C) — rejoining starts from nothing shared |
@@ -225,7 +225,7 @@ avoidable `403`).
 | `PATCH` | `/groups/:id/share-settings` | Member | **Slice C.** `{ autoShare: 'NONE'\|'ALL'\|'CATEGORIES', autoShareCategories: string[] }` — the caller's own policy for THIS group, going forward only. See Sharing below |
 | `PUT` | `/groups/:id/shares` | Member | **Slice C.** Bulk, additive share of the caller's own existing ratings: `{ mode: 'ALL' }` \| `{ mode: 'CATEGORIES', categories }` \| `{ mode: 'SELECTED', ratingIds }` → `200 { sharedCount }` |
 | `DELETE` | `/groups/:id/shares/:ratingId` | Member | **Slice C.** Unshare one of the caller's own ratings from this group. Idempotent; `404 rating_not_found` for a foreign/unknown id (same body either way) |
-| `GET` | `/groups/:id/activity` | Member | **Slice C.** `userLimiter`. Ratings shared into the group, newest first, keyset-paginated |
+| `GET` | `/groups/:id/activity` | Member | **Slice C.** Ratings shared into the group, newest first, keyset-paginated |
 
 **Authorization is re-checked at write time, not just by the router guard.** `requireGroupAdmin`
 looks up the actor's membership once, in the router, strictly BEFORE the service's transaction
@@ -372,7 +372,7 @@ Submission flow for the Add Product screen (P5-002/P5-003):
 
 | Layer | File | Responsibility |
 |-------|------|----------------|
-| Route | `routes/productRoutes.ts` | `requireAuth` → `requireRegistered` → `submitProduct` (`apiLimiter` applies via the global `/api/*` mount, not mounted again here — see the Middleware Stack table above) |
+| Route | `routes/productRoutes.ts` | Global `apiLimiter` → `requireAuth` → `userLimiter`, then `requireRegistered` → `submitProduct` |
 | Validator | `validators/productSubmissionValidator.ts` | Schema validation only — required fields, digit-only `gtin` (8–14 chars, TICKET-P6-009, was `barcode`), non-negative numerics < 10000, `productImageKey` must match `processed/{uuid}.jpg` exactly (i.e. must be a server-issued key from `POST /products/upload-image`; absolute URLs are rejected). Throws `SubmissionValidationError(field, message)`. The product image is plausibility-checked at upload time (P5-005, see Image Processing); nutritional-value plausibility (kcal ranges, macro sums) is still deferred to a follow-up ticket. |
 | Controller | `controllers/productController.ts` | Maps validator errors → `422 { error, reason, field }`; maps service errors → `409 { error: <code> }`; otherwise delegates and returns `201` (created) or `200` (updated own submission) with `{ id, gtin, status }`. |
 | Service | `services/productService.ts#createSubmittedProduct` | Single Prisma transaction writing `Product` and `PackagedProduct` together, encapsulating the resubmission branches below. |
@@ -433,7 +433,7 @@ Lets a user rate something with no barcode — a cocktail, a home-cooked dish, l
 
 | Layer | File | Responsibility |
 |-------|------|-----------------|
-| Route | `routes/customProductRoutes.ts` | Mounted at `/api/custom-products` (a top-level resource, not `/api/products/...`) — `requireAuth` → `requireRegistered` → `createCustomProductHandler` (`apiLimiter` applies via the global mount, same as `submitProduct` above) |
+| Route | `routes/customProductRoutes.ts` | Mounted at `/api/custom-products` — global `apiLimiter` → `requireAuth` → `userLimiter`, then `requireRegistered` → `createCustomProductHandler` |
 | Validator | `validators/customProductValidator.ts` | `validateCustomProductCreate` — strict allowlist (`name`, `imageKey` only; any other key, including every packaged-only field and `brand`, is a `400` via `PackagedFieldNotAllowedError`, not silently dropped). `name`: required, 1–80 characters after trimming, with the 80-char cap measured on the **raw, untrimmed** string (CLAUDE.md convention — padding can't rescue an over-long name). `imageKey`, if present, must match the server-issued `processed/{uuid}.jpg` shape |
 | Controller | `controllers/customProductController.ts` | Maps `PackagedFieldNotAllowedError`/`SubmissionValidationError` → `400 { message }`; `DuplicateCustomProductNameError` → `409 { code: 'duplicate_name', productId, message }`; otherwise `201 { id, status: 'PENDING_REVIEW' }` |
 | Service | `services/customProductService.ts#createCustomProduct` | Creates the `Product` row directly (`kind: CUSTOM`, `brand: null`, `status: PENDING_REVIEW`, `submittedByUserId`, `nameKey`) — no transaction needed, there is no second table to write |
@@ -529,7 +529,7 @@ ORDER BY user_count DESC;
 
 ## Product Search (`GET /api/products/search`, TICKET-P6-008 Slice B)
 
-`GET /api/products/search?q=<query>&cursor=<cursor>` is the global, server-backed name/brand search the P6-007 "create a custom product" screen's search-before-create flow is built on (this endpoint shipped ahead of P6-007's backend half so nothing duplicates the predicate it needs; both `ProductKind`s are searched, see Custom Products above). `requireAuth` only — no `requireRegistered` — so an anonymous session can search too, and `userLimiter` rate-limits it per authenticated id (falls back to per-IP via `apiLimiter`'s outer gate for the handful of unauthenticated-but-past-`requireAuth` cases, which don't apply here since `requireAuth` always populates `req.user` or 401s first).
+`GET /api/products/search?q=<query>&cursor=<cursor>` is the global, server-backed name/brand search the P6-007 "create a custom product" screen's search-before-create flow is built on (this endpoint shipped ahead of P6-007's backend half so nothing duplicates the predicate it needs; both `ProductKind`s are searched, see Custom Products above). `requireAuth` only — no `requireRegistered` — so an anonymous session can search too, and the global `userLimiter` rate-limits it per authenticated id.
 
 **Route ordering is load-bearing.** `/search` and `/gtin/:gtin` are both registered in `productRoutes.ts` ahead of `/:productId`, whose `router.param('productId', ...)` 400s any non-UUID segment — without the ordering, a request for `/products/search` would never reach its own handler.
 

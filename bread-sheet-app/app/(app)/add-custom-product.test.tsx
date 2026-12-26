@@ -354,7 +354,6 @@ describe('AddCustomProductScreen', () => {
       expect(mockUploadProductImage).toHaveBeenCalledWith(
         'file:///tmp/processed.jpg',
         'item',
-        'Bearer tok',
       );
 
       await fireEvent.press(getByTestId('custom-product-submit'));

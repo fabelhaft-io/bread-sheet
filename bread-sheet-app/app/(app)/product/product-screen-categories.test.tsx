@@ -1,3 +1,7 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
+import type { PropsWithChildren } from 'react';
+import { OutboxProvider } from '@/hooks/use-outbox';
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -5,6 +9,17 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { NetworkError } from '@/lib/api';
 
 import ProductScreen from './[id]';
+import { readOutbox } from '@/lib/offline/outbox';
+
+function RatingWrapper({ children }: PropsWithChildren) {
+  return <GestureHandlerRootView><OutboxProvider>{children}</OutboxProvider></GestureHandlerRootView>;
+}
+
+beforeEach(async () => {
+  await AsyncStorage.clear();
+  __resetOfflineStoreForTests();
+  setActiveCacheUser('u1');
+});
 
 /**
  * TICKET-P6-003 — the rating screen's category row: the pre-selected
@@ -21,7 +36,6 @@ const mockRouter = {
   setParams: jest.fn(),
 };
 const mockUseSession = jest.fn();
-const mockEnqueue = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('expo-router', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -36,25 +50,6 @@ jest.mock('expo-router', () => {
 
 jest.mock('@/hooks/use-session', () => ({
   useSession: () => mockUseSession(),
-}));
-
-// A fresh object per call (not one built once inside the factory) is
-// required here: the factory runs the first time anything requires this
-// module, which — via the `ProductScreen` import above — can happen before
-// `mockEnqueue` below has been assigned. Reading `mockEnqueue` lazily, at
-// `useOutbox()` call time (safely after all of this file's module-level
-// code has run), avoids baking in a stale/undefined reference.
-jest.mock('@/hooks/use-outbox', () => ({
-  useOutbox: () => ({
-    queued: [] as unknown[],
-    failures: [] as unknown[],
-    isQueued: () => false,
-    enqueue: mockEnqueue,
-    flush: jest.fn(),
-    dismissFailures: jest.fn(),
-    ratingsVersion: 0,
-    reportOffline: jest.fn(),
-  }),
 }));
 
 jest.mock('@/hooks/use-recent-products', () => {
@@ -128,7 +123,7 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
       categories: [category('c1', 'Wine', 'wine', 3)],
     });
 
-    const { findByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     const chip = await findByTestId('category-chip-selected');
     expect(chip).toHaveTextContent(/Wine/);
   });
@@ -139,7 +134,7 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
       categories: [category('c1', 'Wine', 'wine', 3)],
     });
 
-    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     // TICKET-P9-015: no accidental 5.0 — choose a score first.
     await fireEvent.press(getByTestId('taste-step-plus'));
@@ -152,14 +147,14 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
         taste: 5,
         comment: undefined,
         categoryId: 'c1',
-      }),
+      }, { expectedUserId: 'u1' }),
     );
   });
 
   it('offers an unmatched seed as a one-tap create, materialising exactly one category', async () => {
     mockLoad({ product: withSuggestion('wine'), categories: [] });
 
-    const { findByTestId, findByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId, findByText, getByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     await fireEvent.press(getByTestId('taste-step-plus'));
 
@@ -195,14 +190,14 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
         taste: 5,
         comment: undefined,
         categoryId: 'c-new',
-      }),
+      }, { expectedUserId: 'u1' }),
     );
   });
 
   it('shows a plain "+ Add category" chip with no suggestion, opening the full picker', async () => {
     mockLoad({ product: withSuggestion(null), categories: [category('c1', 'Wine', 'wine', 1)] });
 
-    const { findByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     const addChip = await findByTestId('category-chip-add');
     await fireEvent.press(addChip);
 
@@ -212,7 +207,7 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
   it('skipping sends no category field at all', async () => {
     mockLoad({ product: withSuggestion(null), categories: [] });
 
-    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
@@ -223,7 +218,7 @@ describe('ProductScreen — category suggestion (TICKET-P6-003)', () => {
         shareGroupIds: [],
         taste: 5,
         comment: undefined,
-      }),
+      }, { expectedUserId: 'u1' }),
     );
   });
 });
@@ -236,7 +231,7 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
     });
 
     const { findByTestId, getByText } = await render(<ProductScreen />, {
-      wrapper: GestureHandlerRootView,
+      wrapper: RatingWrapper,
     });
     // TICKET-P9-015: no accidental 5.0 — choose a score first.
     await fireEvent.press(await findByTestId('taste-step-plus'));
@@ -254,7 +249,7 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
         taste: 5,
         comment: undefined,
         categoryId: 'c2',
-      }),
+      }, { expectedUserId: 'u1' }),
     );
   });
 
@@ -276,7 +271,7 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
     });
 
     const { findByTestId, getByText } = await render(<ProductScreen />, {
-      wrapper: GestureHandlerRootView,
+      wrapper: RatingWrapper,
     });
     await fireEvent.press(await findByTestId('taste-step-plus'));
     await fireEvent.press(await findByTestId('category-chip-add'));
@@ -295,7 +290,7 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
         taste: 5,
         comment: undefined,
         categoryId: 'c-new',
-      }),
+      }, { expectedUserId: 'u1' }),
     );
   });
 
@@ -316,7 +311,7 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
       categories: [category('c1', 'Wine', 'wine', 1)],
     });
 
-    const { findByTestId, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId, getByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     const selected = await findByTestId('category-chip-selected');
     expect(selected).toHaveTextContent(/Wine/);
 
@@ -329,7 +324,7 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
         taste: 6,
         comment: undefined,
         categoryId: null,
-      }),
+      }, { expectedUserId: 'u1' }),
     );
   });
 });
@@ -342,7 +337,7 @@ describe('ProductScreen — offline seed selection (TICKET-P6-003)', () => {
       return Promise.reject(new NetworkError());
     });
 
-    const { findByTestId, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId, getByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     // TICKET-P9-015: no accidental 5.0 — choose a score first.
     await fireEvent.press(await findByTestId('taste-step-plus'));
     const suggestionChip = await findByTestId('category-chip-suggestion');
@@ -356,14 +351,14 @@ describe('ProductScreen — offline seed selection (TICKET-P6-003)', () => {
 
     await fireEvent.press(getByText('Submit Rating'));
 
-    await waitFor(() =>
-      expect(mockEnqueue).toHaveBeenCalledWith({
+    await waitFor(async () =>
+      expect(await readOutbox()).toEqual([expect.objectContaining({
         productId: 'p1',
         shareGroupIds: [],
         taste: 5,
         comment: null,
         seedSlug: 'wine',
-      }),
+      })]),
     );
   });
 });

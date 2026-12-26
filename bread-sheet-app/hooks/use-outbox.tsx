@@ -11,6 +11,7 @@ import { AppState, type AppStateStatus } from 'react-native';
 
 import {
   BASE_BACKOFF_MS,
+  type FlushResult,
   type OutboxFailure,
   type OutboxRating,
   backoffFor,
@@ -21,6 +22,9 @@ import {
   probeConnectivity,
   readOutbox,
 } from '@/lib/offline/outbox';
+
+import { upsertCachedRating } from '@/lib/offline/caches';
+import type { RatingEntry } from '@/features/ratings/types';
 
 import { useSession } from './use-session';
 
@@ -106,15 +110,10 @@ interface OutboxContextValue {
     categoryId?: string | null;
     seedSlug?: string;
     shareGroupIds?: string[];
-  }) => Promise<void>;
+  }, optimistic?: RatingEntry) => Promise<void>;
   flush: () => Promise<void>;
   dismissFailures: () => void;
-  /**
-   * Bumped once per flush that synced or permanently dropped something — the
-   * only time the ratings cache was rewritten with fresh server state. A
-   * mounted consumer (the Home tab, `useMyRating`) watches this to resync
-   * from the cache with no request of its own.
-   */
+  /** Notifies Home and useMyRating of optimistic writes and flush outcomes. */
   ratingsVersion: number;
   /**
    * A screen registers (and, on cleanup or once it stops being offline,
@@ -287,23 +286,17 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
     [maybeSchedulePoll],
   );
 
+  const published = useRef(new WeakSet<FlushResult>());
   const flush = useCallback(async () => {
     if (!userId) return;
-    const result = await flushOutbox(userId);
-    // The signed-in user changed while this flush was in flight — the result
-    // belongs to whoever it started for, not to whoever is signed in now.
-    if (result.aborted || userIdRef.current !== userId) return;
-    setQueueSnapshot({ userId, items: result.remaining });
-    if (result.dropped.length) {
-      setFailures((prev) => [...prev, ...result.dropped]);
-    }
-    // The flush itself already rewrote the ratings cache with authoritative
-    // server state whenever something synced or was dropped (see
-    // `lib/offline/outbox.ts`) — this just tells any mounted consumer to
-    // notice, without a second request.
-    if (result.synced.length || result.dropped.length) {
-      setRatingsVersion((prev) => prev + 1);
-    }
+    const publish = (result: FlushResult) => {
+      if (result.aborted || userIdRef.current !== userId || published.current.has(result)) return;
+      published.current.add(result);
+      setQueueSnapshot({ userId, items: result.remaining });
+      if (result.dropped.length) setFailures(prev => [...prev, ...result.dropped]);
+      if (result.synced.length || result.dropped.length) setRatingsVersion(prev => prev + 1);
+    };
+    publish(await flushOutbox(userId, publish));
   }, [userId]);
 
   useEffect(() => {
@@ -318,11 +311,15 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
       categoryId?: string | null;
       seedSlug?: string;
       shareGroupIds?: string[];
-    }) => {
+    }, optimistic?: RatingEntry) => {
       const next = await enqueueRating(input);
+      if (optimistic) await upsertCachedRating(optimistic, userId);
       // A stale completion would replace the incoming user's hydrated snapshot,
       // hiding their badges even though the old user's badges are scoped out.
-      if (userIdRef.current === userId) setQueueSnapshot({ userId, items: next });
+      if (userIdRef.current === userId) {
+        setQueueSnapshot({ userId, items: next });
+        if (optimistic) setRatingsVersion(prev => prev + 1);
+      }
     },
     [userId],
   );

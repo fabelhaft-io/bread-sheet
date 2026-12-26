@@ -1,4 +1,9 @@
+import { isAuthRetryableFetchError } from '@supabase/supabase-js';
+import { setNetworkOffline } from './network-status';
+import { abortError, NetworkError, orAuthFailure, withRequestTimeout } from './network-request';
 import { supabase } from './supabase';
+
+export { NetworkError } from './network-request';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL;
 
@@ -19,29 +24,11 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * Thrown when the request never reached the server — no connectivity, DNS
- * failure, timeout. `fetch` signals this with a bare `TypeError`, which is
- * indistinguishable from a programming mistake and, more importantly, was
- * indistinguishable from an HTTP error at the call site. Screens must be able
- * to tell "you are offline" apart from "the server said no": rendering
- * "Product not found — add it?" to someone who merely has no signal is the
- * failure mode this type exists to prevent (P8-002).
- */
-export class NetworkError extends Error {
-  /** The original `fetch` rejection, kept for logging. */
-  readonly cause: unknown;
-
-  constructor(message = 'Could not reach the server.', cause?: unknown) {
-    super(message);
-    this.name = 'NetworkError';
-    this.cause = cause;
-  }
-}
+const DEFAULT_TIMEOUT_MS = 8_000;
 
 async function authHeaders(expectedUserId?: string): Promise<Record<string, string>> {
-  const { data: { session } } = await supabase.auth.getSession();
-  // No session (e.g. an expired token while offline) isn't another account: let the request fail on its own.
+  const { data: { session }, error } = await orAuthFailure(supabase.auth.getSession());
+  if (!session && isAuthRetryableFetchError(error)) throw new NetworkError(undefined, error);
   if (session && expectedUserId !== undefined && session.user.id !== expectedUserId) {
     throw new ApiError(401, 'The active account changed', null);
   }
@@ -54,21 +41,37 @@ async function authHeaders(expectedUserId?: string): Promise<Record<string, stri
 // Matched against the WAF's "edge-bypass" rule (terraform/dev-geo-restriction.tf)
 const EDGE_BYPASS_SECRET = process.env.EXPO_PUBLIC_EDGE_BYPASS_SECRET;
 
-interface AuthOptions {
+interface RequestOptions {
   /** Refuse to send the request with credentials for a different account. */
   expectedUserId?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
-async function request<T>(path: string, options: RequestInit & AuthOptions = {}): Promise<T> {
-  const { expectedUserId, ...fetchOptions } = options;
-  const headers = await authHeaders(expectedUserId);
+async function request<T>(path: string, options: RequestInit & RequestOptions = {}): Promise<T> {
+  const { expectedUserId, signal, timeoutMs = DEFAULT_TIMEOUT_MS, ...fetchOptions } = options;
+  try {
+    const response = await withRequestTimeout(
+      signal => send<T>(path, { ...fetchOptions, signal }, expectedUserId), timeoutMs, signal,
+    );
+    setNetworkOffline(false);
+    return response;
+  } catch (error) {
+    if (error instanceof NetworkError) setNetworkOffline(true);
+    throw error;
+  }
+}
 
+async function send<T>(path: string, options: RequestInit, expectedUserId?: string): Promise<T> {
+  // Bound the caller's wait without cancelling auth-js's shared refresh.
+  const headers = await authHeaders(expectedUserId);
+  if (options.signal?.aborted) throw abortError();
   let res: Response;
   try {
     res = await fetch(`${BASE_URL}${path}`, {
-      ...fetchOptions,
+      ...options,
       headers: {
-        'Content-Type': 'application/json',
+        ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
         ...headers,
         ...(EDGE_BYPASS_SECRET ? { 'X-Edge-Bypass': EDGE_BYPASS_SECRET } : {}),
         ...(options.headers as Record<string, string>),
@@ -86,20 +89,10 @@ async function request<T>(path: string, options: RequestInit & AuthOptions = {})
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    // The backend uses two shapes for error bodies:
-    //   - `{ message: string }` from the global errorHandler
-    //   - `{ error: string }` from middlewares (auth, rate-limit)
-    // Either one is treated as the server-side message; if neither is present
-    // we fall back to a status-derived label.
-    const fromBody =
-      body && typeof body === 'object'
-        ? (typeof (body as { message?: unknown }).message === 'string'
-            ? (body as { message: string }).message
-            : typeof (body as { error?: unknown }).error === 'string'
-              ? (body as { error: string }).error
-              : null)
-        : null;
-    const message = fromBody ?? `Request failed with status ${res.status}`;
+    const fields = body as { message?: unknown; error?: unknown; reason?: unknown } | null;
+    const message = [options.body instanceof FormData ? fields?.reason : undefined, fields?.message, fields?.error]
+      .find((value): value is string => typeof value === 'string') ?? `Request failed with status ${res.status}`;
+    if (!options.signal?.aborted) setNetworkOffline(false);
     throw new ApiError(res.status, message, body);
   }
 
@@ -114,19 +107,15 @@ async function request<T>(path: string, options: RequestInit & AuthOptions = {})
   return res.json() as Promise<T>;
 }
 
-/** Options a caller may pass through to `fetch` on a `GET`. Currently just `signal`
- * (TICKET-P6-008 — cancelling a superseded debounced search request). */
-export interface GetOptions extends AuthOptions {
-  signal?: AbortSignal;
-}
+export type GetOptions = RequestOptions;
 
 export const api = {
   get: <T>(path: string, options?: GetOptions) => request<T>(path, options),
-  post: <T>(path: string, body: unknown, options?: AuthOptions) =>
-    request<T>(path, { ...options, method: 'POST', body: JSON.stringify(body) }),
-  put: <T>(path: string, body: unknown) =>
-    request<T>(path, { method: 'PUT', body: JSON.stringify(body) }),
-  patch: <T>(path: string, body: unknown) =>
-    request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }),
-  delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+  post: <T>(path: string, body: unknown, options?: RequestOptions) =>
+    request<T>(path, { ...options, method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body) }),
+  put: <T>(path: string, body: unknown, options?: RequestOptions) =>
+    request<T>(path, { ...options, method: 'PUT', body: JSON.stringify(body) }),
+  patch: <T>(path: string, body: unknown, options?: RequestOptions) =>
+    request<T>(path, { ...options, method: 'PATCH', body: JSON.stringify(body) }),
+  delete: <T>(path: string, options?: RequestOptions) => request<T>(path, { ...options, method: 'DELETE' }),
 };

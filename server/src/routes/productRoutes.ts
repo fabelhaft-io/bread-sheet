@@ -1,10 +1,8 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import {
-  requireAuth,
   requireRegistered,
 } from '../middlewares/authMiddleware.js';
-import { userLimiter } from '../middlewares/rateLimit.js';
 import { requestDeadline } from '../middlewares/requestDeadline.js';
 import { isValidUuid } from '../validators/idValidator.js';
 import {
@@ -28,12 +26,6 @@ import {
 import { getProductRatingsSummaryHandler } from '../controllers/ratingsSummaryController.js';
 
 const router = Router();
-
-// Every write route below relies on the global `apiLimiter` mount (`app.use('/api',
-// apiLimiter)` in app.ts) — it is not mounted again here. It used to be, which double-counted
-// every request against the same 100-per-15-min budget (TICKET-P9-012); see
-// docs/architecture/backend.md's Middleware Stack section and
-// server/src/__tests__/rateLimiters.test.ts for the fix and the regression test.
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -66,9 +58,9 @@ router.param('productId', (req: Request, res: Response, next: NextFunction, valu
 // (TICKET-P6-008 / P6-009). This one is load-bearing, not just cosmetic:
 // `/:productId`'s `router.param` 400s any non-UUID value, so "search" would
 // never reach its own handler if it were registered after.
-router.get('/search', requireAuth, userLimiter, searchProductsHandler);
-router.get('/gtin/:gtin', requireAuth, userLimiter, getProductByGtin);
-router.get('/:productId', requireAuth, userLimiter, getProductById);
+router.get('/search', searchProductsHandler);
+router.get('/gtin/:gtin', getProductByGtin);
+router.get('/:productId', getProductById);
 
 // The two synchronous Gemini paths. `requestDeadline` is the outer half of the
 // budget in ADR 0003 § step 0 — the inner half is `withGeminiDeadline` around
@@ -80,7 +72,6 @@ router.get('/:productId', requireAuth, userLimiter, getProductById);
 // and POST /api/products is requireRegistered).
 router.post(
   '/upload-image',
-  requireAuth,
   requireRegistered,
   requestDeadline(),
   upload.single('image'),
@@ -90,7 +81,6 @@ router.post(
 
 router.post(
   '/extract-label',
-  requireAuth,
   requireRegistered,
   requestDeadline(),
   upload.single('image'),
@@ -99,11 +89,11 @@ router.post(
 );
 
 // submitProduct only works with registered users
-router.post('/', requireAuth, requireRegistered, submitProduct);
+router.post('/', requireRegistered, submitProduct);
 
-router.post('/:productId/verify', requireAuth, requireRegistered, approveProduct);
+router.post('/:productId/verify', requireRegistered, approveProduct);
 // DELETE carries a REJECT vote — it does not retract an existing approval
-router.delete('/:productId/verify', requireAuth, requireRegistered, rejectProduct);
+router.delete('/:productId/verify', requireRegistered, rejectProduct);
 
 // --- Product editing & peer review (TICKET-P5-006) ---
 // All write paths are registered-users-only. Static '/edits/...' segments never
@@ -111,22 +101,20 @@ router.delete('/:productId/verify', requireAuth, requireRegistered, rejectProduc
 // is not one.
 
 // In-place correction of a PENDING_REVIEW submission (restarts the review cycle)
-router.patch('/:productId', requireAuth, requireRegistered, correctProduct);
+router.patch('/:productId', requireRegistered, correctProduct);
 
 // Proposal flow for VERIFIED products
-router.post('/:productId/edits', requireAuth, requireRegistered, createProductEdit);
-router.get('/:productId/edits/pending', requireAuth, userLimiter, getPendingProductEdit);
+router.post('/:productId/edits', requireRegistered, createProductEdit);
+router.get('/:productId/edits/pending', getPendingProductEdit);
 
 // Peer review of a proposal
-router.post('/edits/:editId/votes', requireAuth, requireRegistered, voteOnProductEdit);
-router.delete('/edits/:editId/votes', requireAuth, requireRegistered, retractVoteOnProductEdit);
-router.post('/edits/:editId/dismissals', requireAuth, requireRegistered, dismissProductEdit);
+router.post('/edits/:editId/votes', requireRegistered, voteOnProductEdit);
+router.delete('/edits/:editId/votes', requireRegistered, retractVoteOnProductEdit);
+router.post('/edits/:editId/dismissals', requireRegistered, dismissProductEdit);
 
 router.get(
   '/:productId/ratings/summary',
-  requireAuth,
   requireRegistered,
-  userLimiter,
   getProductRatingsSummaryHandler,
 );
 
