@@ -179,8 +179,7 @@ describe('api', () => {
     jest.mocked(global.fetch).mockImplementation(() => new Promise(() => {}));
     const controller = new AbortController();
     const request = expect(api.get('/api/products/search?q=cola', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     const fetchSignal = jest.mocked(global.fetch).mock.calls[0][1]?.signal;
     expect(fetchSignal?.aborted).toBe(false);
     controller.abort();

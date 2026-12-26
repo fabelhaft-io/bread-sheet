@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient, type Session } from '@supabase/supabase-js';
 import { AppState, type AppStateStatus } from 'react-native';
 
-import { withRequestTimeout } from './network-request';
+import { setAuthReachable, withRequestTimeout } from './network-request';
 
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY;
@@ -31,11 +31,20 @@ const storageKey = `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   global: {
     // Bound the shared refresh itself, independently of any one API caller.
-    fetch: (input, init) => withRequestTimeout(
-      signal => fetch(input, { ...init, signal }),
-      10_000,
-      init?.signal ?? (typeof Request !== 'undefined' && input instanceof Request ? input.signal : undefined),
-    ),
+    fetch: async (input, init) => {
+      try {
+        const response = await withRequestTimeout(
+          signal => fetch(input, { ...init, signal }),
+          10_000,
+          init?.signal ?? (typeof Request !== 'undefined' && input instanceof Request ? input.signal : undefined),
+        );
+        setAuthReachable(true);
+        return response;
+      } catch (error) {
+        setAuthReachable(false);
+        throw error;
+      }
+    },
   },
   auth: {
     storage: AsyncStorage,

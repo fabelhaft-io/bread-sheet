@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 
+import { api, NetworkError } from './api';
 import { getNetworkOffline, setNetworkOffline } from './network-status';
 import { enqueueRating, flushOutbox, readOutbox } from './offline/outbox';
 import { setActiveCacheUser } from './offline/store';
@@ -88,4 +89,15 @@ it('settles signOut even if the shared token refresh never answers', async () =>
   await jest.advanceTimersByTimeAsync(32_000);
   expect(isAuthRetryableFetchError((await refresh).error)).toBe(true);
   expect(isAuthRetryableFetchError((await signOut).error)).toBe(true);
+});
+
+it('reports being offline at the first failed refresh, while auth-js keeps retrying', async () => {
+  jest.spyOn(global, 'fetch').mockRejectedValue(new TypeError('Network request failed'));
+  const first = api.get('/api/users/me').catch(error => error);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(await first).toBeInstanceOf(NetworkError);
+  const second = api.get('/api/users/me').catch(error => error);
+  await jest.advanceTimersByTimeAsync(1_000);
+  expect(await second).toBeInstanceOf(NetworkError);
+  await jest.advanceTimersByTimeAsync(30_000);
 });

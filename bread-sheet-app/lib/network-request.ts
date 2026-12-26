@@ -47,3 +47,30 @@ export async function withRequestTimeout<T>(
     signal?.removeEventListener('abort', onAbort);
   }
 }
+
+let authReachable = true;
+const authFailureListeners = new Set<() => void>();
+
+/** Reported by the auth client after each of its own requests. */
+export function setAuthReachable(reachable: boolean) {
+  authReachable = reachable;
+  if (!reachable) authFailureListeners.forEach(listener => listener());
+}
+
+/**
+ * Gives up waiting for `session` with a NetworkError at the first failed auth request; auth-js itself
+ * keeps retrying for up to 30 s in the background.
+ */
+export async function orAuthFailure<T>(session: Promise<T>): Promise<T> {
+  let fail!: () => void;
+  const failed = new Promise<never>((_, reject) => { fail = () => reject(new NetworkError()); });
+  authFailureListeners.add(fail);
+  // Already failing: leave a running retry one second to prove the connection is back.
+  const timer = authReachable ? undefined : setTimeout(fail, 1_000);
+  try {
+    return await Promise.race([session, failed]);
+  } finally {
+    clearTimeout(timer);
+    authFailureListeners.delete(fail);
+  }
+}

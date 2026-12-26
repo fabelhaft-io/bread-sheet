@@ -1,6 +1,6 @@
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { setNetworkOffline } from './network-status';
-import { abortError, NetworkError, withRequestTimeout } from './network-request';
+import { abortError, NetworkError, orAuthFailure, withRequestTimeout } from './network-request';
 import { supabase } from './supabase';
 
 export { NetworkError } from './network-request';
@@ -27,7 +27,7 @@ export class ApiError extends Error {
 const DEFAULT_TIMEOUT_MS = 8_000;
 
 async function authHeaders(expectedUserId?: string): Promise<Record<string, string>> {
-  const { data: { session }, error } = await supabase.auth.getSession();
+  const { data: { session }, error } = await orAuthFailure(supabase.auth.getSession());
   if (!session && isAuthRetryableFetchError(error)) throw new NetworkError(undefined, error);
   if (session && expectedUserId !== undefined && session.user.id !== expectedUserId) {
     throw new ApiError(401, 'The active account changed', null);
