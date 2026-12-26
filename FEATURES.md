@@ -931,19 +931,19 @@ answer that question first and offer the editor second.
   and with group sizes in single digits the two rarely differ by more than the rounding step.)
 
 **Acceptance Criteria:**
-- [ ] Opening a product the caller has rated shows the overview card, not the editor, with their score,
+- [x] Opening a product the caller has rated shows the overview card, not the editor, with their score,
       comment and last-updated time.
-- [ ] Opening a product the caller has not rated but a group has shows the overview with group rows and a
+- [x] Opening a product the caller has not rated but a group has shows the overview with group rows and a
       "Rate this product" button.
-- [ ] Opening a product with no ratings anywhere shows today's editor-first screen unchanged.
-- [ ] "Update my rating" expands the slider in place without navigating, leaving the overview visible.
-- [ ] Group rows show average and count, and the top rating with the member's name only when P6-002's
+- [x] Opening a product with no ratings anywhere shows today's editor-first screen unchanged.
+- [x] "Update my rating" expands the slider in place without navigating, leaving the overview visible.
+- [x] Group rows show average and count, and the top rating with the member's name only when P6-002's
       rule applies.
-- [ ] The global row shows an anonymous average with no names.
-- [ ] A group with no ratings shared for this product is omitted from the overview.
-- [ ] The overview renders offline from cache; a rating queued offline is marked as not yet synced within
+- [x] The global row shows an anonymous average with no names.
+- [x] A group with no ratings shared for this product is omitted from the overview.
+- [x] The overview renders offline from cache; a rating queued offline is marked as not yet synced within
       the card.
-- [ ] Averages are means rounded to 0.5.
+- [x] Averages are means rounded to 0.5.
 
 ### [TICKET-P6-016] In the Aisle: Group Ratings and Best Products Without Reception
 **Goal:** Standing in the supermarket with no or weak reception, the app opens at once and answers "have we
@@ -961,14 +961,14 @@ overview after a scan is P6-004.
   **Best**; combined with the category chips that answers "our best wines". Mine keeps the user's own
   categories. Groups uses the detected category, because members' own categories are private.
 **Acceptance Criteria:**
-- [ ] On a device that never opened the product, an offline scan of a product rated by the caller or shared in one
+- [x] On a device that never opened the product, an offline scan of a product rated by the caller or shared in one
       of their groups opens it with the known ratings.
-- [ ] Typing a barcode, or its beginning, into search finds rated products in Mine and Groups.
-- [ ] Groups lists products shared in any of the caller's groups with group name, average and count.
-- [ ] "Best" sorts by score (Groups: by average), newest first on ties, and stays selected after a restart.
-- [ ] Category chips work in both lists; no member's private category is ever visible to others.
-- [ ] After leaving a group its products disappear from the device.
-- [ ] All of it works offline from the last download.
+- [x] Typing a barcode, or its beginning, into search finds rated products in Mine and Groups.
+- [x] Groups lists products shared in any of the caller's groups with group name, average and count.
+- [x] "Best" sorts by score (Groups: by average), newest first on ties, and stays selected after a restart.
+- [x] Category chips work in both lists; no member's private category is ever visible to others.
+- [x] After leaving a group its products disappear from the device.
+- [x] All of it works offline from the last download.
 
 ### [TICKET-P6-005] Open Food Facts Contribution Sync
 **Goal:** Automatically contribute user-verified product data back to the Open Food Facts (OFF) project using their write API, closing the loop between local submissions and the upstream open dataset.
