@@ -945,6 +945,31 @@ answer that question first and offer the editor second.
       the card.
 - [ ] Averages are means rounded to 0.5.
 
+### [TICKET-P6-016] In the Aisle: Group Ratings and Best Products Without Reception
+**Goal:** Standing in the supermarket with no or weak reception, the app opens at once and answers "have we
+decided on this?" and "which one was best?", for the caller's own ratings and those shared in their groups.
+**Context:** Decided with the owner on 2026-12-26. Starting without waiting for the network is P8-006, the
+overview after a scan is P6-004.
+**Behaviour:**
+- **One download, kept on the device:** `GET /api/groups/products` returns every product with a rating shared
+  into one of the caller's groups: product with barcode and detected category, and per group the same figures
+  as the ratings summary. Refreshed in the background with the ratings list.
+- **Barcode offline:** the caller's ratings carry the product's barcode too. Scanning, or typing a barcode into
+  search, finds every product rated by the caller or a group, also on a new phone and without reception.
+- **Overview offline:** the P6-004 overview falls back to the downloaded figures.
+- **Home:** the switch becomes **Mine / Groups / All products**. Mine and Groups can be sorted by **Newest** or
+  **Best**; combined with the category chips that answers "our best wines". Mine keeps the user's own
+  categories. Groups uses the detected category, because members' own categories are private.
+**Acceptance Criteria:**
+- [ ] On a device that never opened the product, an offline scan of a product rated by the caller or shared in one
+      of their groups opens it with the known ratings.
+- [ ] Typing a barcode, or its beginning, into search finds rated products in Mine and Groups.
+- [ ] Groups lists products shared in any of the caller's groups with group name, average and count.
+- [ ] "Best" sorts by score (Groups: by average), newest first on ties, and stays selected after a restart.
+- [ ] Category chips work in both lists; no member's private category is ever visible to others.
+- [ ] After leaving a group its products disappear from the device.
+- [ ] All of it works offline from the last download.
+
 ### [TICKET-P6-005] Open Food Facts Contribution Sync
 **Goal:** Automatically contribute user-verified product data back to the Open Food Facts (OFF) project using their write API, closing the loop between local submissions and the upstream open dataset.
 **Logic:**
