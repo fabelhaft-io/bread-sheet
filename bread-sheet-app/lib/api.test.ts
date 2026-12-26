@@ -1,3 +1,4 @@
+import { AuthRetryableFetchError, type Session } from '@supabase/supabase-js';
 import { ApiError, NetworkError, api } from './api';
 import { supabase } from './supabase';
 
@@ -52,6 +53,34 @@ describe('api', () => {
     );
     jest.mocked(global.fetch).mockRejectedValueOnce(new TypeError('Network request failed'));
     await expect(api.post('/api/ratings', {}, { expectedUserId: 'A' })).rejects.toBeInstanceOf(NetworkError);
+  });
+
+  it('bounds a pending refresh and treats its retryable failure as offline, then sends refreshed credentials', async () => {
+    jest.useFakeTimers();
+    try {
+      const getSession = jest.mocked(supabase.auth.getSession);
+      const error = new AuthRetryableFetchError('Offline', 0);
+      let finishRefresh!: (result: Awaited<ReturnType<typeof getSession>>) => void;
+      const refreshing = new Promise<Awaited<ReturnType<typeof getSession>>>(resolve => { finishRefresh = resolve; });
+      getSession.mockReturnValueOnce(refreshing).mockReturnValueOnce(refreshing);
+
+      const timedOut = expect(api.get('/api/users/me/ratings')).rejects.toBeInstanceOf(NetworkError);
+      await jest.advanceTimersByTimeAsync(8_000);
+      await timedOut;
+      finishRefresh({ data: { session: null }, error });
+      await expect(api.get('/api/users/me/ratings')).rejects.toMatchObject({ name: 'NetworkError', cause: error });
+      expect(global.fetch).not.toHaveBeenCalled();
+
+      const session = { user: { id: 'A' }, access_token: 'fresh' } as Session;
+      getSession.mockResolvedValueOnce({ data: { session }, error: null });
+      jest.mocked(global.fetch).mockResolvedValueOnce({ ok: true, status: 204 } as Response);
+      await api.post('/api/ratings', {}, { expectedUserId: 'A' });
+      expect(global.fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer fresh' }),
+      }));
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('throws ApiError carrying the HTTP status on a non-2xx response', async () => {
@@ -146,19 +175,35 @@ describe('api', () => {
     expect(headers['X-Edge-Bypass']).toBe('ci-secret');
   });
 
-  // TICKET-P6-008: `api.get` passes a caller's `AbortSignal` straight to
-  // `fetch`, so a debounced search can cancel a superseded request.
-  it('passes a `signal` option through to `fetch`', async () => {
-    (global.fetch as jest.Mock).mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({ results: [] }),
-    });
+  it('propagates caller abort to fetch and never reports it as a timeout', async () => {
+    jest.mocked(global.fetch).mockImplementation(() => new Promise(() => {}));
     const controller = new AbortController();
+    const request = expect(api.get('/api/products/search?q=cola', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    await new Promise(resolve => setImmediate(resolve));
+    const fetchSignal = jest.mocked(global.fetch).mock.calls[0][1]?.signal;
+    expect(fetchSignal?.aborted).toBe(false);
+    controller.abort();
+    await request;
+    expect(fetchSignal?.aborted).toBe(true);
+  });
 
-    await api.get('/api/products/search?q=cola', { signal: controller.signal });
-
-    const fetchOptions = (global.fetch as jest.Mock).mock.calls[0][1];
-    expect(fetchOptions.signal).toBe(controller.signal);
+  it.each([['fetch', 8_000], ['body', 30_000]] as const)('bounds a hanging %s', async (stage, timeoutMs) => {
+    jest.useFakeTimers();
+    try {
+      const hang = () => new Promise<never>(() => {});
+      jest.mocked(global.fetch).mockImplementation(stage === 'fetch' ? hang : async () => ({ ok: true, json: hang }) as unknown as Response);
+      const request = api.get('/api/products/123', stage === 'body' ? { timeoutMs } : undefined);
+      const rejected = jest.fn();
+      const result = request.catch(rejected);
+      await jest.advanceTimersByTimeAsync(timeoutMs - 1);
+      expect(rejected).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      await result;
+      expect(rejected).toHaveBeenCalledWith(expect.any(NetworkError));
+      expect(jest.mocked(global.fetch).mock.calls[0][1]?.signal?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   // An aborted request is deliberate cancellation, not a connectivity

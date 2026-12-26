@@ -24,7 +24,6 @@ import { useSession } from '@/hooks/use-session';
 import { ApiError } from '@/lib/api';
 import { formatApiError } from '@/lib/format-error';
 import { log } from '@/lib/log';
-import { supabase } from '@/lib/supabase';
 
 import {
   correctProduct,
@@ -136,12 +135,7 @@ export default function EditProductScreen() {
         setPhotoProcessing(true);
         const processed = await processCaptureForUpload(uri, 'product');
 
-        const {
-          data: { session: currentSession },
-        } = await supabase.auth.getSession();
-        const authHeader = currentSession ? `Bearer ${currentSession.access_token}` : null;
-
-        const uploaded = await uploadProductImage(processed.uri, 'product', authHeader);
+        const uploaded = await uploadProductImage(processed.uri, 'product');
         setNewPhotoUri(processed.uri);
         setNewImageKey(uploaded.imageKey);
       } catch (err) {

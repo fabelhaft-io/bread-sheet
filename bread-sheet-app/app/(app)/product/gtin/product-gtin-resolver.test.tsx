@@ -15,6 +15,7 @@ import ProductGtinResolverScreen from './[gtin]';
 
 const mockRouter = {
   push: jest.fn(),
+  dismissTo: jest.fn(),
   replace: jest.fn(),
   back: jest.fn(),
 };
@@ -68,11 +69,9 @@ jest.mock('@/features/products/api', () => ({
   lookupProductByGtin: jest.fn(),
 }));
 
-// Uses the manual mock in lib/__mocks__/api.ts, which keeps ApiError and
-// NetworkError as real classes so the resolver's `instanceof` checks match
-// errors constructed in these tests — and so this file never has to
-// construct the real Supabase client lib/api.ts imports transitively.
-jest.mock('@/lib/api');
+jest.mock('@/lib/supabase', () => ({
+  supabase: { auth: { getSession: jest.fn().mockResolvedValue({ data: { session: null } }) } },
+}));
 
 jest.mock('expo-file-system/legacy', () => {
   const files = new Map<string, string>();
@@ -129,6 +128,7 @@ const PRODUCT = {
 
 describe('ProductGtinResolverScreen', () => {
   beforeEach(() => {
+    mockLookup.mockReset();
     jest.clearAllMocks();
     files.clear();
     __resetOfflineStoreForTests();
@@ -143,6 +143,9 @@ describe('ProductGtinResolverScreen', () => {
 
   it('resolves a cached gtin without ever calling the network', async () => {
     await productCache('p1').write(PRODUCT);
+    __resetOfflineStoreForTests();
+    setActiveCacheUser('u1');
+    mockLookup.mockImplementation(() => new Promise(() => {}));
 
     await render(<ProductGtinResolverScreen />);
 
@@ -212,6 +215,24 @@ describe('ProductGtinResolverScreen', () => {
     expect(queryByTestId('product-not-found')).toBeNull();
     // TICKET-P9-014 / R2
     expect(latestScreenTitle()).toBe('Product');
+  });
+
+  it('shows progress and a way back, then the offline message at the real lookup deadline', async () => {
+    jest.useFakeTimers();
+    const fetch = jest.spyOn(global, 'fetch').mockImplementation(() => new Promise(() => {}));
+    mockLookup.mockImplementation(jest.requireActual('@/features/products/api').lookupProductByGtin);
+    try {
+      const view = await render(<ProductGtinResolverScreen />);
+      await fireEvent.press(view.getByText('Back to Scan'));
+      expect(mockRouter.dismissTo).toHaveBeenCalledWith('/(tabs)/scan');
+      await act(() => jest.advanceTimersByTimeAsync(9_999));
+      expect(view.getByText('Looking up…')).toBeVisible();
+      await act(() => jest.advanceTimersByTimeAsync(1));
+      expect(view.getByTestId('product-offline')).toBeVisible();
+    } finally {
+      fetch.mockRestore();
+      jest.useRealTimers();
+    }
   });
 
   it('retries the lookup from the offline state', async () => {

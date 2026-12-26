@@ -1,9 +1,25 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { ratingsCache } from '@/lib/offline/caches';
+import { enqueueRating, flushOutbox } from '@/lib/offline/outbox';
+import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
+import type { PropsWithChildren } from 'react';
+import { OutboxProvider } from '@/hooks/use-outbox';
 import React from 'react';
 import { act, render, waitFor, fireEvent } from '@testing-library/react-native';
 import { Dimensions } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import ProductScreen from './[id]';
+
+function RatingWrapper({ children }: PropsWithChildren) {
+  return <GestureHandlerRootView><OutboxProvider>{children}</OutboxProvider></GestureHandlerRootView>;
+}
+
+beforeEach(async () => {
+  await AsyncStorage.clear();
+  __resetOfflineStoreForTests();
+  setActiveCacheUser('u1');
+});
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 
@@ -116,7 +132,7 @@ describe('ProductScreen — id-based 404', () => {
   // "add this product" against — this is a plain dead end.
   it('renders a plain not-found screen with a "Back to Home" action, no add-product CTA', async () => {
     mockApiGet.mockRejectedValue(new ApiError(404, 'Product not found', {}));
-    const { findByTestId, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId, queryByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByTestId('product-id-not-found');
     expect(queryByTestId('product-not-found-add')).toBeNull();
     expect(queryByTestId('product-not-found-signup')).toBeNull();
@@ -131,7 +147,7 @@ describe('ProductScreen — id-based 404', () => {
     mockApiGet.mockRejectedValue(
       new ApiError(500, 'PrismaClientKnownRequestError: FK constraint Rating_userId_fkey', {}),
     );
-    const { findByText, queryByText, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByText, queryByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText(/Could not load this product/i);
     expect(queryByText(/Prisma|FK constraint|userId/i)).toBeNull();
     expect(queryByTestId('product-id-not-found')).toBeNull();
@@ -147,7 +163,7 @@ describe('ProductScreen — id-based 404', () => {
       description: null,
       packaged: { gtin: '0000000000001' },
     });
-    const { findByText, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     await waitFor(() => expect(queryByTestId('product-id-not-found')).toBeNull());
   });
@@ -162,7 +178,7 @@ describe('ProductScreen — id-based 404', () => {
       description: null,
       packaged: { gtin: '0000000000001' },
     });
-    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     expect(queryByText('0000000000001')).toBeTruthy();
   });
@@ -179,7 +195,7 @@ describe('ProductScreen — id-based 404', () => {
       description: null,
       packaged: null,
     });
-    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Whisky Sour');
     expect(queryByText(/^\d{8,13}$/)).toBeNull();
   });
@@ -194,7 +210,7 @@ describe('ProductScreen — id-based 404', () => {
       description: null,
       packaged: { gtin: '0000000000001' },
     });
-    const { findByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     const scroll = getByTestId('product-screen');
     expect(scroll.props.alwaysBounceVertical).toBe(false);
@@ -226,7 +242,7 @@ describe('ProductScreen — reviewer banner (P5-002)', () => {
       unverified: true,
       submittedByUserId: 'someone-else',
     });
-    const { findByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     const banner = await findByTestId('review-product-banner');
     await fireEvent.press(banner);
     expect(mockRouter.push).toHaveBeenCalledWith({
@@ -252,7 +268,7 @@ describe('ProductScreen — reviewer banner (P5-002)', () => {
       unverified: true,
       submittedByUserId: 'submitter',
     });
-    const { findByText, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('My bread');
     expect(queryByTestId('review-product-banner')).toBeNull();
   });
@@ -276,7 +292,7 @@ describe('ProductScreen — reviewer banner (P5-002)', () => {
       packaged: { gtin: '0000000000001' },
       unverified: true,
     });
-    const { findByTestId, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId, getByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     const banner = await findByTestId('review-product-banner');
 
     // Same title and explanation a registered reviewer reads…
@@ -306,7 +322,7 @@ describe('ProductScreen — reviewer banner (P5-002)', () => {
       unverified: true,
       submittedByUserId: 'someone-else',
     });
-    const { findByTestId, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId, queryByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByTestId('review-product-banner');
     expect(queryByTestId('review-product-banner-guest-note')).toBeNull();
   });
@@ -326,7 +342,7 @@ describe('ProductScreen — reviewer banner (P5-002)', () => {
       description: null,
       packaged: { gtin: '0000000000001' },
     });
-    const { findByText, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough');
     expect(queryByTestId('review-product-banner')).toBeNull();
   });
@@ -334,6 +350,7 @@ describe('ProductScreen — reviewer banner (P5-002)', () => {
 
 describe('ProductScreen — rating submission errors', () => {
   beforeEach(() => {
+    setActiveCacheUser('guest');
     mockApiGet.mockReset();
     mockApiPost.mockReset();
     mockUseSession.mockReset();
@@ -355,7 +372,7 @@ describe('ProductScreen — rating submission errors', () => {
   });
 
   it('shows photo and rating side by side from 720 dp and keeps the draft when the width changes', async () => {
-    const { findByTestId, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId, getByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     const columns = await findByTestId('product-columns');
     const input = getByTestId('rating-comment-input');
     await fireEvent.changeText(input, 'Still tasting');
@@ -370,7 +387,7 @@ describe('ProductScreen — rating submission errors', () => {
     }
   });
 
-  it('shows the friendly "Could not submit your rating" copy on a 500 — never the raw Prisma message', async () => {
+  it('saves locally on a retryable 500 without showing the raw server message', async () => {
     mockApiPost.mockRejectedValue(
       new ApiError(
         500,
@@ -378,14 +395,14 @@ describe('ProductScreen — rating submission errors', () => {
         {},
       ),
     );
-    const { findByText, queryByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     // TICKET-P9-015: no accidental 5.0 — a score has to be chosen (the −/+
     // steppers jump straight to 5.0 from the unset state) before Submit is
     // even enabled.
     await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
-    await findByText(/Could not submit your rating/i);
+    await findByText(/Saved on this device/i);
     expect(queryByText(/Prisma|Rating_userId_fkey|Foreign key/i)).toBeNull();
   });
 
@@ -393,7 +410,7 @@ describe('ProductScreen — rating submission errors', () => {
     mockApiPost.mockRejectedValue(
       new ApiError(400, 'taste must be between 0 and 10 in 0.5 increments', {}),
     );
-    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
@@ -409,7 +426,7 @@ describe('ProductScreen — rating submission errors', () => {
       createdAt: new Date().toISOString(),
       product: { id: 'p1', kind: 'PACKAGED', name: 'Sourdough Loaf', brand: 'Artisan', image: null },
     });
-    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     await fireEvent.press(getByTestId('taste-step-plus'));
     await fireEvent.press(getByText('Submit Rating'));
@@ -418,12 +435,12 @@ describe('ProductScreen — rating submission errors', () => {
       productId: 'p1',
       taste: 5,
       comment: undefined,
-    });
+    }, { expectedUserId: 'guest' });
   });
 
   it('disables Submit with a visible hint until a score is chosen (TICKET-P9-015)', async () => {
     const { findByText, getByText, getByTestId, queryByText } = await render(<ProductScreen />, {
-      wrapper: GestureHandlerRootView,
+      wrapper: RatingWrapper,
     });
     await findByText('Sourdough Loaf');
     expect(getByText('–')).toBeTruthy();
@@ -441,7 +458,7 @@ describe('ProductScreen — rating submission errors', () => {
   it('treats 0 as a chosen score, not as "not chosen" (TICKET-P9-015)', async () => {
     mockApiPost.mockResolvedValue(ratingEntry({ id: 'p1', kind: 'PACKAGED', name: 'Sourdough Loaf', brand: 'Artisan' }, 0, null));
     const { findByText, getByText, getByTestId, getByLabelText } = await render(<ProductScreen />, {
-      wrapper: GestureHandlerRootView,
+      wrapper: RatingWrapper,
     });
     await findByText('Sourdough Loaf');
     const spoken = () => getByLabelText('Taste score').props.accessibilityValue.text;
@@ -453,7 +470,7 @@ describe('ProductScreen — rating submission errors', () => {
 
     await fireEvent.press(getByText('Submit Rating'));
     await findByText('You gave it a 0.0/10 for taste.');
-    expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', expect.objectContaining({ taste: 0 }));
+    expect(mockApiPost).toHaveBeenCalledWith('/api/ratings', expect.objectContaining({ taste: 0 }), { expectedUserId: 'guest' });
   });
 });
 
@@ -491,7 +508,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
       return Promise.resolve(PRODUCT);
     });
 
-    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
 
     await findByText('Sourdough Loaf');
     // Submit-button copy reflects the update intent
@@ -511,7 +528,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
       return Promise.resolve(PRODUCT);
     });
     const { findByText, getByText, getByTestId } = await render(<ProductScreen />, {
-      wrapper: GestureHandlerRootView,
+      wrapper: RatingWrapper,
     });
     await findByText('Sourdough Loaf');
     await fireEvent.press(getByTestId('taste-step-plus'));
@@ -523,9 +540,36 @@ describe('ProductScreen — existing rating pre-fill', () => {
     expect(getByTestId('rating-comment-input').props.value).toBe('My new note');
   });
 
+  it('prefills the synced score when a cold GET arrives after the queued write', async () => {
+    const saved = ratingEntry(PRODUCT, 8, null);
+    let finishGet: ((entries: unknown[]) => void) | undefined;
+    const getRatings = jest.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { finishGet = resolve; }))
+      .mockResolvedValue([saved]);
+    mockProductAndNoExistingRating(PRODUCT);
+    const getOther = mockApiGet.getMockImplementation()!;
+    mockApiGet.mockImplementation((path: string) =>
+      path === '/api/users/me/ratings' ? getRatings() : getOther(path));
+    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
+    await waitFor(() => expect(finishGet).toBeDefined());
+
+    mockApiPost.mockResolvedValue(saved);
+    await act(async () => {
+      await enqueueRating({ productId: PRODUCT.id, taste: 8, comment: null });
+      expect((await flushOutbox()).remaining).toEqual([]);
+    });
+    expect(await ratingsCache.read()).toEqual([saved]);
+
+    await act(async () => { finishGet!([ratingEntry(PRODUCT, 5, null)]); });
+    expect(getRatings).toHaveBeenCalledTimes(3);
+    await findByText('8.0');
+    expect(queryByText('5.0')).toBeNull();
+    expect(await ratingsCache.read()).toEqual([saved]);
+  });
+
   it('shows the "Submit Rating" button when the user has no existing rating', async () => {
     mockProductAndNoExistingRating(PRODUCT);
-    const { findByText, findByTestId, queryByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, findByTestId, queryByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await fireEvent.press(await findByTestId('taste-step-plus'));
     await findByText('Submit Rating');
     expect(queryByText('Update Rating')).toBeNull();
@@ -543,7 +587,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
     });
     mockApiPost.mockResolvedValue(ratingEntry(PRODUCT, 6, null));
 
-    const { findByText, getByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, getByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Update Rating');
     await fireEvent.press(getByText('Update Rating'));
     await findByText(/Rating Updated!/i);
@@ -551,7 +595,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
 
   it('never issues the per-product /api/ratings/me/:id lookup (P8-002)', async () => {
     mockProductAndNoExistingRating(PRODUCT);
-    const { findByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Choose a score first');
     const meCalls = mockApiGet.mock.calls.filter(
       (args) => typeof args[0] === 'string' && args[0].startsWith('/api/ratings/me/'),
@@ -560,6 +604,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
   });
 
   it('pre-fills an anonymous user’s own previous rating (P8-003)', async () => {
+    setActiveCacheUser('guest');
     mockUseSession.mockReturnValue({
       session: { user: { id: 'guest', is_anonymous: true } },
       isAnonymous: true,
@@ -575,7 +620,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
       return Promise.resolve(PRODUCT);
     });
 
-    const { findByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Update Rating');
     await findByText('7.0');
   });
@@ -619,7 +664,7 @@ describe('ProductScreen — leaving the success card', () => {
   });
 
   async function submitRating() {
-    const view = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const view = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await view.findByText('Sourdough Loaf');
     // TICKET-P9-015: no accidental 5.0 — choose a score first.
     await fireEvent.press(view.getByTestId('taste-step-plus'));
@@ -656,7 +701,7 @@ describe('ProductScreen — leaving the success card', () => {
     // to land on the form.
     await unmount();
 
-    const { findByText, queryByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByText, queryByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     await findByText('Sourdough Loaf');
     expect(queryByTestId('rating-submitted')).toBeNull();
   });
@@ -700,7 +745,7 @@ describe('ProductScreen — focusRating hand-off (TICKET-P6-007)', () => {
     });
 
     const { findByTestId, rerender } = await render(<ProductScreen />, {
-      wrapper: GestureHandlerRootView,
+      wrapper: RatingWrapper,
     });
     const commentInput = await findByTestId('rating-comment-input');
     expect(commentInput.props.autoFocus).toBe(true);
@@ -726,7 +771,7 @@ describe('ProductScreen — focusRating hand-off (TICKET-P6-007)', () => {
       packaged: { gtin: '0000000000001' },
     });
 
-    const { findByTestId } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
+    const { findByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
     const commentInput = await findByTestId('rating-comment-input');
     expect(commentInput.props.autoFocus).toBe(false);
     expect(mockRouter.setParams).not.toHaveBeenCalled();

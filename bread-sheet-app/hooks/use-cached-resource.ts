@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { NetworkError } from '@/lib/api';
+import { getNetworkOffline, subscribeNetworkStatus } from '@/lib/network-status';
 import type { ResourceCache } from '@/lib/offline/caches';
 
 /**
@@ -37,7 +38,7 @@ export interface CachedResource<T> {
    * (the rating outbox's own post-flush revalidation is the motivating case)
    * and a currently-mounted consumer just needs to notice.
    */
-  reseed: () => void;
+  reseed: (preserveStatus?: boolean) => void;
 }
 
 export interface CachedResourceOptions<T> {
@@ -45,6 +46,8 @@ export interface CachedResourceOptions<T> {
   key: string | null;
   cache: ResourceCache<T>;
   fetcher: () => Promise<T>;
+  /** False when the fetcher already publishes to the cache. */
+  persist?: boolean;
   /** When false the hook idles — no cache read, no request. Default true. */
   enabled?: boolean;
   /**
@@ -59,6 +62,7 @@ export function useCachedResource<T>({
   cache,
   fetcher,
   enabled = true,
+  persist = true,
   revalidate = true,
 }: CachedResourceOptions<T>): CachedResource<T> {
   const active = enabled && key !== null;
@@ -68,6 +72,7 @@ export function useCachedResource<T>({
   const [data, setData] = useState<T | null>(() => (active ? cache.peek() : null));
   const [isLoading, setIsLoading] = useState(() => active && cache.peek() === null);
   const [isRevalidating, setIsRevalidating] = useState(false);
+  const networkOffline = useSyncExternalStore(subscribeNetworkStatus, getNetworkOffline);
   const [isOffline, setIsOffline] = useState(false);
   const [isStale, setIsStale] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -98,7 +103,7 @@ export function useCachedResource<T>({
       setError(null);
       setIsOffline(false);
       setIsStale(false);
-      void cacheRef.current.write(fresh);
+      if (persist) void cacheRef.current.write(fresh);
     } catch (err) {
       if (gen !== generation.current) return;
       if (err instanceof NetworkError) {
@@ -115,7 +120,7 @@ export function useCachedResource<T>({
         setIsLoading(false);
       }
     }
-  }, [active]);
+  }, [active, persist]);
 
   // Seeding state from the cache *is* the "subscribe to an external system"
   // case the rule exists to permit — the external system here is the on-disk
@@ -166,24 +171,24 @@ export function useCachedResource<T>({
   }, [key, active, revalidate, run]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  const reseed = useCallback(() => {
+  const reseed = useCallback((preserveStatus = false) => {
     if (!active) return;
     const seeded = cacheRef.current.peek();
     if (seeded !== null) {
       setData(seeded);
       setIsLoading(false);
-      // Whatever rewrote the cache for us to notice here (the outbox's
-      // post-flush revalidation, or the P9-013 connectivity poll's own
-      // probe) only ever does so after a request that actually reached the
-      // server — so this is exactly the "offline" state clearing (P9-013):
-      // without this, a screen that had raised `isOffline` kept showing it
-      // for as long as it stayed mounted, since only a full `run()`/`refresh()`
-      // ever cleared those flags before.
-      setIsOffline(false);
-      setIsStale(false);
-      setError(null);
+      // An optimistic disk write says nothing about reachability.
+      if (!preserveStatus) {
+        setIsOffline(false);
+        setIsStale(false);
+        setError(null);
+      }
     }
   }, [active]);
 
-  return { data, isLoading, isRevalidating, isOffline, isStale, error, refresh: run, reseed };
+  return {
+    data, isLoading, isRevalidating,
+    isOffline: active && (isOffline || (networkOffline && data !== null)),
+    isStale, error, refresh: run, reseed,
+  };
 }

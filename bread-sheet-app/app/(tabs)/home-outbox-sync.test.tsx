@@ -3,7 +3,7 @@ import { act, render, waitFor } from '@testing-library/react-native';
 
 import { ApiError, NetworkError } from '@/lib/api';
 import { ratingsCache } from '@/lib/offline/caches';
-import { __resetOutboxFlushForTests, enqueueRating } from '@/lib/offline/outbox';
+import { __resetOutboxFlushForTests, enqueueRating, flushOutbox, peekOutbox } from '@/lib/offline/outbox';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
 import { OutboxProvider } from '@/hooks/use-outbox';
 import type { RatingEntry } from '@/features/ratings/types';
@@ -129,6 +129,30 @@ describe('Home tab × offline outbox — ratings list sync (bug fix)', () => {
 
     await findByText('Sourdough Loaf');
     await waitFor(() => expect(queryByTestId('rating-pending-sync-111')).toBeNull());
+  });
+
+  it('does not replace the synced score with a GET started before the send', async () => {
+    const old = rating('111', 'Sourdough Loaf', 5);
+    const saved = rating('111', 'Sourdough Loaf', 8);
+    await ratingsCache.write([old]);
+
+    let finishGet!: (entries: RatingEntry[]) => void;
+    mockApiGet.mockImplementationOnce(() => new Promise(resolve => { finishGet = resolve; }))
+      .mockResolvedValue([saved]);
+    const { findByText, queryByText } = await renderHome();
+    await waitFor(() => expect(finishGet).toBeDefined());
+
+    mockApiPost.mockResolvedValue(saved);
+    await act(async () => { await enqueueRating({ productId: '111', taste: 8, comment: null }); });
+    await act(async () => { await flushOutbox(); });
+    expect(peekOutbox()).toEqual([]);
+    expect(ratingsCache.peek()).toEqual([saved]);
+
+    await act(async () => { finishGet([old]); });
+    expect(mockApiGet).toHaveBeenCalledTimes(3);
+    await findByText('8.0');
+    expect(queryByText('5.0')).toBeNull();
+    expect(await ratingsCache.read()).toEqual([saved]);
   });
 
   it('shows a queued rating until it is permanently dropped, then reverts it with a failure notice', async () => {

@@ -17,12 +17,11 @@ import { useFitToScreen } from '@/hooks/use-fit-to-screen';
 import { useMyCategories } from '@/hooks/use-my-categories';
 import { invalidateMyGroups } from '@/hooks/use-my-groups';
 import { useSession } from '@/hooks/use-session';
-import { api } from '@/lib/api';
 import { confirmAction } from '@/lib/confirm';
 import { OFFLINE_MESSAGE } from '@/lib/format-error';
 import { groupDetailCache, groupsCache } from '@/lib/offline/caches';
 import { getActiveCacheUser } from '@/lib/offline/store';
-import { readRatingsWithOutbox, visibleRatingsCache } from '@/lib/offline/outbox';
+import { fetchAndReconcileRatings, visibleRatingsCache } from '@/lib/offline/outbox';
 import { SharingButton, SharingSwitch } from './sharing-controls';
 
 const settingsOptions = [
@@ -42,10 +41,8 @@ export function GroupSharing({ group, onMembershipLost, onSettingsSaved }: {
   const { categories } = useMyCategories(userId);
   const { data, error: loadError, isLoading, isRevalidating, isOffline, reseed } = useCachedResource({
     key: userId && `group-ratings:${userId}`, cache: visibleRatingsCache,
-    fetcher: async () => {
-      const fresh = await api.get<RatingEntry[]>('/api/users/me/ratings', { expectedUserId: userId ?? undefined });
-      return (await readRatingsWithOutbox(fresh)) ?? fresh;
-    },
+    fetcher: () => fetchAndReconcileRatings(userId),
+    persist: false,
   });
   const { scrollProps } = useFitToScreen();
   const [draft, setDraft] = useState<ShareSettings>();

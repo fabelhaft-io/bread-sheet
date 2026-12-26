@@ -1,5 +1,4 @@
 import { log } from '@/lib/log';
-import { supabase } from '@/lib/supabase';
 
 import { extractLabelFromImage, extractLabelFromText } from './api';
 import { MIN_OCR_LENGTH } from './constants';
@@ -49,11 +48,7 @@ export async function extractFromLabelImage(imageUri: string): Promise<Extractio
 
   // Image fallback (OCR short, OCR unavailable, or the text path errored).
   try {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const authHeader = session ? `Bearer ${session.access_token}` : null;
-    const data = await extractLabelFromImage(imageUri, authHeader);
+    const data = await extractLabelFromImage(imageUri);
     return { kind: 'ok', data, path: 'image' };
   } catch {
     const reason = ocr.unavailable

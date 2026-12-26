@@ -25,7 +25,7 @@ import { SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
 import { ApiError, NetworkError, api } from '@/lib/api';
 import { formatApiError } from '@/lib/format-error';
-import { upsertCachedRating, productCache, ratingsSummaryCache } from '@/lib/offline/caches';
+import { productCache, ratingsSummaryCache } from '@/lib/offline/caches';
 import { useCachedResource } from '@/hooks/use-cached-resource';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
 import { FORM_MAX_WIDTH, GRID_CONTENT_MAX_WIDTH, useWindowClass } from '@/hooks/use-window-class';
@@ -67,7 +67,7 @@ export default function ProductScreen() {
 
   const { addRecentProduct } = useRecentProducts();
   const { isAnonymous, session } = useSession();
-  const { enqueue, isQueued, reportOffline, ratingsVersion } = useOutbox();
+  const { enqueue, flush, failures, isQueued, reportOffline, ratingsVersion } = useOutbox();
   const userId = session?.user.id ?? null;
 
   const { compact, scrollProps } = useFitToScreen();
@@ -132,7 +132,8 @@ export default function ProductScreen() {
   // than read live off `taste` (TICKET-P9-015: `taste` is `number | null`,
   // and this is always non-null once `submitted` is true).
   const [submittedScore, setSubmittedScore] = useState(0);
-  const [queuedOffline, setQueuedOffline] = useState(false);
+  const [previousFailures, setPreviousFailures] = useState(failures);
+  const sending = useRef(false);
   const [imageError, setImageError] = useState(false);
 
   // TICKET-P6-007: creating a custom product lands here with `?focusRating=1`
@@ -216,12 +217,13 @@ export default function ProductScreen() {
     categoryId: categorySelection?.kind === 'existing' ? categorySelection.id : undefined,
     rating: existingRating, applyLocalRating, refreshSummary });
   const { refreshGroups, shareGroupIds, busy: sharingBusy } = sharing;
+  const pendingSync = product ? isQueued(product.id) : false;
   const seenRatingsVersion = useRef(ratingsVersion);
   useEffect(() => {
-    if (seenRatingsVersion.current === ratingsVersion) return;
+    if (seenRatingsVersion.current === ratingsVersion || pendingSync) return;
     seenRatingsVersion.current = ratingsVersion;
     void refreshSummary();
-  }, [ratingsVersion, refreshSummary]);
+  }, [ratingsVersion, pendingSync, refreshSummary]);
 
   const [categoryPickerVisible, setCategoryPickerVisible] = useState(false);
   const [categoryActionError, setCategoryActionError] = useState<string | null>(null);
@@ -408,7 +410,9 @@ export default function ProductScreen() {
     // TICKET-P9-015: `taste === null` means no score has been chosen yet —
     // the submit button is disabled in that state (defence in depth here,
     // since no request may ever carry a score the user didn't choose).
-    if (!product || submitting || sharingBusy || taste === null) return;
+    if (!product || sending.current || sharingBusy || taste === null) return;
+    sending.current = true;
+    setPreviousFailures(failures);
     const score = taste;
     setSubmitError(null);
     setSubmitting(true);
@@ -420,81 +424,50 @@ export default function ProductScreen() {
     // contract); `categoryId: null` when they explicitly cleared it.
     const categoryFields = buildRatingCategoryFields(categorySelection, categoryTouched);
     const shareFields = shareGroupIds === undefined ? {} : { shareGroupIds };
+    const optimisticCategory: RatingCategory | null = !categoryTouched
+      ? existingRating?.category ?? null
+      : categorySelection?.kind === 'existing'
+        ? { id: categorySelection.id, name: categorySelection.name }
+        : null;
+    const optimistic: RatingEntry = {
+      id: existingRating?.id ?? `local:${product.id}`,
+      score,
+      taste: score,
+      comment: trimmed || null,
+      createdAt: new Date().toISOString(),
+      product: {
+        id: product.id, kind: product.kind, name: product.name,
+        brand: product.brand, image: product.image,
+      },
+      category: optimisticCategory,
+      sharedGroupIds: shareGroupIds ?? existingRating?.sharedGroupIds,
+    };
     try {
-      const saved = await api.post<RatingEntry>('/api/ratings', {
-        productId: product.id,
-        taste: score,
-        comment: trimmed || undefined,
-        ...categoryFields,
-        ...shareFields,
-      });
-      if (saved?.product?.id) {
-        await upsertCachedRating(saved);
-        applyLocalRating(saved);
+      await enqueue({ productId: product.id, taste: score, comment: trimmed || null, ...categoryFields, ...shareFields }, optimistic);
+      // Give a fast confirmation a short head start without tying the UI to
+      // the network deadline. The outbox owns the only send and keeps going.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          flush().catch(() => {}),
+          new Promise<void>(resolve => { timer = setTimeout(resolve, 1_500); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
       }
-      void refreshSummary();
-      setQueuedOffline(false);
       setSubmitted(true);
-    } catch (err: unknown) {
-      if (err instanceof NetworkError) {
-        // Ratings are the one write safe to queue: the endpoint upserts on
-        // (user, product), so replay is idempotent and the local value is by
-        // definition the user's latest intent (P8-004).
-        //
-        // The optimistic `category` only carries an id we already know about
-        // (an existing own category, or whatever the rating already had);
-        // a not-yet-materialised seed selection has no id to show yet and
-        // reads as uncategorised locally until the outbox flush returns the
-        // server's authoritative version.
-        const optimisticCategory: RatingCategory | null = !categoryTouched
-          ? existingRating?.category ?? null
-          : categorySelection?.kind === 'existing'
-            ? { id: categorySelection.id, name: categorySelection.name }
-            : null;
-        const optimistic: RatingEntry = {
-          id: existingRating?.id ?? `local:${product.id}`,
-          score,
-          taste: score,
-          comment: trimmed || null,
-          createdAt: new Date().toISOString(),
-          product: {
-            id: product.id,
-            kind: product.kind,
-            name: product.name,
-            brand: product.brand,
-            image: product.image,
-          },
-          category: optimisticCategory,
-          sharedGroupIds: shareGroupIds ?? existingRating?.sharedGroupIds,
-        };
-        await enqueue({ productId: product.id, taste: score, comment: trimmed || null, ...categoryFields, ...shareFields });
-        await upsertCachedRating(optimistic);
-        applyLocalRating(optimistic);
-        setQueuedOffline(true);
-        setSubmitted(true);
-      } else {
-        setSubmitError(formatApiError(err, 'Could not submit your rating. Please try again.'));
-      }
+    } catch (err) {
+      setSubmitError(formatApiError(err, 'Could not save your rating on this device. Please try again.'));
     } finally {
       setSubmitting(false);
+      sending.current = false;
     }
   }, [
-    product,
-    taste,
-    comment,
-    submitting,
-    existingRating,
-    enqueue,
-    applyLocalRating,
-    categorySelection,
-    categoryTouched,
-    shareGroupIds,
-    sharingBusy,
-    refreshSummary,
+    product, taste, comment, existingRating, enqueue, flush, failures,
+    categorySelection, categoryTouched, shareGroupIds, sharingBusy,
   ]);
 
   const isUpdate = existingRating !== null;
-  const pendingSync = product ? isQueued(product.id) : false;
 
   if (loading || (!product && !notFound && !loadError && !isOffline)) {
     return (
@@ -567,11 +540,12 @@ export default function ProductScreen() {
   }
 
   if (submitted) {
+    const rejection = failures.find(failure => failure.productId === id && !previousFailures.includes(failure));
     return (
       <ThemedView style={styles.center} testID="rating-submitted">
-        <Text style={styles.successIcon}>{queuedOffline ? '💾' : '🎉'}</Text>
+        <Text style={styles.successIcon}>{rejection ? '⚠️' : pendingSync ? '💾' : '🎉'}</Text>
         <ThemedText type="title" style={styles.successTitle}>
-          {queuedOffline
+          {rejection ? 'Rating not saved' : pendingSync
             ? 'Saved on this device'
             : submittedAsUpdate
               ? 'Rating Updated!'
@@ -580,9 +554,11 @@ export default function ProductScreen() {
         <ThemedText style={styles.successSubtitle}>
           You gave it a {submittedScore % 1 === 0 ? submittedScore.toFixed(1) : submittedScore}/10 for taste.
         </ThemedText>
-        {queuedOffline ? (
+        {rejection ? (
+          <ThemedText style={styles.successSubtitle}>{rejection.message}</ThemedText>
+        ) : pendingSync ? (
           <ThemedText testID="rating-queued-offline" style={styles.successSubtitle}>
-            You&apos;re offline — we&apos;ll send it as soon as you&apos;re back online.
+            We&apos;ll sync your rating when the server can be reached.
           </ThemedText>
         ) : null}
         <TouchableOpacity

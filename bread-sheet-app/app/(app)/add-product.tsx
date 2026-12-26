@@ -23,7 +23,6 @@ import { useFitToScreen } from '@/hooks/use-fit-to-screen';
 import { useSession } from '@/hooks/use-session';
 import { ApiError } from '@/lib/api';
 import { log } from '@/lib/log';
-import { supabase } from '@/lib/supabase';
 
 import { submitProduct, uploadProductImage } from '@/features/products/api';
 import { extractFromLabelImage } from '@/features/products/extract';
@@ -246,14 +245,7 @@ function AddProductFlow({
           // Upload the product photo now (not at submit) so the plausibility
           // check can reject a bad photo immediately and the front-of-pack
           // name/brand suggestions are available before the review step.
-          const {
-            data: { session: currentSession },
-          } = await supabase.auth.getSession();
-          const authHeader = currentSession
-            ? `Bearer ${currentSession.access_token}`
-            : null;
-
-          const uploaded = await uploadProductImage(processed.uri, 'product', authHeader);
+          const uploaded = await uploadProductImage(processed.uri, 'product');
           setProductPhotoUri(processed.uri);
           setProductImageKey(uploaded.imageKey);
           setSuggestion({
