@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, render, fireEvent, waitFor } from '@testing-library/react-native';
 
-import { productCache } from '@/lib/offline/caches';
+import { dropGroupFromCaches, groupProductsCache, productCache, ratingsCache } from '@/lib/offline/caches';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
 
 import ProductGtinResolverScreen from './[gtin]';
@@ -139,6 +139,34 @@ describe('ProductGtinResolverScreen', () => {
       isAnonymous: false,
       isLoading: false,
     });
+  });
+
+  it.each(['own', 'group'])('resolves a %s rating GTIN on a cold device that never opened the product', async (source) => {
+    const product = { id: PRODUCT.id, kind: PRODUCT.kind, name: PRODUCT.name,
+      brand: PRODUCT.brand, image: PRODUCT.image, gtin: PRODUCT.packaged.gtin };
+    if (source === 'own') {
+      await ratingsCache.write([{ id: 'r1', taste: 8, score: 8, comment: null,
+        category: null, createdAt: '2026-12-01', product }]);
+    } else {
+      await groupProductsCache.write({ products: [{ ...product, sharedAt: '2026-12-01', suggestedCategory: null,
+        groups: [{ id: 'g1', name: 'Household', average: 8, count: 1 }] }] });
+    }
+    __resetOfflineStoreForTests();
+    setActiveCacheUser('u1');
+    mockLookup.mockRejectedValue(new NetworkError());
+    const screen = await render(<ProductGtinResolverScreen />);
+    await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith('/(app)/product/p1'));
+    expect(mockLookup).not.toHaveBeenCalled();
+    if (source === 'group') {
+      await screen.unmount();
+      mockRouter.replace.mockClear();
+      await dropGroupFromCaches('g1');
+      __resetOfflineStoreForTests();
+      setActiveCacheUser('u1');
+      const reopened = await render(<ProductGtinResolverScreen />);
+      await reopened.findByTestId('product-offline');
+      expect(mockRouter.replace).not.toHaveBeenCalled();
+    }
   });
 
   it('resolves a cached gtin without ever calling the network', async () => {

@@ -343,7 +343,7 @@ children), so Yoga — not a guessed offset — keeps them apart, at any font sc
 
 ```
 mount
-  ├─ gtin → id in the products cache's index (sync, then disk)?
+  ├─ gtin → id in opened products, own ratings or group products (memory, then disk)?
   │    yes → router.replace('/(app)/product/<id>')   — no network call at all
   │    no  ↓
   └─ lookupProductByGtin(gtin)
@@ -354,7 +354,9 @@ mount
        └─ other   → generic error + retry
 ```
 
-The cache-index check is what makes an **offline scan of a previously viewed product still paint**: the `products` document (see *Offline & Performance*) carries a `gtin → id` reverse index alongside the id-keyed map, so a known GTIN resolves without ever reaching the network.
+Before any network lookup, the resolver checks the opened-products GTIN index, then the caller's cached ratings and downloaded `groupProducts` (P6-016). A never-opened product can paint its cached name, brand, photo and ratings without filling in unknown details; the full product loads when connectivity returns.
+
+**Rating overview (P6-004).** An own rating or a nonempty group row puts the overview first, with an inline editor action. The own score, comment and sync marker come from the ratings cache/outbox; group figures come from the cached or fresh product summary, falling back to `groupProducts`. An uncached opening gives the summary up to one second and keeps an editor the user has touched. `focusRating=1` bypasses the wait. On wider screens the overview and editor share the column beside photo and details.
 
 These five states — and their `testID`s (`product-invalid-barcode`, `product-not-found`, `product-offline`, `product-error`) — are exactly the ones the product screen rendered when it was still keyed by `barcode`; they moved here verbatim (JSX included) when the screen was re-keyed, so the Maestro flows' landing assertions keep matching without modification. `app/(app)/product/[id].tsx` never renders any of them.
 
@@ -412,13 +414,20 @@ For registered users on `VERIFIED` products the screen additionally calls `GET /
 ## Search — Personal Scope, then Global (TICKET-P6-008)
 
 One search bar in the Home tab header (`app/(tabs)/index.tsx`), with a scope toggle
-(`home-search-scope-mine` / `home-search-scope-all`) that defaults to **Mine**. The same `query`
-state drives both scopes — switching scope re-interprets what's already typed rather than
-clearing it, and the query itself is plain component state, so it does **not** survive a cold
-start (unlike the P6-003 category-chip selection below, which is persisted).
+(`home-search-scope-mine` / `home-search-scope-all`) that defaults to **Mine**. Registered group
+members also have **Groups** (`home-search-scope-groups`). The same query drives every scope:
+switching scope keeps the query, but a cold start clears it.
+
+**Offline rated lists (TICKET-P6-016).** `components/home/rated-list.tsx` renders Mine and Groups
+from the ratings and group-products caches. Both match names, brands and GTIN prefixes of at
+least four digits, and combine search with category chips and user-scoped Newest/Best sorting.
+Best compares raw scores (the highest group average in Groups), newest first on ties. Groups
+maps `suggestedCategory` to seed labels or Other, never to a member's private labels. The shared
+list renders 30 cards at a time with Show more; filters always search the entire cache. Only
+All products uses the live search endpoint.
 
 **Segmented control, not a pill pair (TICKET-P9-015).** The scope toggle is rendered with
-`components/segmented-control.tsx`, a small reusable two-option control (44px-tall segments,
+`components/segmented-control.tsx`, a small reusable control (44px-tall segments,
 `accessibilityRole="button"` + `accessibilityState={{ selected }}` per segment), replacing two
 free-floating `TouchableOpacity` "pills" that read as near-identical to the P6-003 category chip
 row directly below them. The `home-search-scope-mine`/`home-search-scope-all` testIDs are
@@ -1054,7 +1063,8 @@ Three documents, exposed as `ResourceCache<T>` descriptors (`peek` / `read` / `w
 | Document | Contents | Notes |
 |----------|----------|-------|
 | `products` | `{ byId: { [Product.id]: { data, touchedAt } }, gtinIndex: { [gtin]: Product.id } }` (TICKET-P6-009) | LRU-capped at `PRODUCT_CACHE_LIMIT` (200) on `byId`. One map document rather than a file per id: eviction becomes a sort instead of a directory walk. `gtinIndex` is what lets the GTIN resolver skip the network on an offline scan; eviction drops an evicted id's index entry with it, so the index never points at a product no longer on disk. `peekProductIdByGtin` / `readProductIdByGtin` read it. |
-| `ratings` | The `/api/users/me/ratings` payload verbatim | Also serves as the "my rating for this product id" lookup table. |
+| `ratings` | The `/api/users/me/ratings` payload verbatim | Also serves as the "my rating for this product id" lookup table and provides the optional embedded GTIN for offline scans. |
+| `groupProducts` | The registered member's `GET /api/groups/products` payload | Revalidates in the background alongside ratings, at most once per minute for routine refreshes, and after confirmed sharing or membership changes. Leaving or deleting removes the group locally before revalidation; a local exclusion also masks figures in older per-product summaries. |
 | `recents` | The "Recently Opened" list, now `{ id, name, brand, image, viewedAt }` (`barcode` dropped) | `viewedAt` is stored as an ISO string and revived on read. |
 
 ### Stale-while-revalidate — `hooks/use-cached-resource.ts`

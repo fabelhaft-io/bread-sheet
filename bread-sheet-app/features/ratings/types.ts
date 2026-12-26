@@ -13,6 +13,7 @@ export interface RatedProduct {
   name: string;
   brand: string | null;
   image: string | null;
+  gtin?: string | null;
 }
 
 /**
@@ -31,6 +32,7 @@ export interface RatingEntry {
   taste: number;
   comment: string | null;
   createdAt: string;
+  updatedAt?: string;
   product: RatedProduct;
   category: RatingCategory | null;
   sharedGroupIds?: string[];

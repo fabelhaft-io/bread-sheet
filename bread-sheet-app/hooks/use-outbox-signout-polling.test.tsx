@@ -84,3 +84,5 @@ describe('OutboxProvider — connectivity self-healing does not poll without a s
     expect(mockProbeConnectivity).not.toHaveBeenCalled();
   });
 });
+
+jest.mock('@/lib/offline/group-products', () => ({ refreshGroupProducts: jest.fn() }));

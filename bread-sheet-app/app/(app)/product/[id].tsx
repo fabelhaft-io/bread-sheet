@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
@@ -14,6 +14,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { KeyboardAvoidingScreen } from '@/components/keyboard-avoiding-screen';
 import { CenteredColumn } from '@/components/responsive/centered-column';
+import { RatingCategoryField, categoryFieldStyles } from '@/components/rating-category-field';
 import { ProductSharing } from '@/components/groups/product-sharing';
 import { ProductRatingsSummary } from '@/components/groups/product-ratings-summary';
 import { useProductSharing } from '@/hooks/use-product-sharing';
@@ -30,6 +31,7 @@ import { useCachedResource } from '@/hooks/use-cached-resource';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
 import { FORM_MAX_WIDTH, GRID_CONTENT_MAX_WIDTH, useWindowClass } from '@/hooks/use-window-class';
 import { useMyCategories } from '@/hooks/use-my-categories';
+import { useGroupProduct } from '@/hooks/use-group-product';
 import { useMyRating } from '@/hooks/use-my-rating';
 import { useOutbox } from '@/hooks/use-outbox';
 import { useRecentProducts } from '@/hooks/use-recent-products';
@@ -61,6 +63,10 @@ const SIDE_BY_SIDE_MIN_WIDTH = 720;
 
 export default function ProductScreen() {
   const { id, focusRating } = useLocalSearchParams<{ id: string; focusRating?: string }>();
+  return <ProductScreenContent key={id} id={id} focusRating={focusRating} />;
+}
+
+function ProductScreenContent({ id, focusRating }: { id: string; focusRating?: string }) {
   const colorScheme = useColorScheme();
   const colors = Colors[colorScheme];
   const router = useRouter();
@@ -82,7 +88,7 @@ export default function ProductScreen() {
   // that never reached the server surfaces as `isOffline` instead, which is
   // what keeps "no signal" from being rendered as "product not found".
   const {
-    data: product,
+    data: fullProduct,
     isLoading: loading,
     isOffline,
     error: loadError,
@@ -115,7 +121,25 @@ export default function ProductScreen() {
   // change" banner and the hide-edit-button-with-notice state.
   const [pendingEdit, setPendingEdit] = useState<PendingEdit | null>(null);
 
-  const { rating: existingRating, isResolved: isRatingResolved, applyLocalRating, reseedRating } = useMyRating(userId, id);
+  const { rating: existingRating, isResolved: isRatingResolved, applyLocalRating, reseedRating } = useMyRating(userId, id, !isAnonymous);
+  const { product: groupProduct, excluded } = useGroupProduct(isAnonymous ? null : userId, id);
+  const minimal = existingRating?.product.id === id ? existingRating.product : groupProduct;
+  const product = useMemo<Product | null>(() => fullProduct ?? (minimal ? {
+    ...minimal, description: null, packaged: null, suggestedCategory: groupProduct?.suggestedCategory,
+  } : null), [fullProduct, groupProduct, minimal]);
+  const gtin = fullProduct?.packaged?.gtin ?? minimal?.gtin ?? groupProduct?.gtin;
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const ratingColumnY = useRef(0);
+  const scrollToEditor = useRef(false);
+  const [editorOpened, setEditorOpened] = useState(false);
+  const [editorTouched, setEditorTouched] = useState(false);
+  const [waitExpired, setWaitExpired] = useState(false);
+  const markEditorTouched = () => setEditorTouched(true);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setWaitExpired(true), 1000);
+    return () => clearTimeout(timer);
+  }, []);
 
   // TICKET-P9-015: `null` means "not chosen yet" — a product nobody has
   // rated must never look already rated at the midpoint. 0 is a valid,
@@ -149,7 +173,7 @@ export default function ProductScreen() {
   const [autoFocusRatingComment, setAutoFocusRatingComment] = useState(false);
   const consumedFocusRating = useRef<string | null>(null);
   useEffect(() => {
-    if (typeof focusRating !== 'string' || focusRating.length === 0) {
+    if (focusRating !== '1') {
       consumedFocusRating.current = null;
       return;
     }
@@ -164,32 +188,14 @@ export default function ProductScreen() {
   // that the session survives a restart it is the same id tomorrow.
   const prefilledFor = useRef<string | null>(null);
 
-  // Reset when moving between products (TICKET-P9-015), BEFORE the prefill
-  // effect below — effects run in declaration order within the same commit,
-  // and this one has to run first so a same-commit prefill of the *new*
-  // product's existing rating isn't immediately wiped out again. Expo Router
-  // reuses this same screen instance across some navigations — most notably
-  // the soft-duplicate "did you mean…?" replace and the gtin resolver's
-  // cache-hit replace — rather than unmounting and remounting it, so without
-  // this a never-rated product could inherit the previous product's chosen
-  // score instead of starting unset.
-  const prevId = useRef(id);
-  useEffect(() => {
-    if (prevId.current === id) return;
-    prevId.current = id;
-    setTaste(null);
-    setComment('');
-    prefilledFor.current = null;
-  }, [id]);
-
   // Pre-fill from the cached rating. It can arrive after the user has already
   // started (cold cache), and must then never replace what they entered.
   useEffect(() => {
-    if (!existingRating || prefilledFor.current === existingRating.id) return;
+    if (!existingRating || editorTouched || prefilledFor.current === existingRating.id) return;
     prefilledFor.current = existingRating.id;
     setTaste((current) => current ?? existingRating.taste);
     setComment((current) => current || (existingRating.comment ?? ''));
-  }, [existingRating]);
+  }, [existingRating, editorTouched]);
 
   // ─── Category (TICKET-P6-003) ───────────────────────────────────────────
   // A category is the user's own label for this rating, never the machine
@@ -208,11 +214,18 @@ export default function ProductScreen() {
   // none (see `buildRatingCategoryFields`).
   const [categoryTouched, setCategoryTouched] = useState(false);
   const registeredUser = isAnonymous ? null : userId;
-  const { data: ratingsSummary, refresh: refreshSummary } = useCachedResource({
+  const { data: ratingsSummary, isLoading: loadingSummary, refresh: refreshSummary } = useCachedResource({
     key: registeredUser && `${registeredUser}:${id}`,
     cache: ratingsSummaryCache(id),
     fetcher: () => api.get<RatingsSummary>(`/api/products/${id}/ratings/summary`, { expectedUserId: registeredUser ?? undefined }),
   });
+  const groupRatings = (ratingsSummary?.groups ?? groupProduct?.groups ?? [])
+    .filter(({ id, count }) => count > 0 && !excluded?.includes(id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const showOverview = !!(existingRating || groupRatings.length);
+  const forceEditor = autoFocusRatingComment || focusRating === '1';
+  const showEditor = forceEditor || editorOpened || editorTouched || (!showOverview &&
+    (waitExpired || (!loadingSummary && isRatingResolved)));
   const sharing = useProductSharing({ userId: registeredUser, productId: id,
     categoryId: categorySelection?.kind === 'existing' ? categorySelection.id : undefined,
     rating: existingRating, applyLocalRating, refreshSummary });
@@ -388,7 +401,12 @@ export default function ProductScreen() {
       // route of its own, so without this a user who navigates away and comes
       // back to the same product is met by a stale "Rating Submitted!" instead
       // of the form — with no way to reach the form short of a cold start.
-      return () => setSubmitted(false);
+      return () => {
+        setSubmitted(false);
+        setEditorOpened(false);
+        setEditorTouched(false);
+        setAutoFocusRatingComment(false);
+      };
     }, [refreshProduct, refreshSummary, refreshGroups, reseedRating])
   );
 
@@ -434,10 +452,11 @@ export default function ProductScreen() {
       score,
       taste: score,
       comment: trimmed || null,
-      createdAt: new Date().toISOString(),
+      createdAt: existingRating?.createdAt ?? new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       product: {
         id: product.id, kind: product.kind, name: product.name,
-        brand: product.brand, image: product.image,
+        brand: product.brand, image: product.image, gtin,
       },
       category: optimisticCategory,
       sharedGroupIds: shareGroupIds ?? existingRating?.sharedGroupIds,
@@ -463,13 +482,13 @@ export default function ProductScreen() {
       sending.current = false;
     }
   }, [
-    product, taste, comment, existingRating, enqueue, flush, failures,
+    product, gtin, taste, comment, existingRating, enqueue, flush, failures,
     categorySelection, categoryTouched, shareGroupIds, sharingBusy,
   ]);
 
   const isUpdate = existingRating !== null;
 
-  if (loading || (!product && !notFound && !loadError && !isOffline)) {
+  if (!product && (loading || (!notFound && !loadError && !isOffline))) {
     return (
       <ThemedView style={styles.center}>
         <ActivityIndicator size="large" color={colors.tint} />
@@ -571,7 +590,7 @@ export default function ProductScreen() {
         <TouchableOpacity
           testID="rating-submitted-back-to-product"
           style={styles.successSecondary}
-          onPress={() => setSubmitted(false)}
+          onPress={() => { setSubmitted(false); setEditorOpened(false); setEditorTouched(false); setAutoFocusRatingComment(false); }}
         >
           <Text style={[styles.successSecondaryText, { color: colors.tint }]}>
             Back to product
@@ -584,6 +603,7 @@ export default function ProductScreen() {
   return (
     <KeyboardAvoidingScreen style={{ flex: 1, backgroundColor: colors.background }} headerShown>
       <ScrollView
+        ref={scroll}
         testID="product-screen"
         style={{ flex: 1, backgroundColor: colors.background }}
         contentContainerStyle={[styles.scrollContent, compact && compactStyles.scrollContent]}
@@ -624,23 +644,6 @@ export default function ProductScreen() {
         </View>
       ) : null}
 
-      {pendingSync ? (
-        <View testID="product-pending-sync" style={styles.offlineStrip}>
-          <Text style={styles.offlineStripText}>
-            ⏳ Your rating is saved here and not yet sent to the server.
-          </Text>
-        </View>
-      ) : null}
-
-      {/*
-        Reviewer banner (P5-002, extended by P5-007). Shown whenever the product
-        is in PENDING_REVIEW and the viewer is not its submitter — including
-        anonymous viewers, who since P5-007 can see pending products instead of
-        hitting a "not found" dead end. Registered users get a tappable banner
-        that opens the reviewer screen; anonymous users get the identical
-        explanation as a plain, non-interactive note (they cannot vote — the
-        server enforces that with `requireRegistered`; this is only the UX side).
-      */}
       {product?.unverified && product.submittedByUserId !== userId ? (
         isAnonymous ? (
           <View
@@ -738,9 +741,8 @@ export default function ProductScreen() {
           allergen sections, which this screen never renders at all) is
           omitted entirely rather than shown as "not provided".
         */}
-        {product?.packaged ? (
-          <ThemedText style={styles.barcodeChip}>{product.packaged.gtin}</ThemedText>
-        ) : null}
+        {gtin ? <ThemedText style={styles.barcodeChip}>{gtin}</ThemedText> : null}
+        {!fullProduct && !loading && <ThemedText>Details load when you&apos;re online.</ThemedText>}
 
         {/*
           Edit entry point (P5-006). Registered users only — absent (not
@@ -785,10 +787,20 @@ export default function ProductScreen() {
       <View style={[styles.divider, { backgroundColor: colors.icon + '33' }, sideBySide && styles.hidden]} />
       </View>
 
-      <View style={sideBySide ? styles.ratingColumn : stackedStyle}>
-      <View style={[styles.ratingSection, compact && compactStyles.ratingSection]}>
+      <View style={sideBySide ? styles.ratingColumn : stackedStyle}
+        onLayout={(event) => { ratingColumnY.current = event.nativeEvent.layout.y; }}>
+      {showOverview && <ProductRatingsSummary mine={existingRating} groups={groupRatings}
+        global={ratingsSummary?.global} pending={pendingSync}
+        onEdit={!showEditor ? () => { scrollToEditor.current = true; setEditorOpened(true); } : undefined} />}
+      {showEditor && <View style={[styles.ratingSection, compact && compactStyles.ratingSection]}
+        onTouchStart={markEditorTouched}
+        onLayout={(event) => {
+          if (!scrollToEditor.current) return;
+          scrollToEditor.current = false;
+          scroll.current?.scrollTo({ y: ratingColumnY.current + event.nativeEvent.layout.y, animated: true });
+        }}>
         <ThemedText type="subtitle" style={styles.sectionTitle}>
-          {isUpdate ? 'Your rating' : 'How does it taste?'}
+          {isUpdate ? 'Edit your rating' : 'How does it taste?'}
         </ThemedText>
         <ThemedText style={[styles.sectionHint, compact && compactStyles.sectionHint]}>
           {isUpdate
@@ -796,88 +808,26 @@ export default function ProductScreen() {
             : 'Drag the slider or use − / + to set your score.'}
         </ThemedText>
 
-        <TasteSlider value={taste} onChange={setTaste} theme={colorScheme} />
+        <TasteSlider value={taste} onChange={(value) => { markEditorTouched(); setTaste(value); }} theme={colorScheme} />
 
-        {/*
-          Category row (TICKET-P6-003) — the user's own label for this
-          rating, beneath the taste control. Never the product's machine
-          suggestion shown as fact: the chip here only ever reflects the
-          user's own decision (whether that decision started from the
-          suggestion or not). Skipping is always allowed — there is no
-          "+ Add category" nagging state, just a quiet affordance.
-        */}
-        <View style={styles.categoryRow} testID="category-row">
-          <ThemedText style={[styles.categoryLabel, { color: colors.icon }]}>Category</ThemedText>
-          <View style={styles.categoryChipsRow}>
-            {categorySelection ? (
-              <>
-                <TouchableOpacity
-                  testID="category-chip-selected"
-                  style={[
-                    styles.categoryChip,
-                    { borderColor: colors.tint, backgroundColor: colors.tint + '18' },
-                  ]}
-                  onPress={() => setCategoryPickerVisible(true)}
-                >
-                  <Text style={[styles.categoryChipText, { color: colors.tint }]}>
-                    🏷 {categorySelection.name}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  testID="category-chip-remove"
-                  accessibilityLabel="Remove category"
-                  hitSlop={8}
-                  style={styles.categoryRemoveBtn}
-                  onPress={handleClearCategory}
-                >
-                  <Text style={[styles.categoryRemoveText, { color: colors.icon }]}>✕</Text>
-                </TouchableOpacity>
-              </>
-            ) : suggestion?.kind === 'seed' ? (
-              <TouchableOpacity
-                testID="category-chip-suggestion"
-                style={[styles.categoryChip, { borderColor: colors.tint }]}
-                onPress={() => {
-                  void handleSelectSeedCategory(suggestion).then((result) => {
-                    if (!result.ok) setCategoryActionError(result.message);
-                  });
-                }}
-              >
-                <Text style={[styles.categoryChipText, { color: colors.tint }]}>
-                  + {suggestion.name}
-                </Text>
-              </TouchableOpacity>
-            ) : (
-              <TouchableOpacity
-                testID="category-chip-add"
-                style={[styles.categoryChip, { borderColor: colors.icon + '55' }]}
-                onPress={() => setCategoryPickerVisible(true)}
-              >
-                <Text style={[styles.categoryChipText, { color: colors.icon }]}>+ Add category</Text>
-              </TouchableOpacity>
-            )}
-            <TouchableOpacity
-              testID="category-change-link"
-              onPress={() => setCategoryPickerVisible(true)}
-            >
-              <Text style={[styles.categoryChangeLink, { color: colors.tint }]}>
-                {categorySelection ? 'Change' : 'Browse'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-          {categoryActionError ? (
-            <ThemedText testID="category-action-error" style={styles.errorText}>
-              {categoryActionError}
-            </ThemedText>
-          ) : null}
-        </View>
+        <RatingCategoryField selection={categorySelection} suggestion={suggestion}
+          error={categoryActionError} onBrowse={() => { markEditorTouched(); setCategoryPickerVisible(true); }}
+          onClear={() => { markEditorTouched(); handleClearCategory(); }}
+          onSelectSeed={(seed) => {
+            markEditorTouched();
+            void handleSelectSeedCategory(seed).then((result) => {
+              if (!result.ok) setCategoryActionError(result.message);
+            });
+          }} />
 
         {registeredUser && isRatingResolved && <ProductSharing sharing={sharing} submitting={submitting}
-          rowStyle={styles.categoryRow} labelStyle={styles.categoryLabel} textStyle={styles.categoryChipText} />}
+          rowStyle={categoryFieldStyles.categoryRow} labelStyle={categoryFieldStyles.categoryLabel} textStyle={categoryFieldStyles.categoryChipText} />}
 
         <TextInput
           testID="rating-comment-input"
+          accessibilityLabel="Rating comment"
           autoFocus={autoFocusRatingComment}
+          onFocus={markEditorTouched}
           style={[
             styles.commentInput,
             compact && compactStyles.commentInput,
@@ -890,7 +840,7 @@ export default function ProductScreen() {
           placeholder="Add a comment (optional)"
           placeholderTextColor={colors.icon}
           value={comment}
-          onChangeText={setComment}
+          onChangeText={(value) => { markEditorTouched(); setComment(value); }}
           multiline
           numberOfLines={3}
           maxLength={500}
@@ -925,8 +875,8 @@ export default function ProductScreen() {
             </Text>
           )}
         </TouchableOpacity>
-        {registeredUser && <ProductRatingsSummary summary={ratingsSummary} />}
-      </View>
+      </View>}
+      {!showOverview && showEditor && <ProductRatingsSummary global={ratingsSummary?.global} />}
       </View>
       </View>
 
@@ -1030,46 +980,6 @@ const styles = StyleSheet.create({
     opacity: 0.5,
     textAlign: 'center',
     marginBottom: 12,
-  },
-  categoryRow: {
-    alignSelf: 'stretch',
-    marginTop: 20,
-    gap: 6,
-  },
-  categoryLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-  },
-  categoryChipsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flexWrap: 'wrap',
-  },
-  categoryChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderRadius: 16,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-  },
-  categoryChipText: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  categoryRemoveBtn: {
-    paddingHorizontal: 4,
-    paddingVertical: 4,
-  },
-  categoryRemoveText: {
-    fontSize: 15,
-  },
-  categoryChangeLink: {
-    fontSize: 13,
-    fontWeight: '600',
   },
   commentInput: {
     alignSelf: 'stretch',

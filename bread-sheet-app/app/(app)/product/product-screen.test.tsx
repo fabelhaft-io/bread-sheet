@@ -107,7 +107,8 @@ function ratingEntry(product: { id: string; kind: string; name: string; brand: s
     score: taste,
     taste,
     comment,
-    createdAt: new Date().toISOString(),
+    createdAt: '2026-07-01T00:00:00.000Z',
+    updatedAt: '2026-07-02T12:00:00.000Z',
     product: { ...product, image: null },
   };
 }
@@ -508,33 +509,62 @@ describe('ProductScreen — existing rating pre-fill', () => {
       return Promise.resolve(PRODUCT);
     });
 
-    const { findByText, queryByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
+    const { findByText, queryByText, queryByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
 
     await findByText('Sourdough Loaf');
     // Submit-button copy reflects the update intent
+    const edit = await findByText('Update my rating');
+    expect(queryByTestId('rating-comment-input')).toBeNull();
+    expect(await findByText('Solid loaf')).toBeTruthy();
+    expect(await findByText(`Updated ${new Date('2026-07-02T12:00:00.000Z').toLocaleDateString()}`)).toBeTruthy();
+    await fireEvent.press(edit);
     await findByText('Update Rating');
+    expect(await findByText('Solid loaf')).toBeTruthy();
+    expect(mockRouter.push).not.toHaveBeenCalled();
     expect(queryByText('Submit Rating')).toBeNull();
     // Slider badge shows the pre-filled score (one decimal place for whole numbers)
-    await findByText('8.0');
+    expect(queryByText('Choose a score first')).toBeNull();
+  });
+
+  it('waits for a fast cold summary rather than flashing the editor', async () => {
+    let answer: (value: unknown) => void = () => {};
+    mockProductAndNoExistingRating(PRODUCT);
+    const getOther = mockApiGet.getMockImplementation()!;
+    mockApiGet.mockImplementation((path: string) => path.endsWith('/ratings/summary')
+      ? new Promise((resolve) => (answer = resolve)) : getOther(path));
+    const screen = await render(<ProductScreen />, { wrapper: RatingWrapper });
+    await screen.findByText(PRODUCT.name);
+    expect(screen.queryByTestId('rating-submit-button')).toBeNull();
+    await act(async () => answer({ mine: null, global: { average: 7.2 },
+      groups: [{ id: 'g1', name: 'Household', average: 8.3, count: 1 }] }));
+    await screen.findByText('Rate this product');
+    expect(screen.queryByTestId('rating-submit-button')).toBeNull();
+    expect(screen.getByText('8.5')).toBeTruthy();
+    expect(screen.getByText('Everyone')).toBeTruthy();
+    expect(screen.getByText('7.0')).toBeTruthy();
   });
 
   it('never replaces a score or comment entered before the existing rating arrived', async () => {
+    let answerSummary: (value: unknown) => void = () => {};
     let answer: (value: unknown) => void = () => {};
     mockApiGet.mockImplementation((path: string) => {
       if (path === '/api/groups') return Promise.resolve([]);
-      if (path.endsWith('/ratings/summary')) return Promise.resolve({ mine: null, global: null, groups: [] });
+      if (path.endsWith('/ratings/summary')) return new Promise((resolve) => (answerSummary = resolve));
       if (path.startsWith('/api/users/me/ratings')) return new Promise((resolve) => (answer = resolve));
       if (path.startsWith('/api/users/me/categories')) return Promise.resolve([]);
       return Promise.resolve(PRODUCT);
     });
-    const { findByText, getByText, getByTestId } = await render(<ProductScreen />, {
+    const { findByText, getByText, getByTestId, findByTestId } = await render(<ProductScreen />, {
       wrapper: RatingWrapper,
     });
     await findByText('Sourdough Loaf');
-    await fireEvent.press(getByTestId('taste-step-plus'));
+    await fireEvent.press(await findByTestId('taste-step-plus', {}, { timeout: 2000 }));
     await fireEvent.changeText(getByTestId('rating-comment-input'), 'My new note');
 
-    answer([ratingEntry(PRODUCT, 8, 'Solid loaf')]);
+    await act(async () => {
+      answerSummary({ mine: null, global: null, groups: [{ id: 'g1', name: 'Household', average: 8, count: 1 }] });
+      answer([ratingEntry(PRODUCT, 8, 'Solid loaf')]);
+    });
     await findByText('Update Rating');
     expect(getByText('5.0')).toBeTruthy();
     expect(getByTestId('rating-comment-input').props.value).toBe('My new note');
@@ -588,7 +618,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
     mockApiPost.mockResolvedValue(ratingEntry(PRODUCT, 6, null));
 
     const { findByText, getByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
-    await findByText('Update Rating');
+    await fireEvent.press(await findByText('Update my rating'));
     await fireEvent.press(getByText('Update Rating'));
     await findByText(/Rating Updated!/i);
   });
@@ -621,7 +651,7 @@ describe('ProductScreen — existing rating pre-fill', () => {
     });
 
     const { findByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
-    await findByText('Update Rating');
+    await findByText('Update my rating');
     await findByText('7.0');
   });
 });
@@ -660,7 +690,14 @@ describe('ProductScreen — leaving the success card', () => {
       isLoading: false,
     });
     mockProductAndNoExistingRating(PRODUCT);
-    mockApiPost.mockResolvedValue(ratingEntry(PRODUCT, 5, null));
+    let saved: ReturnType<typeof ratingEntry> | null = null;
+    const getOther = mockApiGet.getMockImplementation()!;
+    mockApiGet.mockImplementation((path: string) => path === '/api/users/me/ratings'
+      ? Promise.resolve(saved ? [saved] : []) : getOther(path));
+    mockApiPost.mockImplementation(async (_path, { taste, comment }) => {
+      saved = ratingEntry(PRODUCT, taste, comment ?? null);
+      return saved;
+    });
   });
 
   async function submitRating() {
@@ -682,12 +719,14 @@ describe('ProductScreen — leaving the success card', () => {
     expect(mockRouter.back).not.toHaveBeenCalled();
   });
 
-  it('offers a way back to the product itself, which returns the rating form', async () => {
-    const { getByTestId, findByTestId, queryByTestId } = await submitRating();
+  it('offers a way back to the product itself, which returns the overview', async () => {
+    const { getByTestId, findByTestId, queryByTestId, getByText } = await submitRating();
 
     await fireEvent.press(getByTestId('rating-submitted-back-to-product'));
 
-    await findByTestId('product-screen');
+    await findByTestId('product-ratings-summary');
+    expect(getByText('5.0')).toBeTruthy();
+    expect(queryByTestId('rating-submit-button')).toBeNull();
     expect(queryByTestId('rating-submitted')).toBeNull();
     expect(mockRouter.dismissTo).not.toHaveBeenCalled();
   });
@@ -698,7 +737,7 @@ describe('ProductScreen — leaving the success card', () => {
     // The focus-effect cleanup runs on blur as well as unmount; the mocked
     // `useFocusEffect` exposes it as the effect cleanup, so unmounting is how a
     // unit test reaches it. It must not throw, and re-rendering the screen has
-    // to land on the form.
+    // to land on the overview.
     await unmount();
 
     const { findByText, queryByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });

@@ -3,6 +3,7 @@ import { api } from '@/lib/api';
 import type {
   CreateGroupResult,
   GroupActivity,
+  GroupProducts,
   ShareSettings,
   GroupDetail,
   GroupMemberView,
@@ -34,8 +35,12 @@ export function updateMyUsername(username: string) {
 }
 
 /** My groups, with member count and role. */
-export function listMyGroups() {
-  return api.get<GroupSummary[]>('/api/groups');
+export function listMyGroups(expectedUserId?: string) {
+  return expectedUserId ? api.get<GroupSummary[]>('/api/groups', { expectedUserId }) : api.get<GroupSummary[]>('/api/groups');
+}
+
+export function listGroupProducts(expectedUserId: string) {
+  return api.get<GroupProducts>('/api/groups/products', { expectedUserId });
 }
 
 /** Creates a group; the caller becomes `ADMIN` and gets the invite code back. */

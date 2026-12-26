@@ -1,10 +1,11 @@
 import React from 'react';
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 
 import { NetworkError } from '@/lib/api';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
-import { categoryFilterCache, productCache, ratingsCache, upsertCachedRating } from '@/lib/offline/caches';
+import { categoryFilterCache, dropGroupFromCaches, groupProductsCache, groupsCache, productCache, ratingsCache, upsertCachedRating } from '@/lib/offline/caches';
 import { enqueueRating, peekOutbox } from '@/lib/offline/outbox';
+import type { GroupProduct, GroupSummary } from '@/features/groups/types';
 import type { RatingEntry } from '@/features/ratings/types';
 
 import HomeScreen from './index';
@@ -431,5 +432,117 @@ describe('HomeScreen — category chip row (TICKET-P6-003)', () => {
     await waitFor(() =>
       expect(getByTestId('category-chip-all').props.accessibilityState?.selected).toBe(true),
     );
+  });
+});
+
+describe('HomeScreen — offline rated lists', () => {
+  const household: GroupSummary = { id: 'h', name: 'Household', createdAt: '2026-01-01', memberCount: 3, myRole: 'MEMBER' };
+  const office = { ...household, id: 'o', name: 'Office' };
+  const friends = { ...household, id: 'f', name: 'Friends' };
+  const product = (id: string, name: string, day: number, average: number, suggestedCategory: string | null): GroupProduct => ({
+    ...rating(id, name, 0).product,
+    gtin: `004${day}123456789`,
+    sharedAt: `2026-01-0${day}T00:00:00Z`,
+    suggestedCategory,
+    groups: [{ id: household.id, name: household.name, average, count: 2 }],
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    files.clear();
+    __resetOfflineStoreForTests();
+    setActiveCacheUser('u1');
+    mockUseOutbox.mockReturnValue(outbox());
+    mockUseSession.mockReturnValue({ session: { user: { id: 'u1' } }, isAnonymous: false });
+    mockApiGet.mockRejectedValue(new NetworkError());
+  });
+
+  it('says so instead of claiming nothing is shared while the first download is missing', async () => {
+    await groupsCache.write([household]);
+    mockApiGet.mockImplementation((path: string) =>
+      path === '/api/users/me/ratings' ? Promise.resolve([]) : Promise.reject(new Error('500')));
+    const screen = await render(<HomeScreen />);
+    await fireEvent.press(await screen.findByTestId('home-search-scope-groups'));
+    expect(await screen.findByTestId('home-groups-loading')).toBeTruthy();
+    expect(screen.queryByTestId('home-groups-empty')).toBeNull();
+  });
+
+  it('combines Groups Best, seed categories and barcode prefix from a cold offline cache', async () => {
+    await groupsCache.write([household, office, friends]);
+    await ratingsCache.write([rating('mine', 'My private rating', 10, { id: 'personal', name: 'Private label' })]);
+    const best = product('p1', 'Reserve', 1, 8.54, 'wine');
+    best.groups.push({ id: 'o', name: 'Office', average: 7, count: 1 }, { id: 'f', name: 'Friends', average: 5, count: 1 });
+    await groupProductsCache.write({ products: [best, product('p2', 'Table wine', 2, 8.51, 'wine'), product('p3', 'Mystery product', 3, 6, null)] });
+    __resetOfflineStoreForTests();
+    setActiveCacheUser('u1');
+    const screen = await render(<HomeScreen />);
+    await fireEvent.press(await screen.findByTestId('category-chip-personal'));
+    await fireEvent.press(await screen.findByTestId('home-search-scope-groups'));
+    expect(screen.getByTestId('category-chip-all').props.accessibilityState.selected).toBe(true);
+    expect(screen.queryByText('Private label (1)')).toBeNull();
+    expect(screen.getByText('Other (1)')).toBeTruthy();
+    expect(screen.getByText('Household 8.5 (2) · Office 7.0 (1) +1')).toBeTruthy();
+    expect(screen.getByLabelText(/^Reserve.*Household, 8.5 out of 10, 2 ratings/)).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('home-sort-best'));
+    const grid = within(screen.getByTestId('home-groups-grid'));
+    expect(grid.getAllByRole('button').map((node) => node.props.accessibilityLabel.split('.')[0])).toEqual(['Reserve', 'Table wine', 'Mystery product']);
+    await fireEvent.press(screen.getByTestId('category-chip-wine'));
+    expect(screen.queryByText('Mystery product')).toBeNull();
+    await fireEvent.changeText(screen.getByTestId('home-search-input'), '0043');
+    expect(screen.getByTestId('home-search-no-match')).toBeTruthy();
+    await fireEvent.changeText(screen.getByTestId('home-search-input'), '0041');
+    await fireEvent.press(within(screen.getByTestId('home-groups-grid')).getByRole('button'));
+    expect(mockRouter.push).toHaveBeenCalledWith('/(app)/product/p1');
+    await fireEvent.press(screen.getByTestId('home-search-scope-mine'));
+    expect(screen.getByTestId('category-chip-all').props.accessibilityState.selected).toBe(true);
+  });
+
+  it('updates membership and products after leaving and never offers Groups to a guest', async () => {
+    await groupsCache.write([household, office]);
+    await groupProductsCache.write({ products: [product('p1', 'Reserve', 1, 8.5, 'wine')] });
+    const screen = await render(<HomeScreen />);
+    await fireEvent.press(await screen.findByTestId('home-search-scope-groups'));
+    await screen.findByText('Reserve');
+    await act(async () => { await dropGroupFromCaches(household.id); });
+    expect(screen.queryByText('Reserve')).toBeNull();
+    expect(screen.getByText("Nothing shared yet. Choose what you share on your group's page.")).toBeTruthy();
+    await act(async () => { await dropGroupFromCaches(office.id); });
+    expect(screen.queryByTestId('home-search-scope-groups')).toBeNull();
+    await act(async () => { await groupsCache.write([household]); });
+    mockUseSession.mockReturnValue({ session: { user: { id: 'u1' } }, isAnonymous: true });
+    await screen.rerender(<HomeScreen />);
+    expect(screen.queryByTestId('home-search-scope-groups')).toBeNull();
+  });
+
+  it('remembers Mine Best across a cold restart and breaks ties by newest', async () => {
+    const rated = (name: string, day: number, score: number) => ({ ...rating(name, name, score), createdAt: `2026-01-0${day}` });
+    await ratingsCache.write([rated('Older favourite', 1, 8), rated('Newest low score', 3, 6), rated('Newer favourite', 2, 8)]);
+    const screen = await render(<HomeScreen />);
+    await screen.findByText('Newest low score');
+    const names = (grid: Parameters<typeof within>[0]) => within(grid).getAllByText(/favourite|low score/).map((node) => node.props.children);
+    expect(names(screen.getByTestId('home-ratings-grid'))).toEqual(['Newest low score', 'Newer favourite', 'Older favourite']);
+    await fireEvent.press(screen.getByTestId('home-sort-best'));
+    await screen.unmount();
+    __resetOfflineStoreForTests();
+    setActiveCacheUser('u1');
+    const restarted = await render(<HomeScreen />);
+    await waitFor(() => expect(restarted.getByTestId('home-sort-best').props.accessibilityState.selected).toBe(true));
+    expect(names(await restarted.findByTestId('home-ratings-grid'))).toEqual(['Newer favourite', 'Older favourite', 'Newest low score']);
+  });
+
+  it('limits the initial cards and searches beyond the rendered page', async () => {
+    await ratingsCache.write(Array.from({ length: 1000 }, (_, index) => ({
+      ...rating(String(index), `Loaf ${index}`, 7),
+      createdAt: '2026-01-01',
+    })));
+    const screen = await render(<HomeScreen />);
+    const grid = within(await screen.findByTestId('home-ratings-grid'));
+    expect(grid.getAllByRole('button')).toHaveLength(30);
+    await fireEvent.press(screen.getByRole('button', { name: 'Show more' }));
+    expect(grid.getAllByRole('button')).toHaveLength(60);
+    await fireEvent.changeText(screen.getByTestId('home-search-input'), 'Loaf 999');
+    expect(screen.getByText('Loaf 999')).toBeTruthy();
+    expect(screen.queryByText('Loaf 0')).toBeNull();
   });
 });

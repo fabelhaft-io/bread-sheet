@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import type { RatingEntry } from '@/features/ratings/types';
@@ -86,11 +87,15 @@ export function RatingCard({
   iconColor,
   pendingSync,
   memberName,
+  detail,
+  accessibilityLabel,
   theme,
   onPress,
 }: {
   entry: Pick<RatingEntry, 'product' | 'score' | 'createdAt' | 'comment'>;
   memberName?: string;
+  detail?: ReactNode;
+  accessibilityLabel?: string;
   bg: string;
   borderColor?: string;
   textColor: string;
@@ -101,7 +106,7 @@ export function RatingCard({
   onPress: () => void;
 }) {
   return (
-    <TouchableOpacity style={[cardStyles.card, { backgroundColor: bg }, borderColor && { borderColor, borderWidth: 1 }]} onPress={onPress} accessibilityRole="button" activeOpacity={0.7}>
+    <TouchableOpacity style={[cardStyles.card, { backgroundColor: bg }, borderColor && { borderColor, borderWidth: 1 }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel} activeOpacity={0.7}>
       <ProductThumb image={entry.product.image} />
       <View style={cardStyles.info}>
         <Text style={[cardStyles.name, { color: textColor }]} numberOfLines={1}>
@@ -115,13 +120,14 @@ export function RatingCard({
         {memberName !== undefined && <Text style={[cardStyles.brand, { color: iconColor }]}>{memberName}</Text>}
         <View style={cardStyles.scoreRow}>
           <ScoreBadge score={entry.score} theme={theme} />
-          <Text style={[cardStyles.time, { color: iconColor }]}>{relativeTime(entry.createdAt)}</Text>
+          {!detail && <Text style={[cardStyles.time, { color: iconColor }]}>{relativeTime(entry.createdAt)}</Text>}
           {pendingSync ? (
             <Text testID={`rating-pending-sync-${entry.product.id}`} style={cardStyles.pendingSync}>
               ⏳ Not synced yet
             </Text>
           ) : null}
         </View>
+        {detail}
         {entry.comment ? (
           <Text style={[cardStyles.comment, { color: iconColor }]} numberOfLines={2}>
             {'"'}{entry.comment}{'"'}

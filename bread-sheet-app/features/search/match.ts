@@ -41,20 +41,23 @@ export function matchesNameOrBrand(
 }
 
 /**
- * Filters a list of rating-shaped entries by product name/brand.
+ * Filters a list of rating-shaped entries by product name/brand or a numeric barcode prefix.
  *
  * `categoryPredicate` is how the Home tab's TICKET-P6-003 category chips
  * compose with the query (`category = cocktails AND query = "negroni"`): the
  * selected chip's predicate (`features/categories/filter.ts`
  * `categoryPredicateFor`) is ANDed with the name/brand match.
  */
-export function filterRatingsByQuery<T extends { product: { name: string; brand: string | null } }>(
+export function filterRatingsByQuery<T extends { product: { name: string; brand: string | null; gtin?: string | null } }>(
   entries: T[],
   query: string,
   categoryPredicate?: (entry: T) => boolean,
 ): T[] {
+  const prefix = query.trim();
+  const barcodeQuery = prefix.length >= 4 && [...prefix].every((char) => char >= '0' && char <= '9');
   return entries.filter((entry) => {
     if (categoryPredicate && !categoryPredicate(entry)) return false;
-    return matchesNameOrBrand(query, entry.product.name, entry.product.brand);
+    return matchesNameOrBrand(query, entry.product.name, entry.product.brand) ||
+      (barcodeQuery && entry.product.gtin?.startsWith(prefix) === true);
   });
 }

@@ -89,3 +89,9 @@ describe('filterRatingsByQuery', () => {
     expect(filterRatingsByQuery(entries, 'daiquiri', onlyNegronis)).toEqual([]);
   });
 });
+
+it('matches leading-zero GTIN prefixes only when the trimmed query is at least four ASCII digits', () => {
+  const entries = [{ product: { name: 'Sourdough', brand: null, gtin: '0049123456789' } }];
+  for (const query of [' 0049 ', '0049123456789']) expect(filterRatingsByQuery(entries, query)).toEqual(entries);
+  for (const query of ['004', '4912', '0049x', '0049.*', '００４９']) expect(filterRatingsByQuery(entries, query)).toEqual([]);
+});

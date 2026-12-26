@@ -16,7 +16,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { AddChoiceSheet } from '@/components/add-choice-sheet';
-import { CategoryChipButton } from '@/components/category-chip-button';
+import { EmptyState, SectionHeader } from '@/components/home/list-elements';
+import { RatedList } from '@/components/home/rated-list';
+import type { HomeScope } from '@/features/home/rated-products';
+import { useGroupProducts, useHasGroups } from '@/hooks/use-group-product';
 import { ManualBarcodeSheet } from '@/components/manual-barcode-sheet';
 import { SegmentedControl, type SegmentedControlOption } from '@/components/segmented-control';
 import { CenteredColumn } from '@/components/responsive/centered-column';
@@ -24,18 +27,8 @@ import { ResponsiveGrid } from '@/components/responsive/responsive-grid';
 import { GRID_CONTENT_MAX_WIDTH } from '@/hooks/use-window-class';
 import { SPACING_COMPACT } from '@/constants/spacing';
 import { Colors } from '@/constants/theme';
-import {
-  ALL_FILTER,
-  UNCATEGORIZED_CHIP_ID,
-  buildCategoryChips,
-  categoryPredicateFor,
-  isSelectionVisible,
-  type CategoryChip,
-  type CategoryFilterSelection,
-} from '@/features/categories/filter';
 import type { RatingEntry } from '@/features/ratings/types';
 import { isSearchableQuery, type ProductSearchResult } from '@/features/search/api';
-import { filterRatingsByQuery } from '@/features/search/match';
 import { useCachedResource } from '@/hooks/use-cached-resource';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useFitToScreen } from '@/hooks/use-fit-to-screen';
@@ -43,41 +36,10 @@ import { useOutbox } from '@/hooks/use-outbox';
 import { useProductSearch } from '@/hooks/use-product-search';
 import { useSession } from '@/hooks/use-session';
 import { useRecentProducts, RecentProduct } from '@/hooks/use-recent-products';
-import { categoryFilterCache } from '@/lib/offline/caches';
+import { refreshGroupProducts } from '@/lib/offline/group-products';
 import { fetchAndReconcileRatings, visibleRatingsCache } from '@/lib/offline/outbox';
 import { formatApiError, OFFLINE_MESSAGE } from '@/lib/format-error';
-import { cardStyles, ProductThumb, RatingCard, relativeTime } from '@/components/rating-card';
-
-/** TICKET-P6-008 — the search bar's scope toggle. Defaults to "Mine". */
-type SearchScope = 'mine' | 'all';
-
-// ─── Small helpers ────────────────────────────────────────────────────────────
-
-// ─── Section components ───────────────────────────────────────────────────────
-
-function SectionHeader({ title, compact }: { title: string; compact: boolean }) {
-  return (
-    <Text style={[sectionStyles.header, compact && sectionStyles.headerCompact]}>
-      {title.toUpperCase()}
-    </Text>
-  );
-}
-
-const sectionStyles = StyleSheet.create({
-  header: {
-    fontSize: 13,
-    fontWeight: '500',
-    color: '#8E8E93',
-    marginHorizontal: 16,
-    marginTop: 24,
-    marginBottom: 8,
-    letterSpacing: 0.4,
-  },
-  headerCompact: {
-    marginTop: SPACING_COMPACT.sectionPaddingV,
-    marginBottom: SPACING_COMPACT.tightGap,
-  },
-});
+import { cardStyles, ProductThumb, relativeTime } from '@/components/rating-card';
 
 function RecentCard({
   item,
@@ -114,49 +76,10 @@ const CARD_GAP = 8;
 
 
 
-function EmptyState({
-  icon,
-  message,
-  color,
-  testID,
-  action,
-}: {
-  icon: string;
-  message: string;
-  color: string;
-  testID?: string;
-  /** Optional next-step CTA, e.g. "Search all products →" (TICKET-P6-008). */
-  action?: { testID: string; label: string; onPress: () => void; color: string };
-}) {
-  return (
-    <View style={emptyStyles.container} testID={testID}>
-      <Text style={emptyStyles.icon}>{icon}</Text>
-      <Text style={[emptyStyles.text, { color }]}>{message}</Text>
-      {action ? (
-        <TouchableOpacity testID={action.testID} onPress={action.onPress}>
-          <Text style={[emptyStyles.actionText, { color: action.color }]}>{action.label}</Text>
-        </TouchableOpacity>
-      ) : null}
-    </View>
-  );
-}
-
-const emptyStyles = StyleSheet.create({
-  container: {
-    marginHorizontal: 16,
-    paddingVertical: 24,
-    alignItems: 'center',
-    gap: 8,
-  },
-  icon: { fontSize: 36 },
-  text: { fontSize: 14, textAlign: 'center', lineHeight: 20, opacity: 0.7 },
-  actionText: { fontSize: 14, fontWeight: '600', marginTop: 4 },
-});
-
 // ─── Search (TICKET-P6-008) ────────────────────────────────────────────────────
 
 /**
- * One search bar, two scopes. "Mine" (default) filters the already-loaded
+ * One search bar for local and global scopes. "Mine" (default) filters the already-loaded
  * ratings list in memory; "All products" calls the backend. The same `query`
  * state drives both — switching scope re-interprets what's typed rather than
  * clearing it.
@@ -169,14 +92,16 @@ function SearchBar({
   colors,
   compact,
   inputRef,
+  hasGroups,
 }: {
   query: string;
   onChangeQuery: (value: string) => void;
-  scope: SearchScope;
-  onChangeScope: (scope: SearchScope) => void;
+  scope: HomeScope;
+  onChangeScope: (scope: HomeScope) => void;
   colors: typeof Colors.light;
   compact: boolean;
   inputRef: RefObject<TextInputInstance | null>;
+  hasGroups: boolean;
 }) {
   return (
     <View style={[searchStyles.container, compact && compactStyles.searchContainer]}>
@@ -185,7 +110,7 @@ function SearchBar({
         ref={inputRef}
         value={query}
         onChangeText={onChangeQuery}
-        placeholder={scope === 'mine' ? 'Search your ratings' : 'Search all products'}
+        placeholder={scope === 'mine' ? 'Search your ratings' : scope === 'groups' ? 'Search group products' : 'Search all products'}
         placeholderTextColor={colors.icon + '88'}
         style={[searchStyles.input, { color: colors.text, borderColor: colors.icon + '33' }]}
         maxLength={100}
@@ -201,7 +126,7 @@ function SearchBar({
         already rely on.
       */}
       <SegmentedControl
-        options={SCOPE_OPTIONS}
+        options={hasGroups ? GROUP_SCOPE_OPTIONS : SCOPE_OPTIONS}
         value={scope}
         onChange={onChangeScope}
         tint={colors.tint}
@@ -212,9 +137,15 @@ function SearchBar({
   );
 }
 
-const SCOPE_OPTIONS: SegmentedControlOption<SearchScope>[] = [
+const SCOPE_OPTIONS: SegmentedControlOption<HomeScope>[] = [
   { value: 'mine', label: 'Mine', testID: 'home-search-scope-mine' },
   { value: 'all', label: 'All products', testID: 'home-search-scope-all' },
+];
+
+const GROUP_SCOPE_OPTIONS: SegmentedControlOption<HomeScope>[] = [
+  SCOPE_OPTIONS[0],
+  { value: 'groups', label: 'Groups', testID: 'home-search-scope-groups' },
+  SCOPE_OPTIONS[1],
 ];
 
 const searchStyles = StyleSheet.create({
@@ -277,69 +208,6 @@ function SearchResultCard({
   );
 }
 
-// ─── Category chips (TICKET-P6-003) ───────────────────────────────────────────
-
-/**
- * "All", one chip per category the user has ratings in (most-used first,
- * counts included), then "Uncategorised" when applicable. Purely derived
- * from the already-cached ratings list — no request, works offline — and
- * composes with the Mine-scope search box via `categoryPredicateFor`
- * (TICKET-P6-008's deferred AND-composition point).
- */
-function CategoryChipRow({
-  chips,
-  selection,
-  onSelect,
-  compact,
-}: {
-  chips: CategoryChip[];
-  selection: CategoryFilterSelection;
-  onSelect: (next: CategoryFilterSelection) => void;
-  compact: boolean;
-}) {
-  return (
-    <ScrollView
-      testID="category-chip-row"
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={[chipRowStyles.container, compact && compactStyles.chipRow]}
-      contentContainerStyle={chipRowStyles.content}
-    >
-      <CategoryChipButton testID="category-chip-all" selected={selection.kind === 'all'} onPress={() => onSelect(ALL_FILTER)}>
-        All
-      </CategoryChipButton>
-      {chips.map((chip) => {
-        const isUncategorized = chip.id === UNCATEGORIZED_CHIP_ID;
-        const next: CategoryFilterSelection = isUncategorized
-          ? { kind: 'uncategorized' }
-          : { kind: 'category', id: chip.id, name: chip.name };
-        const selected =
-          (isUncategorized && selection.kind === 'uncategorized') ||
-          (selection.kind === 'category' && selection.id === chip.id);
-        return (
-          <CategoryChipButton key={chip.id}
-            testID={isUncategorized ? 'category-chip-uncategorized' : `category-chip-${chip.id}`}
-            selected={selected} onPress={() => onSelect(next)}>
-            {`${chip.name} (${chip.count})`}
-          </CategoryChipButton>
-        );
-      })}
-    </ScrollView>
-  );
-}
-
-const chipRowStyles = StyleSheet.create({
-  // Sits between the "My ratings" heading (which brings its own bottom gap) and the first card.
-  container: {
-    marginBottom: 12,
-  },
-  content: {
-    paddingHorizontal: 16,
-    gap: 8,
-    flexDirection: 'row',
-  },
-});
-
 // ─── Main screen ──────────────────────────────────────────────────────────────
 
 export default function HomeScreen() {
@@ -368,7 +236,10 @@ export default function HomeScreen() {
   } = useCachedResource<RatingEntry[]>({
     key: userId ? `ratings:${userId}` : null,
     cache: visibleRatingsCache,
-    fetcher: () => fetchAndReconcileRatings(userId),
+    fetcher: () => {
+      if (!isAnonymous) void refreshGroupProducts(userId);
+      return fetchAndReconcileRatings(userId);
+    },
     persist: false,
   });
 
@@ -403,7 +274,12 @@ export default function HomeScreen() {
   const [addChoiceVisible, setAddChoiceVisible] = useState(false);
 
   // ─── Search (TICKET-P6-008) ─────────────────────────────────────────────
-  const [searchScope, setSearchScope] = useState<SearchScope>('mine');
+  const [requestedScope, setRequestedScope] = useState<HomeScope>('mine');
+  const groupUserId = isAnonymous ? null : userId;
+  const { data: groupData } = useGroupProducts(groupUserId);
+  const hasMembership = useHasGroups(groupUserId);
+  const hasGroups = hasMembership || !!groupData?.products.length;
+  const searchScope = requestedScope === 'groups' && !hasGroups ? 'mine' : requestedScope;
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<TextInputInstance>(null);
 
@@ -421,64 +297,11 @@ export default function HomeScreen() {
     }
     if (consumedFocusSearch.current === focusSearch) return;
     consumedFocusSearch.current = focusSearch;
-    setSearchScope('all');
+    setRequestedScope('all');
     router.setParams({ focusSearch: undefined });
     searchInputRef.current?.focus();
   }, [focusSearch, router]);
 
-  // ─── Category chips (TICKET-P6-003) ─────────────────────────────────────
-  // The selected chip is a view preference, not a server resource, but is
-  // still persisted the same way (user-namespaced, on disk) so it survives a
-  // restart. Seeded synchronously from the in-memory mirror so a warm value
-  // paints in the first frame, same convention `useCachedResource` uses.
-  const [categoryFilter, setCategoryFilterState] = useState<CategoryFilterSelection>(
-    () => categoryFilterCache.peek() ?? ALL_FILTER,
-  );
-  useEffect(() => {
-    let cancelled = false;
-    categoryFilterCache.read().then((stored) => {
-      if (!cancelled && stored) setCategoryFilterState(stored);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const setCategoryFilter = useCallback((next: CategoryFilterSelection) => {
-    setCategoryFilterState(next);
-    void categoryFilterCache.write(next);
-  }, []);
-
-  const categoryChips = ratings ? buildCategoryChips(ratings) : [];
-
-  // The category chip row only ever shows what the list in front of the user
-  // actually contains — if the selection no longer corresponds to a visible
-  // chip (its category was deleted, merged away, or lost its last rating),
-  // fall back to "All" rather than silently filtering to nothing. This is a
-  // reaction to `ratings` finishing an asynchronous load/revalidation — not
-  // something derivable during render — so it belongs in an effect, same as
-  // the other "sync against an external, asynchronously-arriving read"
-  // effects in this codebase (e.g. `product/[id].tsx`'s pending-edit lookup).
-  /* eslint-disable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    if (!ratings) return;
-    if (!isSelectionVisible(categoryFilter, categoryChips)) setCategoryFilter(ALL_FILTER);
-    // `categoryChips` is derived from `ratings` every render; comparing by
-    // `ratings` identity (set by `useCachedResource`) is enough to re-check
-    // this exactly when the list itself changes, without an unstable
-    // array dependency re-running the effect every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ratings, categoryFilter]);
-  /* eslint-enable react-hooks/set-state-in-effect */
-
-  // Slice A: filters the already-cached ratings list in memory — no network
-  // request, works offline, instant. `null` ratings (nothing loaded yet /
-  // errored) stays `null` so the existing loading/error/offline branches
-  // below are unaffected by the query. Composes with the category chip via
-  // `categoryPredicateFor` — TICKET-P6-008's AND-composition point.
-  const mineResults = ratings
-    ? filterRatingsByQuery(ratings, searchQuery, categoryPredicateFor(categoryFilter))
-    : ratings;
   const trimmedQuery = searchQuery.trim();
 
   // Slice B: global search, active only in the "All products" scope. Makes
@@ -586,19 +409,20 @@ export default function HomeScreen() {
         )}
       </View>
 
-      {/* Search (TICKET-P6-008) — one bar, two scopes, defaulting to Mine. */}
+      {/* Search (TICKET-P6-008) — one bar, defaulting to Mine. */}
       <SearchBar
         query={searchQuery}
         onChangeQuery={setSearchQuery}
         scope={searchScope}
-        onChangeScope={setSearchScope}
+        hasGroups={hasGroups}
+        onChangeScope={setRequestedScope}
         colors={colors}
         compact={compact}
         inputRef={searchInputRef}
       />
 
       {/* Offline / sync-failure notices */}
-      {isOffline && searchScope === 'mine' ? (
+      {isOffline && searchScope !== 'all' ? (
         <View testID="offline-indicator" style={styles.notice}>
           <Text style={styles.noticeText}>
             📴 You&apos;re offline — showing your last saved data.
@@ -617,83 +441,24 @@ export default function HomeScreen() {
         </TouchableOpacity>
       ) : null}
 
+      <RatedList
+        key={userId}
+        scope={searchScope}
+        ratings={ratings}
+        groupProducts={groupData?.products}
+        query={searchQuery}
+        loadingRatings={loadingRatings}
+        ratingsError={ratingsError}
+        offline={isOffline}
+        compact={compact}
+        theme={colorScheme}
+        isQueued={isQueued}
+        openAll={() => setRequestedScope('all')}
+        openProduct={(id) => router.push(`/(app)/product/${id}`)}
+      />
+
       {searchScope === 'mine' ? (
         <>
-          {/* My Ratings — TICKET-P9-015: the category chip row moves under
-              this heading (it filters the list below it, not the search
-              scope above), so the two chip-shaped rows no longer look like
-              one blurred-together control. */}
-          <SectionHeader title="My Ratings" compact={compact} />
-
-          {/* Category chips (TICKET-P6-003) — only once there is something to
-              filter; an empty list has no categories to show a chip for. */}
-          {ratings && ratings.length > 0 ? (
-            <CategoryChipRow
-              chips={categoryChips}
-              selection={categoryFilter}
-              onSelect={setCategoryFilter}
-              compact={compact}
-            />
-          ) : null}
-
-          {loadingRatings ? (
-            <View style={[styles.loadingRow, compact && compactStyles.loadingRow]}>
-              <ActivityIndicator size="small" color={colors.tint} />
-            </View>
-          ) : ratingsError && !ratings ? (
-            <EmptyState
-              icon="⚠️"
-              message={formatApiError(ratingsError, 'Could not load your ratings.')}
-              color={colors.icon}
-            />
-          ) : isOffline && !ratings ? (
-            <EmptyState
-              icon="📴"
-              message={"You're offline and haven't opened this list on this device yet."}
-              color={colors.icon}
-            />
-          ) : !ratings || ratings.length === 0 ? (
-            // "Nothing rated yet" — true regardless of what's typed in the
-            // search box, which is what distinguishes this from "no match"
-            // below (TICKET-P6-008).
-            <EmptyState
-              testID="home-search-nothing-rated"
-              icon="⭐"
-              message={"You haven't rated anything yet.\nScan a barcode to get started!"}
-              color={colors.icon}
-            />
-          ) : trimmedQuery && mineResults && mineResults.length === 0 ? (
-            // Ratings exist, but none match the query — a different empty
-            // state from "nothing rated yet", with a next step into Slice B.
-            <EmptyState
-              testID="home-search-no-match"
-              icon="🔍"
-              message={`No matches in your ratings for “${trimmedQuery}”.`}
-              color={colors.icon}
-              action={{
-                testID: 'home-search-switch-to-all',
-                label: 'Search all products →',
-                color: colors.tint,
-                onPress: () => setSearchScope('all'),
-              }}
-            />
-          ) : (
-            <ResponsiveGrid gap={CARD_GAP} style={styles.cardGrid} testID="home-ratings-grid">
-              {(mineResults ?? ratings ?? []).map((entry) => (
-                <RatingCard
-                  key={entry.id}
-                  entry={entry}
-                  bg={colors.background}
-                  textColor={colors.text}
-                  iconColor={colors.icon}
-                  pendingSync={isQueued(entry.product.id)}
-                  theme={colorScheme}
-                  onPress={() => router.push(`/(app)/product/${entry.product.id}`)}
-                />
-              ))}
-            </ResponsiveGrid>
-          )}
-
           {/* Recently Opened */}
           <SectionHeader title="Recently Opened" compact={compact} />
 
@@ -718,7 +483,9 @@ export default function HomeScreen() {
             </ResponsiveGrid>
           )}
         </>
-      ) : (
+      ) : null}
+
+      {searchScope === 'all' ? (
         <>
           {/* All products (TICKET-P6-008 Slice B) */}
           <SectionHeader title="All products" compact={compact} />
@@ -744,7 +511,7 @@ export default function HomeScreen() {
                 testID: 'home-search-switch-to-mine',
                 label: 'Switch to Mine →',
                 color: colors.tint,
-                onPress: () => setSearchScope('mine'),
+                onPress: () => setRequestedScope('mine'),
               }}
             />
           ) : searchError ? (
@@ -829,7 +596,7 @@ export default function HomeScreen() {
             </>
           )}
         </>
-      )}
+      ) : null}
 
       <View style={[styles.bottomPad, compact && compactStyles.bottomPad]} />
       </CenteredColumn>
@@ -982,9 +749,6 @@ const compactStyles = StyleSheet.create({
   },
   searchContainer: {
     marginTop: SPACING_COMPACT.tightGap,
-  },
-  chipRow: {
-    marginBottom: SPACING_COMPACT.tightGap,
   },
   noResultsActions: {
     marginTop: SPACING_COMPACT.tightGap,

@@ -170,9 +170,9 @@ describe('requireRegistered is mounted on every /api/groups route (fix-cycle-1 F
     return routes;
   }
 
-  it('discovers all fourteen group endpoints (sanity check the walker itself works)', () => {
+  it('discovers all fifteen group endpoints (sanity check the walker itself works)', () => {
     const routes = discoverGroupRoutes();
-    expect(routes).toHaveLength(14);
+    expect(routes).toHaveLength(15);
   });
 
   it('every discovered route carries requireRegistered — dropping it from any one route fails this test', () => {

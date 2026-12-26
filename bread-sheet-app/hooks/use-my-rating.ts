@@ -4,6 +4,8 @@ import type { RatingEntry } from '@/features/ratings/types';
 import { findCachedRating, ratingsCache } from '@/lib/offline/caches';
 import { fetchAndReconcileRatings, readRatingsWithOutbox } from '@/lib/offline/outbox';
 
+import { refreshGroupProducts } from '@/lib/offline/group-products';
+
 import { useOutbox } from './use-outbox';
 
 /**
@@ -17,7 +19,7 @@ import { useOutbox } from './use-outbox';
  * install, or a deep link straight into a product): that is still a single
  * request, and it primes the Home tab at the same time.
  */
-export function useMyRating(userId: string | null, productId: string) {
+export function useMyRating(userId: string | null, productId: string, registered = false) {
   const { ratingsVersion } = useOutbox();
   const [rating, setRating] = useState<RatingEntry | null>(() =>
     findCachedRating(ratingsCache.peek(), productId),
@@ -43,6 +45,7 @@ export function useMyRating(userId: string | null, productId: string) {
         return;
       }
       try {
+        if (registered) void refreshGroupProducts(userId);
         const merged = await fetchAndReconcileRatings(userId);
         if (!cancelled) setRating(findCachedRating(merged, productId));
       } catch {
@@ -54,7 +57,7 @@ export function useMyRating(userId: string | null, productId: string) {
     return () => {
       cancelled = true;
     };
-  }, [userId, productId]);
+  }, [userId, productId, registered]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   /** Reflect a just-submitted (or just-queued) rating without a refetch. */

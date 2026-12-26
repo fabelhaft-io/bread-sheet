@@ -1,0 +1,21 @@
+meta {
+  name: List shared products
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/groups/products
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+docs {
+  Every product with a rating shared into one of the caller's groups, newest share first, at most 1000.
+  Per group the same figures as the product's ratings summary. `gtin` and `suggestedCategory` can be null.
+  Registered users only (403 for guests).
+}

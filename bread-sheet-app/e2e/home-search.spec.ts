@@ -111,3 +111,22 @@ test('the scope toggle switches to All products and renders a global result', as
   await page.getByTestId('home-search-scope-mine').click();
   await expect(page.getByTestId('home-search-no-match')).toBeVisible();
 });
+
+test('a rated product opens its overview and expands the editor without navigation', async ({ page }) => {
+  await page.route('**/api/products/p1', (route) => route.fulfill({
+    json: { ...RATINGS[0].product, description: null, packaged: null },
+  }));
+  await page.route('**/api/users/me/categories', (route) => route.fulfill({ json: [] }));
+  await signInAsGuest(page);
+  await page.getByText('Coca-Cola', { exact: true }).click();
+
+  const overview = page.getByTestId('product-ratings-summary');
+  const editor = page.getByTestId('rating-comment-input');
+  await expect(overview).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  const productUrl = page.url();
+  await overview.getByRole('button', { name: 'Update my rating' }).click();
+  await expect(editor).toBeVisible();
+  await expect(overview).toBeVisible();
+  await expect(page).toHaveURL(productUrl);
+});

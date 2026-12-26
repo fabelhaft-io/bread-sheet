@@ -33,7 +33,7 @@ export const UNCATEGORIZED_FILTER: CategoryFilterSelection = { kind: 'uncategori
  * rating was re-tagged elsewhere) gets no chip — the row only ever shows
  * what the list in front of the user actually contains.
  */
-export function buildCategoryChips(ratings: readonly RatingEntry[]): CategoryChip[] {
+export function buildCategoryChips(ratings: readonly Pick<RatingEntry, 'category'>[]): CategoryChip[] {
   const counts = new Map<string, { name: string; count: number }>();
   let uncategorized = 0;
 
@@ -65,7 +65,7 @@ export function buildCategoryChips(ratings: readonly RatingEntry[]): CategoryChi
  */
 export function categoryPredicateFor(
   selection: CategoryFilterSelection,
-): ((entry: RatingEntry) => boolean) | undefined {
+): ((entry: Pick<RatingEntry, 'category'>) => boolean) | undefined {
   if (selection.kind === 'all') return undefined;
   if (selection.kind === 'uncategorized') return (entry) => entry.category === null;
   return (entry) => entry.category?.id === selection.id;

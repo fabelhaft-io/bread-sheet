@@ -11,6 +11,7 @@ import {
   joinGroupHandler,
   kickMemberHandler,
   leaveGroupHandler,
+  listGroupProductsHandler,
   listMyGroupsHandler,
   regenerateCodeHandler,
   renameGroupHandler,
@@ -71,6 +72,8 @@ router.get('/', requireRegistered, listMyGroupsHandler);
 // runs after `requireAuth` so it can key on `req.user.id`, guarding
 // invite-code brute-forcing per account rather than per IP.
 router.post('/join', requireRegistered, joinLimiter, joinGroupHandler);
+
+router.get('/products', requireRegistered, listGroupProductsHandler);
 
 router.get('/:id', requireRegistered, requireGroupMember, getGroupHandler);
 router.patch('/:id', requireRegistered, requireGroupAdmin, renameGroupHandler);

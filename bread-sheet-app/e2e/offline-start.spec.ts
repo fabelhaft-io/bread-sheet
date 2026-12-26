@@ -1,7 +1,4 @@
-import { expect, test, type Route } from '@playwright/test';
-
-// CI sets no API address, so the path there starts with "/undefined".
-const apiPath = (route: Route) => new URL(route.request().url()).pathname.replace(/^.*(?=\/api\/)/, '');
+import { expect, test } from '@playwright/test';
 
 const ratings = [{
   id: 'r1', score: 8, taste: 8, comment: null, createdAt: '2026-01-01T00:00:00Z',
@@ -14,7 +11,7 @@ test('an expired guest login opens cached Home offline and recovers in place', a
   await page.route('**/auth/v1/**', route => offline ? route.abort() : route.continue());
   await page.route('**/api/**', route => {
     if (offline) return route.abort();
-    if (apiPath(route) === '/api/users/me/ratings') return route.fulfill({ json: ratings });
+    if (new URL(route.request().url()).pathname === '/api/users/me/ratings') return route.fulfill({ json: ratings });
     return route.continue();
   });
 
@@ -67,7 +64,7 @@ test('cached Home and rating stay usable while API and expired auth requests han
       await route.abort().catch(() => {});
       return;
     }
-    const path = apiPath(route);
+    const path = new URL(route.request().url()).pathname;
     if (path === '/api/users/me/ratings') return route.fulfill({ json: currentRatings });
     if (path === '/api/ratings' && route.request().method() === 'POST') {
       const rating = route.request().postDataJSON();
@@ -88,7 +85,7 @@ test('cached Home and rating stay usable while API and expired auth requests han
   const cachedRating = home.getByTestId('home-ratings-grid').getByText('Cached Sourdough', { exact: true });
   await expect(cachedRating).toBeVisible({ timeout: 15_000 });
   await cachedRating.click();
-  await expect(page.getByTestId('rating-submit-button')).toBeEnabled();
+  await expect(page.getByText('Update my rating')).toBeVisible();
   await page.goBack();
   await expect(cachedRating).toBeVisible();
 
@@ -109,7 +106,8 @@ test('cached Home and rating stay usable while API and expired auth requests han
   await expect(cachedRating).toBeVisible({ timeout: 3_000 });
   await expect.poll(() => authRequestsHeld).toBeGreaterThan(0);
   await cachedRating.click();
-  await page.getByTestId('taste-step-plus').click({ timeout: 3_000 });
+  await page.getByText('Update my rating').click({ timeout: 3_000 });
+  await page.getByTestId('taste-step-plus').click();
   await page.getByTestId('rating-comment-input').fill('Queued while offline');
   await page.getByTestId('rating-submit-button').click();
   await expect(page.getByText('Saved on this device')).toBeVisible({ timeout: 3_000 });

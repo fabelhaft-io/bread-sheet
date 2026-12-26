@@ -337,3 +337,5 @@ describe('OutboxProvider — connectivity self-healing (P9-013)', () => {
     expect(mockFlushOutbox).toHaveBeenCalledTimes(2);
   });
 });
+
+jest.mock('@/lib/offline/group-products', () => ({ refreshGroupProducts: jest.fn() }));
