@@ -1,10 +1,10 @@
 # TICKET-P6-004 + TICKET-P6-016 Findings — Overview Before Editor, Group Ratings Offline
 
-**Status: `BLOCKED`** — second look, 2026-12-30. Branch `agent/P6-004`; first review passed
-`git diff agent/P8-006...HEAD` (P8-006 reviewed separately, excluded). This second look reviewed
-only `c426a0b` ("fix(app): group averages, loading and rejoined groups on Home (review)") and the
-`CLAUDE.md` commit after it, `56b7234`. See **Second look** at the end for what is resolved and the
-two open items; everything above the second-look section is the first review's record.
+**Status: `PASS`** — third look, 2026-12-30. Branch `agent/P6-004`; first review passed
+`git diff agent/P8-006...HEAD` (P8-006 reviewed separately, excluded). The second look passed
+`c426a0b` + `56b7234` and blocked on two items; this look reviewed only `897073d` ("fix(app): no
+endless loading of group ratings, retry at once"), which resolves both — see **Third look** at the
+end. Everything above it is the earlier reviews' record.
 
 Before this work, group figures were only readable per product and ratings carried no barcode, so an
 offline scan on a device that had never opened a product found nothing; the product screen rendered
@@ -104,7 +104,7 @@ ticked both tickets' boxes; Bruno requests and `docs/architecture/*.md` were upd
   `hooks/use-my-groups.test.tsx` covers the clear and would fail without it.
 - `56b7234` adds one accurate, tight paragraph to `CLAUDE.md`; nothing to trim.
 
-**Open (blocking)**
+**Open (blocking) — both resolved by `897073d`, see Third look**
 
 1. `components/home/rated-list.tsx:131` — the new Groups spinner has no exit when the download never
    succeeded. It is `groups ? !rows && !offline : …`, and `offline` is the *ratings* resource's flag
@@ -130,3 +130,41 @@ future reordering; `e2e/offline-start.spec.ts:91,112` switched from a `testID` t
 `getByRole('button', { name: … })` — the role query is the stricter one; the clear loop issues one
 `setGroupExcluded` round-trip per rejoined group (fine for a handful, `caches.ts:494` reads + writes
 each time).
+
+## Third look — `897073d`
+
+| Command | Result |
+|---|---|
+| `npm --prefix bread-sheet-app run typecheck` | exit 0 |
+| `npm --prefix bread-sheet-app test` | exit 0, 69 suites / 864 tests (was 862) |
+| `test:e2e` / `test:maestro` | not run — e2e needs a local Supabase stack; this look was scoped to typecheck + jest |
+
+**Item 1 (endless Groups spinner) — resolved.** `components/home/rated-list.tsx:131-139`: the Groups
+spinner is gone; `!rows && groups` falls to a static "Loading group ratings… / Pull down to try
+again." state, so nothing can spin forever. The retry is real: `lib/offline/group-products.ts:30`
+clears `latest` when *this* request failed, so the next `refreshGroupProducts` (pull-to-refresh →
+`index.tsx:240`) runs at once instead of waiting 60 s, and its write is what makes `rows` appear.
+The account guard is untouched (`current()` re-checks the user before the write) and a concurrent
+refresh for another user keeps its throttle (`latest === request`). New tests would fail on the old
+code: `home-screen.test.tsx` expects `home-groups-loading` (was `ActivityIndicator`);
+`group-products.test.ts` expects the immediate second attempt (was throttled).
+
+**Item 2 (rejoined group's products stayed absent) — resolved.** `hooks/use-my-groups.ts:28-30`
+clears the exclusions and then fires one `refreshGroupProducts(userId, 'joined')` — 'joined' is
+right (membership is proven by the server's list, so it skips the groups round-trip) and bypasses
+the throttle. Order and account switch still hold: `excluded` is read at `:24` *before*
+`listMyGroups()` at `:25`, `userId` at `:23`, and `setGroupExcluded` (`caches.ts:495,497`) and
+`refreshGroupProducts` (`group-products.ts:10,15`) re-check the active user around every await.
+`use-my-groups.test.tsx` now sets `just-left` inside the in-flight `listMyGroups` mock and asserts
+it survives — the ordering test the second look asked for, and it fails if `:24`/`:25` swap or the
+re-download goes missing.
+
+**Simplicity:** the fix is +3 lines in `use-my-groups.ts`, +1 in `group-products.ts` and a flattened
+branch chain in `rated-list.tsx:131-140` (old nested ternary gone, no new helper or duplicate copy).
+
+**Non-blocking:** `CLAUDE.md:123` still says "at most once a minute" — a *failed* download now
+retries on the next call; and the new text says "Pull down to try again." even while a download is
+in flight.
+
+**Status: `PASS`** — both open items resolved and test-covered; `FEATURES.md` boxes were already
+ticked.
