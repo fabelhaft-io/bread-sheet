@@ -1,12 +1,24 @@
-import { describe, test, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
+import type { AuthRequest } from '../../middlewares/authMiddleware.js';
+import { describe, test, expect, beforeAll, afterAll, vi } from 'vitest';
 import { hasIntegrationDbEnv } from './dbTestEnv.js';
 import { loadIntegrationDb, fixtureToken } from './testHarness.js';
 
+vi.mock('../../middlewares/authMiddleware.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../middlewares/authMiddleware.js')>(),
+  requireAuth: (req: AuthRequest, _res: unknown, next: () => void) => {
+    req.user = { id: req.header('x-test-user')!, isAnonymous: req.header('x-test-guest') === 'true' };
+    next();
+  },
+}));
+
 describe.skipIf(!hasIntegrationDbEnv())('product ratings summary — real Postgres', () => {
+  let app: typeof import('../../app.js')['default'];
   let prisma: Awaited<ReturnType<typeof loadIntegrationDb>>;
   let getProductRatingsSummary: typeof import('../../services/ratingsSummaryService.js')['getProductRatingsSummary'];
   let createRating: typeof import('../../controllers/ratingController.js')['createRating'];
   let createGroup: typeof import('../../services/groupService.js')['createGroup'];
+  let leaveGroup: typeof import('../../services/groupService.js')['leaveGroup'];
   let joinGroup: typeof import('../../services/groupService.js')['joinGroup'];
   let ProductNotFoundError: typeof import('../../services/productVisibility.js')['ProductNotFoundError'];
   let GroupAutoShare: typeof import('../../generated/prisma_client/enums.js')['GroupAutoShare'];
@@ -19,7 +31,8 @@ describe.skipIf(!hasIntegrationDbEnv())('product ratings summary — real Postgr
     prisma = await loadIntegrationDb();
     ({ getProductRatingsSummary } = await import('../../services/ratingsSummaryService.js'));
     ({ createRating } = await import('../../controllers/ratingController.js'));
-    ({ createGroup, joinGroup } = await import('../../services/groupService.js'));
+    ({ default: app } = await import('../../app.js'));
+    ({ createGroup, joinGroup, leaveGroup } = await import('../../services/groupService.js'));
     ({ ProductNotFoundError } = await import('../../services/productVisibility.js'));
     ({ GroupAutoShare, ProductKind, ProductStatus } = await import('../../generated/prisma_client/enums.js'));
   }, 30_000);
@@ -200,5 +213,87 @@ describe.skipIf(!hasIntegrationDbEnv())('product ratings summary — real Postgr
     expect(groupSummary?.count).toBe(2);
     expect(groupSummary?.average).toBe(7);
     expect(groupSummary?.top).toEqual({ taste: 10, userId: member.id, username: member.username });
+  }, 30_000);
+
+  test('lists only visible shared products in current groups, with the same group summary', async () => {
+    const viewer = await makeUser(`${tok}ListViewer`);
+    const other = await makeUser(`${tok}ListOther`);
+    const firstGroup = await createGroup(viewer.id, `${tok} A`);
+    const secondGroup = await createGroup(other.id, `${tok} B`);
+    const hiddenGroup = await createGroup(other.id, `${tok} C`);
+    await joinGroup(viewer.id, secondGroup.code);
+    await joinGroup(other.id, firstGroup.code);
+    const bread = await prisma.product.create({ data: {
+      kind: ProductKind.PACKAGED, name: `${tok} Bread`, brand: 'Bakery', image: 'processed/bread.jpg',
+      suggestedCategory: 'bread-bakery', packaged: { create: { gtin: '0123456789012' } },
+    } });
+    const custom = await prisma.product.create({ data: { kind: ProductKind.CUSTOM, name: `${tok} Custom` } });
+    const rejected = await makeProduct(`${tok} Rejected`, ProductStatus.REJECTED);
+    const privateProduct = await makeProduct(`${tok} Private`);
+    const postRating = (productId: string, taste: number) => request(app).post('/api/ratings')
+      .set('x-test-user', viewer.id).send({ productId, taste, seedSlug: 'wine' }).expect(201);
+    const breadRating = (await postRating(bread.id, 4)).body;
+    const customRating = (await postRating(custom.id, 7)).body;
+    expect(breadRating.product).toMatchObject({ gtin: '0123456789012' });
+    expect(breadRating.product).not.toHaveProperty('packaged');
+    expect(customRating.product).toMatchObject({ gtin: null });
+    const history = await request(app).get('/api/users/me/ratings').set('x-test-user', viewer.id).expect(200);
+    expect(history.body).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: breadRating.id, product: breadRating.product }),
+      expect.objectContaining({ id: customRating.id, product: customRating.product }),
+    ]));
+    const otherBread = await rate(other.id, bread.id, 10);
+    const rejectedRating = await prisma.rating.create({ data: { userId: other.id, productId: rejected.id, taste: 10, score: 10 } });
+    const privateRating = await rate(other.id, privateProduct.id, 3);
+    const dates = [1, 2, 3, 4, 5, 6, 7].map((day) => new Date(Date.UTC(2026, 0, day)));
+    await prisma.ratingShare.createMany({ data: [
+      { ratingId: breadRating.id, groupId: firstGroup.id, createdAt: dates[0] },
+      { ratingId: otherBread.id, groupId: firstGroup.id, createdAt: dates[1] },
+      { ratingId: customRating.id, groupId: firstGroup.id, createdAt: dates[2] },
+      { ratingId: otherBread.id, groupId: secondGroup.id, createdAt: dates[3] },
+      { ratingId: rejectedRating.id, groupId: firstGroup.id, createdAt: dates[4] },
+      { ratingId: privateRating.id, groupId: hiddenGroup.id, createdAt: dates[5] },
+      { ratingId: otherBread.id, groupId: hiddenGroup.id, createdAt: dates[6] },
+    ] });
+
+    const list = () => request(app).get('/api/groups/products').set('x-test-user', viewer.id).expect(200);
+    await request(app).get('/api/groups/products').set('x-test-user', viewer.id).set('x-test-guest', 'true').expect(403);
+    const firstSummary = {
+      id: firstGroup.id, name: firstGroup.name, average: 7, count: 2,
+      top: { taste: 10, userId: other.id, username: other.username },
+    };
+    const { body } = await list();
+    expect(body).toEqual({ products: [
+      { id: bread.id, kind: 'PACKAGED', name: bread.name, brand: 'Bakery',
+        image: 'http://assets.test/test-bucket/processed/bread.jpg', gtin: '0123456789012',
+        suggestedCategory: 'bread-bakery', sharedAt: dates[3]!.toISOString(), groups: [
+          firstSummary, { id: secondGroup.id, name: secondGroup.name, average: 10, count: 1 },
+        ] },
+      { id: custom.id, kind: 'CUSTOM', name: custom.name, brand: null, image: null,
+        gtin: null, suggestedCategory: null, sharedAt: dates[2]!.toISOString(),
+        groups: [{ id: firstGroup.id, name: firstGroup.name, average: 7, count: 1 }] },
+    ] });
+    for (const product of body.products) {
+      expect(product.groups).toEqual((await getProductRatingsSummary(viewer.id, product.id)).groups);
+    }
+
+    await leaveGroup(secondGroup.id, viewer.id);
+    const after = (await list()).body.products;
+    expect(after.map(({ id }: { id: string }) => id)).toEqual([custom.id, bread.id]);
+    expect(after[1]).toMatchObject({ sharedAt: dates[1]!.toISOString(), groups: [firstSummary] });
+  }, 30_000);
+
+  test('caps the list at the 1000 most recently shared products', async () => {
+    const viewer = await makeUser(`${tok}LimitViewer`);
+    const group = await createGroup(viewer.id, `${tok} Limit`);
+    const productIds = Array.from({ length: 1001 }, (_, i) => `${tok}-limit-product-${i}`);
+    await prisma.product.createMany({ data: productIds.map((id) => ({ id, name: id, kind: ProductKind.PACKAGED })) });
+    await prisma.rating.createMany({ data: productIds.map((productId) => ({ id: productId, productId, userId: viewer.id, taste: 8, score: 8 })) });
+    await prisma.ratingShare.createMany({ data: productIds.map((ratingId, i) => ({
+      ratingId, groupId: group.id, createdAt: new Date(i * 1000),
+    })) });
+
+    const { body } = await request(app).get('/api/groups/products').set('x-test-user', viewer.id).expect(200);
+    expect(body.products.map(({ id }: { id: string }) => id)).toEqual(productIds.slice(1).reverse());
   }, 30_000);
 });

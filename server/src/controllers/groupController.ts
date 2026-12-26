@@ -1,3 +1,4 @@
+import { listGroupProducts } from '../services/ratingsSummaryService.js';
 import { Response, NextFunction } from 'express';
 import { GroupScopedRequest } from '../middlewares/groupAuth.js';
 import { AuthRequest } from '../middlewares/authMiddleware.js';
@@ -163,6 +164,14 @@ export const listMyGroupsHandler = async (req: AuthRequest, res: Response, next:
   try {
     const groups = await listMyGroups(req.user!.id);
     res.json(groups.map(serializeSummary));
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const listGroupProductsHandler = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    res.json({ products: await listGroupProducts(req.user!.id) });
   } catch (err) {
     next(err);
   }

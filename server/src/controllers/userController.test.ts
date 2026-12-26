@@ -154,8 +154,8 @@ describe('GET /api/users/me/ratings', () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual([
-      { ...ratings[0], sharedGroupIds: ['group-1'] },
-      { ...ratings[1], sharedGroupIds: [] },
+      { ...ratings[0], product: { ...ratings[0]!.product, gtin: null }, sharedGroupIds: ['group-1'] },
+      { ...ratings[1], product: { ...ratings[1]!.product, gtin: null }, sharedGroupIds: [] },
     ]);
 
     // Stored S3 keys on the included product resolve to public URLs

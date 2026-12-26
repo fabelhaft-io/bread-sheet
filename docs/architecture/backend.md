@@ -151,7 +151,7 @@ Full schema: `server/prisma/schema.prisma`. Summary of core models:
 
 **Product visibility helper (`services/productVisibility.ts`, TICKET-P6-009).** `visibleProductWhere(user)` returns the P5-007 rule — `{ status: { not: REJECTED } }` — for both `PACKAGED` and `CUSTOM` kinds, and `assertProductVisible(user, id)` throws `ProductNotFoundError` (→ `404`) unless it resolves. Every product-reading path (`productController`, `productEditController`, `productVerificationService`, `productEditService`, `ratingController`) goes through one of these instead of re-typing the `where` clause. Catalogue-only queries (OFF sync, OFF backfill, not yet built) filter on `kind: PACKAGED` explicitly — that is a different axis (manufactured-article-ness) from visibility. The module also exports `INVISIBLE_PRODUCT_STATUS` (today: `REJECTED`) so a caller that can't use a Prisma `where` object — `productSearchService`'s raw `$queryRaw` query, which ranks by `pg_trgm` `similarity()` and a `Rating` count — stays pinned to the same rule instead of re-typing the predicate (TICKET-P6-008).
 
-**Product serializer (`services/productSerializer.ts`, TICKET-P6-009).** `serializeProduct(product, user)` is an explicit allowlist, not a field spread — the pre-split `getProductByBarcode` spread the whole Prisma row, so a future internal column would have reached clients by accident. Emits `{ id, kind, name, brand, image (resolved), description, status, unverified, submittedByUserId? (registered callers only), suggestedCategory, packaged: {...} | null, submission? (unverified only, flat) }`. `suggestedCategory` (TICKET-P6-003) is always present (not gated by visibility/anonymity — it carries no user data) and never appears inside `submission` — see Categories below. Rating responses embed a smaller `{ id, kind, name, brand, image }` via an explicit Prisma `select`, not this serializer — the GTIN isn't needed there.
+**Product serializer (`services/productSerializer.ts`, TICKET-P6-009).** `serializeProduct(product, user)` is an explicit allowlist, not a field spread — the pre-split `getProductByBarcode` spread the whole Prisma row, so a future internal column would have reached clients by accident. Emits `{ id, kind, name, brand, image (resolved), description, status, unverified, submittedByUserId? (registered callers only), suggestedCategory, packaged: {...} | null, submission? (unverified only, flat) }`. `suggestedCategory` (TICKET-P6-003) is always present (not gated by visibility/anonymity — it carries no user data) and never appears inside `submission` — see Categories below. Rating responses embed a smaller `{ id, kind, name, brand, image, gtin }` via an explicit Prisma `select`, not this serializer. The GTIN comes from `PackagedProduct` in the rating read and is `null` for custom products (TICKET-P6-016).
 
 ---
 
@@ -334,6 +334,12 @@ resolved with `resolveImageUrl` (a public URL or `null`, never a stored upload k
 `global` is the anonymous average over all ratings, with `count` omitted below three. `groups`
 includes only the caller's groups with shares for the product and counts only shared ratings.
 `top` is omitted when fewer than two ratings are shared or the top score equals the average.
+
+**Shared products (TICKET-P6-016):** `GET /api/groups/products` (registered only) returns
+`{ products }` with up to 1000 visible products ordered by their latest share across the caller's
+current groups. Each entry has `id`, `kind`, `name`, `brand`, resolved `image`, nullable `gtin` and
+`suggestedCategory`, `sharedAt`, and `groups`. One SQL statement uses the same group aggregates as
+the per-product summary; no private categories are returned.
 
 ### Ratings
 

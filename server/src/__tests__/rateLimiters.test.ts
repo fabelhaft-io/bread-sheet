@@ -534,6 +534,7 @@ const EXPECTED_ROUTE_TABLE: Record<string, LimiterCounts> = {
   // TICKET-P6-002 Slice A
   'POST /api/groups': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },
   'GET /api/groups': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
+  'GET /api/groups/products': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
   'POST /api/groups/join': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 1 },
   'GET /api/groups/:id': { apiLimiter: 1, userLimiter: 1, syncLimiter: 0, joinLimiter: 0 },
   'PATCH /api/groups/:id': { apiLimiter: 1, userLimiter: 0, syncLimiter: 0, joinLimiter: 0 },

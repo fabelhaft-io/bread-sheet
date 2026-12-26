@@ -1,3 +1,4 @@
+import type { Prisma } from '../generated/prisma_client/client.js';
 import { Response, NextFunction } from 'express';
 import prisma from '../db.js';
 import { AuthRequest } from '../middlewares/authMiddleware.js';
@@ -21,15 +22,13 @@ import logger from '../logger.js';
 // own author, so only select it on responses that return the caller's own ratings.
 const RATING_CATEGORY_SELECT = { select: { id: true, name: true } } as const;
 
-// Minimal product shape embedded on a rating response (TICKET-P6-009 decision
-// 2): `{ id, kind, name, brand, image }`. The GTIN is not needed here — the
-// client already has it if it navigated here from a product screen.
 const RATING_PRODUCT_SELECT = {
   id: true,
   kind: true,
   name: true,
   brand: true,
   image: true,
+  packaged: { select: { gtin: true } },
 } as const;
 
 const RATING_INCLUDE = {
@@ -38,13 +37,12 @@ const RATING_INCLUDE = {
   shares: { select: { groupId: true } },
 } as const;
 
-function serializeOwnRating<T extends {
-  shares: { groupId: string }[];
-  product: { image: string | null };
-}>({ shares, ...rating }: T) {
+function serializeOwnRating({ shares, product: { packaged, ...product }, ...rating }: Prisma.RatingGetPayload<{
+  include: typeof RATING_INCLUDE;
+}>) {
   return {
     ...rating,
-    product: { ...rating.product, image: resolveImageUrl(rating.product.image) },
+    product: { ...product, image: resolveImageUrl(product.image), gtin: packaged?.gtin ?? null },
     sharedGroupIds: shares.map(({ groupId }) => groupId),
   };
 }
