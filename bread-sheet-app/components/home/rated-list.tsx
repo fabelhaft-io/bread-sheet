@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 
 import { CategoryChipButton } from '@/components/category-chip-button';
 import { EmptyState, SectionHeader } from '@/components/home/list-elements';
@@ -114,6 +114,7 @@ interface RatedListProps {
 export function RatedList(props: RatedListProps) {
   const { scope, ratings, groupProducts, query, loadingRatings, ratingsError, offline, compact, theme, openAll } = props;
   const colors = Colors[theme];
+  const { fontScale } = useWindowDimensions();
   const [sort, setSort] = usePreference<HomeSort>(homeSortCache, 'newest');
   const [storedSelection, setSelection] = usePreference(categoryFilterCache, ALL_FILTER);
   const groups = scope === 'groups';
@@ -154,7 +155,7 @@ export function RatedList(props: RatedListProps) {
     <>
       <View style={[styles.heading, compact && styles.headingCompact]}>
         <SectionHeader title={title} compact={compact} inline />
-        <View style={styles.sort} accessibilityLabel={`Sort ${title.toLowerCase()}`}>
+        <View style={[styles.sort, { width: 160 * fontScale }]} accessibilityLabel={`Sort ${title.toLowerCase()}`}>
           <SegmentedControl options={SORT_OPTIONS} value={sort} onChange={setSort}
             tint={colors.tint} iconColor={colors.icon} backgroundColor={colors.icon + '14'} />
         </View>
@@ -195,7 +196,7 @@ function RatedGrid({ results, scope, theme, openProduct, isQueued }: Pick<RatedL
 const styles = StyleSheet.create({
   heading: { marginHorizontal: 16, marginTop: 24, marginBottom: 8, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   headingCompact: { marginTop: SPACING_COMPACT.sectionPaddingV },
-  sort: { width: 160, maxWidth: '100%' },
+  sort: { maxWidth: '100%' },
   grid: { marginHorizontal: 16, marginBottom: 8 },
   loading: { paddingVertical: 16 },
   more: { minHeight: 44, alignSelf: 'center', justifyContent: 'center', paddingHorizontal: 16 },
