@@ -73,17 +73,11 @@ router.get('/', requireRegistered, listMyGroupsHandler);
 // invite-code brute-forcing per account rather than per IP.
 router.post('/join', requireRegistered, joinLimiter, joinGroupHandler);
 
-<<<<<<< HEAD
 router.get('/products', requireRegistered, listGroupProductsHandler);
 
-router.get('/:id', requireAuth, requireRegistered, requireGroupMember, userLimiter, getGroupHandler);
-router.patch('/:id', requireAuth, requireRegistered, requireGroupAdmin, renameGroupHandler);
-router.delete('/:id', requireAuth, requireRegistered, requireGroupAdmin, deleteGroupHandler);
-=======
 router.get('/:id', requireRegistered, requireGroupMember, getGroupHandler);
 router.patch('/:id', requireRegistered, requireGroupAdmin, renameGroupHandler);
 router.delete('/:id', requireRegistered, requireGroupAdmin, deleteGroupHandler);
->>>>>>> agent/P8-006
 
 // The literal '/members/me' route is registered ahead of the '/members/:userId'
 // routes for the same reason '/join' precedes '/:id' above — "me" is not a
