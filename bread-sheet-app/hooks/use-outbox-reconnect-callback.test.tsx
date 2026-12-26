@@ -107,3 +107,5 @@ describe('OutboxProvider — per-screen reconnect callback (P9-013 follow-up)', 
     expect(onReconnectResolver).toHaveBeenCalledTimes(2);
   });
 });
+
+jest.mock('@/lib/offline/group-products', () => ({ refreshGroupProducts: jest.fn() }));

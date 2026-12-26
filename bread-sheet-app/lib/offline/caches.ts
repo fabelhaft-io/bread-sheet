@@ -2,7 +2,7 @@ import type { RatingEntry, RatingsSummary } from '@/features/ratings/types';
 import type { ProductDetail } from '@/features/products/types';
 import type { RatingCategory, UserCategory } from '@/features/categories/types';
 import type { CategoryFilterSelection } from '@/features/categories/filter';
-import type { GroupActivity, GroupDetail, GroupSummary } from '@/features/groups/types';
+import type { GroupActivity, GroupDetail, GroupProducts, GroupSummary } from '@/features/groups/types';
 
 import { getActiveCacheUser, peekCache, readCache, removeCache, writeCache } from './store';
 
@@ -107,16 +107,23 @@ export function productCache(id: string): ResourceCache<ProductDetail> {
   };
 }
 
-/** Synchronous `gtin → id` lookup — what lets an offline scan paint from cache. */
-export function peekProductIdByGtin(gtin: string): string | null {
-  const doc = peekCache<ProductsDoc>(PRODUCTS_DOC);
-  return doc?.gtinIndex[gtin] ?? null;
+function resolveProductId(gtin: string, opened: ProductsDoc | null,
+  ratings: RatingEntry[] | null, shared: GroupProducts | null): string | null {
+  return opened?.gtinIndex[gtin] ?? ratings?.find(({ product }) => product.gtin === gtin)?.product.id
+    ?? shared?.products.find((product) => product.gtin === gtin)?.id ?? null;
 }
 
-/** Disk-backed `gtin → id` lookup, for the cold-start case `peek` cannot see. */
+export function peekProductIdByGtin(gtin: string): string | null {
+  return resolveProductId(gtin, peekCache<ProductsDoc>(PRODUCTS_DOC), ratingsCache.peek(), groupProductsCache.peek());
+}
+
+/** Load all three local sources before falling through to a network lookup. */
 export async function readProductIdByGtin(gtin: string): Promise<string | null> {
-  const doc = await readCache<ProductsDoc>(PRODUCTS_DOC);
-  return doc?.gtinIndex[gtin] ?? null;
+  const userId = getActiveCacheUser();
+  const [opened, ratings, shared] = await Promise.all([
+    readCache<ProductsDoc>(PRODUCTS_DOC), ratingsCache.read(), groupProductsCache.read(),
+  ]);
+  return getActiveCacheUser() === userId ? resolveProductId(gtin, opened, ratings, shared) : null;
 }
 
 // ─── Ratings ──────────────────────────────────────────────────────────────────
@@ -166,6 +173,7 @@ export interface QueuedRatingIntent {
   categoryId?: string | null;
   seedSlug?: string;
   shareGroupIds?: string[];
+  queuedAt?: number;
 }
 
 /**
@@ -198,7 +206,7 @@ export async function reconcileRatingsWithOutbox(
   const merged = serverRatings.map((entry) => {
     const queued = queuedByProduct.get(entry.product.id);
     if (!queued) return entry;
-    return overlayQueuedIntent(entry, queued, previousByProduct.get(entry.product.id)?.category ?? null);
+    return overlayQueuedIntent(entry, queued, previousByProduct.get(entry.product.id));
   });
 
   const serverIds = new Set(serverRatings.map((entry) => entry.product.id));
@@ -209,7 +217,7 @@ export async function reconcileRatingsWithOutbox(
   const newlyQueued = missing
     .map((item) => {
       const base = previousByProduct.get(item.productId) ?? fallbackRatingBase(products?.byId[item.productId]?.data);
-      return base ? overlayQueuedIntent(base, item, base.category) : null;
+      return base ? overlayQueuedIntent(base, item, base) : null;
     })
     .filter((entry): entry is RatingEntry => entry != null);
 
@@ -236,6 +244,7 @@ function fallbackRatingBase(product?: ProductDetail): RatingEntry | null {
       name: product.name,
       brand: product.brand,
       image: product.image,
+      gtin: product.packaged?.gtin,
     },
     category: null,
   };
@@ -245,15 +254,16 @@ function fallbackRatingBase(product?: ProductDetail): RatingEntry | null {
 function overlayQueuedIntent(
   base: RatingEntry,
   queued: QueuedRatingIntent,
-  cachedCategory: RatingCategory | null,
+  cached?: RatingEntry,
 ): RatingEntry {
   return {
     ...base,
     score: queued.taste,
     taste: queued.taste,
     comment: queued.comment,
+    updatedAt: cached?.updatedAt ?? (queued.queuedAt !== undefined ? new Date(queued.queuedAt).toISOString() : base.updatedAt),
     sharedGroupIds: queued.shareGroupIds ?? base.sharedGroupIds,
-    category: resolveQueuedCategory(queued, base.category, cachedCategory),
+    category: resolveQueuedCategory(queued, base.category, cached?.category ?? null),
   };
 }
 
@@ -396,6 +406,9 @@ export function groupDetailCache(id: string): ResourceCache<GroupDetail> {
  * caller can no longer open.
  */
 export async function dropGroupFromCaches(id: string): Promise<void> {
+  const userId = getActiveCacheUser();
+  await setGroupExcluded(id, true);
+  if (getActiveCacheUser() !== userId) return;
   await removeCache(activityKey(id));
   const detailDoc = (await readCache<GroupDetailDoc>(GROUP_DETAIL_DOC)) ?? EMPTY_GROUP_DETAIL_DOC;
   if (id in detailDoc.byId) {
@@ -418,5 +431,63 @@ function sharingCache<T>(name: string): ResourceCache<T> {
 }
 
 export const groupActivityCache = (id: string) => sharingCache<GroupActivity>(activityKey(id));
-export const ratingsSummaryCache = (id: string) => sharingCache<RatingsSummary>(summaryKey(id));
+export function ratingsSummaryCache(id: string): ResourceCache<RatingsSummary> {
+  const cache = sharingCache<RatingsSummary>(summaryKey(id));
+  return {
+    ...cache,
+    async read() {
+      // Publish membership exclusions before a cold summary can paint.
+      await excludedGroupsCache.read();
+      notifyGroupProducts();
+      return cache.read();
+    },
+  };
+}
 export const dropRatingsSummary = (id: string) => removeCache(summaryKey(id));
+
+const groupProductsListeners = new Set<() => void>();
+function notifyGroupProducts() {
+  groupProductsListeners.forEach((listener) => listener());
+}
+
+export function subscribeGroupProducts(listener: () => void) {
+  groupProductsListeners.add(listener);
+  return () => { groupProductsListeners.delete(listener); };
+}
+
+export const excludedGroupsCache = sharingCache<string[]>('excludedGroups');
+const groupProductsDocument = sharingCache<GroupProducts>('groupProducts');
+
+export const groupProductsCache: ResourceCache<GroupProducts> = {
+  peek: groupProductsDocument.peek,
+  async read() {
+    await Promise.all([groupProductsDocument.read(), excludedGroupsCache.read()]);
+    notifyGroupProducts();
+    return groupProductsDocument.peek();
+  },
+  async write(data) {
+    const userId = getActiveCacheUser();
+    await excludedGroupsCache.read();
+    if (getActiveCacheUser() !== userId) return;
+    const excluded = excludedGroupsCache.peek() ?? [];
+    const write = groupProductsDocument.write({ products: data.products.flatMap((product) => {
+      const groups = product.groups.filter(({ id, count }) => count > 0 && !excluded.includes(id));
+      return groups.length ? [{ ...product, groups }] : [];
+    }) });
+    notifyGroupProducts();
+    await write;
+  },
+};
+
+/** Also masks stale per-product summaries, which are stored in separate documents. */
+export async function setGroupExcluded(id: string, exclude: boolean, userId = getActiveCacheUser()) {
+  if (getActiveCacheUser() !== userId) return;
+  await Promise.all([excludedGroupsCache.read(), groupProductsDocument.read()]);
+  if (getActiveCacheUser() !== userId) return;
+  const excluded = (excludedGroupsCache.peek() ?? []).filter((value) => value !== id);
+  const write = excludedGroupsCache.write(exclude ? [...excluded, id] : excluded);
+  notifyGroupProducts();
+  const data = groupProductsDocument.peek();
+  if (exclude && data) await groupProductsCache.write(data);
+  await write;
+}

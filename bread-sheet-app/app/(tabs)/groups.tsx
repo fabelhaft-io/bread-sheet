@@ -1,3 +1,5 @@
+import { setGroupExcluded } from '@/lib/offline/caches';
+import { refreshGroupProducts } from '@/lib/offline/group-products';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -195,6 +197,7 @@ export default function GroupsScreen() {
     setJoining(true);
     try {
       const result = await joinGroup(validation.code);
+      void setGroupExcluded(result.group.id, false, userId).then(() => refreshGroupProducts(userId, 'joined'));
       await refresh();
       setMode('list');
       goToGroup(result.group.id, 'sharing');

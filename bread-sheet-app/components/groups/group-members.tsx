@@ -1,3 +1,5 @@
+import { refreshGroupProducts } from '@/lib/offline/group-products';
+import { getActiveCacheUser } from '@/lib/offline/store';
 import { useState } from 'react';
 import {
   ActivityIndicator,
@@ -131,7 +133,9 @@ export function GroupMembers({ group, isOffline, refresh }: {
   // returns to the open list; `navigate` would push a second copy on top.
   const closeGoneGroup = async (groupId: string) => {
     invalidateMyGroups();
+    if (getActiveCacheUser() !== myUserId) return;
     await dropGroupFromCaches(groupId);
+    void refreshGroupProducts(myUserId, 'changed');
     router.dismissTo('/(tabs)/groups');
   };
 

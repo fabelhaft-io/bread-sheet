@@ -1,4 +1,4 @@
-import type { RatedProduct } from '@/features/ratings/types';
+import type { RatedProduct, RatingsSummary } from '@/features/ratings/types';
 
 export type AutoShare = 'NONE' | 'ALL' | 'CATEGORIES';
 
@@ -63,3 +63,14 @@ export type GroupActivity = {
     username: string | null; product: RatedProduct }[];
   nextCursor: string | null;
 };
+
+export interface GroupProduct extends RatedProduct {
+  gtin: string | null;
+  suggestedCategory: string | null;
+  sharedAt: string;
+  groups: RatingsSummary['groups'];
+}
+
+export interface GroupProducts {
+  products: GroupProduct[];
+}

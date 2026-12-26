@@ -44,6 +44,7 @@ import { useProductSearch } from '@/hooks/use-product-search';
 import { useSession } from '@/hooks/use-session';
 import { useRecentProducts, RecentProduct } from '@/hooks/use-recent-products';
 import { categoryFilterCache } from '@/lib/offline/caches';
+import { refreshGroupProducts } from '@/lib/offline/group-products';
 import { fetchAndReconcileRatings, visibleRatingsCache } from '@/lib/offline/outbox';
 import { formatApiError, OFFLINE_MESSAGE } from '@/lib/format-error';
 import { cardStyles, ProductThumb, RatingCard, relativeTime } from '@/components/rating-card';
@@ -368,7 +369,10 @@ export default function HomeScreen() {
   } = useCachedResource<RatingEntry[]>({
     key: userId ? `ratings:${userId}` : null,
     cache: visibleRatingsCache,
-    fetcher: () => fetchAndReconcileRatings(userId),
+    fetcher: () => {
+      if (!isAnonymous) void refreshGroupProducts(userId);
+      return fetchAndReconcileRatings(userId);
+    },
     persist: false,
   });
 

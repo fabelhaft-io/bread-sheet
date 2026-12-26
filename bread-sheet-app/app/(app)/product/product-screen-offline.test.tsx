@@ -5,7 +5,7 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { ApiError, NetworkError } from '@/lib/api';
-import { groupsCache, productCache, ratingsCache, ratingsSummaryCache } from '@/lib/offline/caches';
+import { dropGroupFromCaches, groupProductsCache, groupsCache, productCache, ratingsCache, ratingsSummaryCache } from '@/lib/offline/caches';
 import { __resetOfflineStoreForTests, setActiveCacheUser } from '@/lib/offline/store';
 
 import ProductScreen from './[id]';
@@ -242,7 +242,7 @@ describe('ProductScreen — offline (P8-002)', () => {
 
     const { findByText } = await render(<ProductScreen />, { wrapper: GestureHandlerRootView });
 
-    await findByText('Update Rating');
+    await findByText('Update my rating');
     await findByText('9.0');
     expect(mockApiGet).not.toHaveBeenCalledWith(expect.stringContaining('/api/users/me/ratings'));
   });
@@ -372,12 +372,14 @@ describe('ProductScreen — offline rating submission (P8-004)', () => {
   });
 
   it('marks the product as awaiting sync while its rating sits in the queue', async () => {
+    await productCache(PRODUCT.id).write(PRODUCT);
     await enqueueRating({ productId: PRODUCT.id, taste: 5, comment: null });
     mockApiPost.mockRejectedValue(new NetworkError());
 
     const { findByTestId } = await render(<ProductScreen />, { wrapper: RatingWrapper });
 
-    await findByTestId('product-pending-sync');
+    const marker = await findByTestId('product-pending-sync');
+    expect(marker.props.children).toBe('Not synced yet');
   });
 });
 
@@ -404,7 +406,7 @@ describe('ProductScreen — sharing', () => {
       if (path === '/api/groups') return [household, office];
       if (path.endsWith('/ratings')) return (await ratingsCache.read()) ?? [];
       if (path.endsWith('/categories')) return [category];
-      if (path.endsWith('/ratings/summary')) return summary;
+      if (path.endsWith('/ratings/summary')) return { ...summary, groups: [] };
       return { ...PRODUCT, suggestedCategory: 'bread-bakery' };
     });
   });
@@ -460,12 +462,15 @@ describe('ProductScreen — sharing', () => {
     await ratingsSummaryCache('p1').write({ ...summary, global: { average: null }, groups: hasGroups ? summary.groups : [] });
     mockApiGet.mockRejectedValue(new NetworkError());
     const screen = await render(<ProductScreen />, { wrapper: RatingWrapper });
-    await screen.findByTestId('rating-submit-button');
-    expect(screen.queryByText('Everyone')).toBeNull();
     if (hasGroups) {
-      expect(await screen.findByText('8.0/10')).toBeTruthy();
-      expect(screen.getByText('Ratings')).toBeTruthy();
-    } else expect(screen.queryByTestId('product-ratings-summary')).toBeNull();
+      await screen.findByText('Rate this product');
+      expect(screen.getByText('8.0')).toBeTruthy();
+      expect(screen.queryByTestId('rating-submit-button')).toBeNull();
+    } else {
+      await screen.findByTestId('rating-submit-button');
+      expect(screen.queryByTestId('product-ratings-summary')).toBeNull();
+    }
+    expect(screen.queryByText('Everyone')).toBeNull();
   });
 
   it('updates shares on an existing rating immediately and refreshes the summary', async () => {
@@ -479,6 +484,7 @@ describe('ProductScreen — sharing', () => {
       : path.endsWith('/ratings/summary') ? isShared ? summary : { ...summary, groups: [] }
         : path.endsWith('/categories') ? [] : PRODUCT);
     const screen = await render(<ProductScreen />, { wrapper: RatingWrapper });
+    await fireEvent.press(await screen.findByText('Update my rating'));
     await fireEvent.press(await screen.findByText('Not shared with a group'));
     const toggle = () => screen.getByLabelText('Share with Household');
     await fireEvent.press(toggle());
@@ -507,6 +513,35 @@ describe('ProductScreen — sharing', () => {
     expect(screen.queryByText(/7.5\/10 ·/)).toBeNull();
     await fireEvent.press(screen.getByText('Household'));
     expect(mockRouter.push).toHaveBeenCalledWith({ pathname: '/(app)/group/[id]', params: { id: 'g1' } });
+  });
+
+  it('paints a group-only product offline without inventing details, and removes the group locally', async () => {
+    const gtin = '0000000000001';
+    await groupProductsCache.write({ products: [{ ...PRODUCT, gtin, sharedAt: '2026-12-01',
+      suggestedCategory: null, groups: [
+        { ...summary.groups[0], average: 8.26 },
+        { id: 'g2', name: 'Another group', average: 6, count: 1 },
+        { id: 'g3', name: 'Empty group', average: 0, count: 0 },
+      ],
+    }] });
+    mockApiGet.mockRejectedValue(new NetworkError());
+    const screen = await render(<ProductScreen />, { wrapper: RatingWrapper });
+    await screen.findByText('Rate this product');
+    expect(screen.getByText(PRODUCT.name)).toBeTruthy();
+    expect(screen.getByText(gtin)).toBeTruthy();
+    expect(screen.getByText("Details load when you're online.")).toBeTruthy();
+    expect(screen.getByText('8.5')).toBeTruthy();
+    expect(screen.queryByText('Empty group')).toBeNull();
+    expect(screen.queryByTestId('rating-submit-button')).toBeNull();
+    await fireEvent.press(screen.getByText('Rate this product'));
+    expect(screen.getByTestId('rating-submit-button')).toBeTruthy();
+    expect(screen.getByText('Household')).toBeTruthy();
+
+    await act(async () => dropGroupFromCaches('g1'));
+    expect(screen.queryByText('Household')).toBeNull();
+    expect(screen.getByText('Another group')).toBeTruthy();
+    await act(async () => dropGroupFromCaches('g2'));
+    expect(screen.queryByText('Another group')).toBeNull();
   });
 
   it('does not request sharing or summary data for a guest', async () => {

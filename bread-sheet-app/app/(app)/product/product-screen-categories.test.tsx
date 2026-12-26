@@ -311,7 +311,8 @@ describe('ProductScreen — category picker (TICKET-P6-003)', () => {
       categories: [category('c1', 'Wine', 'wine', 1)],
     });
 
-    const { findByTestId, getByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
+    const { findByTestId, findByText, getByText } = await render(<ProductScreen />, { wrapper: RatingWrapper });
+    await fireEvent.press(await findByText('Update my rating'));
     const selected = await findByTestId('category-chip-selected');
     expect(selected).toHaveTextContent(/Wine/);
 

@@ -26,6 +26,7 @@ import {
 import { upsertCachedRating } from '@/lib/offline/caches';
 import type { RatingEntry } from '@/features/ratings/types';
 
+import { refreshGroupProducts } from '@/lib/offline/group-products';
 import { useSession } from './use-session';
 
 /**
@@ -147,7 +148,7 @@ export function useOutbox() {
 }
 
 export function OutboxProvider({ children }: { children: ReactNode }) {
-  const { session } = useSession();
+  const { session, isAnonymous } = useSession();
   const userId = session?.user.id ?? null;
 
   const [queueSnapshot, setQueueSnapshot] = useState(() => ({ userId, items: peekOutbox() }));
@@ -294,10 +295,11 @@ export function OutboxProvider({ children }: { children: ReactNode }) {
       published.current.add(result);
       setQueueSnapshot({ userId, items: result.remaining });
       if (result.dropped.length) setFailures(prev => [...prev, ...result.dropped]);
+      if (result.synced.length && !isAnonymous) void refreshGroupProducts(userId);
       if (result.synced.length || result.dropped.length) setRatingsVersion(prev => prev + 1);
     };
     publish(await flushOutbox(userId, publish));
-  }, [userId]);
+  }, [userId, isAnonymous]);
 
   useEffect(() => {
     flushRef.current = flush;

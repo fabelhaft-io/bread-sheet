@@ -343,7 +343,7 @@ children), so Yoga — not a guessed offset — keeps them apart, at any font sc
 
 ```
 mount
-  ├─ gtin → id in the products cache's index (sync, then disk)?
+  ├─ gtin → id in opened products, own ratings or group products (memory, then disk)?
   │    yes → router.replace('/(app)/product/<id>')   — no network call at all
   │    no  ↓
   └─ lookupProductByGtin(gtin)
@@ -354,7 +354,9 @@ mount
        └─ other   → generic error + retry
 ```
 
-The cache-index check is what makes an **offline scan of a previously viewed product still paint**: the `products` document (see *Offline & Performance*) carries a `gtin → id` reverse index alongside the id-keyed map, so a known GTIN resolves without ever reaching the network.
+Before any network lookup, the resolver checks the opened-products GTIN index, then the caller's cached ratings and downloaded `groupProducts` (P6-016). A never-opened product can paint its cached name, brand, photo and ratings without filling in unknown details; the full product loads when connectivity returns.
+
+**Rating overview (P6-004).** An own rating or a nonempty group row puts the overview first, with an inline editor action. The own score, comment and sync marker come from the ratings cache/outbox; group figures come from the cached or fresh product summary, falling back to `groupProducts`. An uncached opening gives the summary up to one second and keeps an editor the user has touched. `focusRating=1` bypasses the wait. On wider screens the overview and editor share the column beside photo and details.
 
 These five states — and their `testID`s (`product-invalid-barcode`, `product-not-found`, `product-offline`, `product-error`) — are exactly the ones the product screen rendered when it was still keyed by `barcode`; they moved here verbatim (JSX included) when the screen was re-keyed, so the Maestro flows' landing assertions keep matching without modification. `app/(app)/product/[id].tsx` never renders any of them.
 
@@ -1054,7 +1056,8 @@ Three documents, exposed as `ResourceCache<T>` descriptors (`peek` / `read` / `w
 | Document | Contents | Notes |
 |----------|----------|-------|
 | `products` | `{ byId: { [Product.id]: { data, touchedAt } }, gtinIndex: { [gtin]: Product.id } }` (TICKET-P6-009) | LRU-capped at `PRODUCT_CACHE_LIMIT` (200) on `byId`. One map document rather than a file per id: eviction becomes a sort instead of a directory walk. `gtinIndex` is what lets the GTIN resolver skip the network on an offline scan; eviction drops an evicted id's index entry with it, so the index never points at a product no longer on disk. `peekProductIdByGtin` / `readProductIdByGtin` read it. |
-| `ratings` | The `/api/users/me/ratings` payload verbatim | Also serves as the "my rating for this product id" lookup table. |
+| `ratings` | The `/api/users/me/ratings` payload verbatim | Also serves as the "my rating for this product id" lookup table and provides the optional embedded GTIN for offline scans. |
+| `groupProducts` | The registered member's `GET /api/groups/products` payload | Revalidates in the background alongside ratings, at most once per minute for routine refreshes, and after confirmed sharing or membership changes. Leaving or deleting removes the group locally before revalidation; a local exclusion also masks figures in older per-product summaries. |
 | `recents` | The "Recently Opened" list, now `{ id, name, brand, image, viewedAt }` (`barcode` dropped) | `viewedAt` is stored as an ISO string and revived on read. |
 
 ### Stale-while-revalidate — `hooks/use-cached-resource.ts`

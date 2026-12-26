@@ -1,6 +1,7 @@
 import type { GroupSummary } from '@/features/groups/types';
 import type { RatingEntry } from '@/features/ratings/types';
 import { dropRatingsSummary, ratingsCache } from '@/lib/offline/caches';
+import { refreshGroupProducts } from '@/lib/offline/group-products';
 import { getActiveCacheUser } from '@/lib/offline/store';
 
 export function autoShareGroupIds(groups: GroupSummary[], categoryId?: string): string[] {
@@ -15,6 +16,7 @@ export function withRatingShare<T extends RatingEntry>(rating: T, groupId: strin
 
 export async function cacheRatingShares(userId: string, groupId: string, matches: (rating: RatingEntry) => boolean, shared: boolean) {
   if (getActiveCacheUser() !== userId) return;
+  void refreshGroupProducts(userId, 'changed');
   const ratings = await ratingsCache.read();
   if (!ratings || getActiveCacheUser() !== userId) return;
   const affected = ratings.filter(matches);
