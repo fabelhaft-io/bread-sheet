@@ -1,6 +1,6 @@
 import 'react-native-url-polyfill/auto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type Session } from '@supabase/supabase-js';
 import { AppState, type AppStateStatus } from 'react-native';
 
 const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
@@ -9,6 +9,9 @@ const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY
 if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error('Supabase URL and Publishable Key are required.');
 }
+
+// Keep the SDK default key so existing installs keep their persisted session.
+const storageKey = `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
 
 /**
  * Session persistence (P8-001).
@@ -26,12 +29,26 @@ if (!supabaseUrl || !supabaseAnonKey) {
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
     storage: AsyncStorage,
+    storageKey,
     persistSession: true,
     autoRefreshToken: true,
     detectSessionInUrl: false, // handled manually via Linking on native
     flowType: 'pkce',
   },
 });
+
+/** Restore local identity for routing and caches only; API credentials still come from auth-js. */
+export async function readStoredSession(): Promise<Session | null> {
+  try {
+    const raw = await AsyncStorage.getItem(storageKey);
+    const session: Session | null = raw ? JSON.parse(raw) : null;
+    return typeof session?.user?.id === 'string' && session.user.id &&
+      typeof session.access_token === 'string' && typeof session.refresh_token === 'string'
+      ? session : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Drive token refresh off the app lifecycle: auth-js' refresh timer is useless

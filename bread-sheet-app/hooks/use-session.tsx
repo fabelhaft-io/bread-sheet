@@ -1,6 +1,6 @@
 import { api } from '@/lib/api';
 import { setActiveCacheUser } from '@/lib/offline/store';
-import { supabase } from '@/lib/supabase';
+import { readStoredSession, supabase } from '@/lib/supabase';
 import { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import * as Linking from 'expo-linking';
 import { type ReactNode, createContext, useContext, useEffect, useState } from 'react';
@@ -19,29 +19,35 @@ export function useSession() {
     return useContext(SessionContext);
 }
 
-const SYNC_EVENTS: AuthChangeEvent[] = ['SIGNED_IN', 'USER_UPDATED', 'TOKEN_REFRESHED'];
+const SYNC_EVENTS: AuthChangeEvent[] = ['INITIAL_SESSION', 'SIGNED_IN', 'USER_UPDATED', 'TOKEN_REFRESHED'];
 
 export function SessionProvider({ children }: { children: ReactNode }) {
     const [session, setSession] = useState<Session | null>(null);
     const [isLoading, setIsLoading] = useState(true);
 
     useEffect(() => {
-        supabase.auth.getSession().then(({ data: { session } }) => {
-            // Point the offline caches at this user *before* the session lands
-            // in state, so the first render of any consumer already peeks into
-            // the right namespace (P8-002).
+        let active = true;
+        let receivedAuthState = false;
+        const applySession = (session: Session | null) => {
+            // Set the cache namespace before any consumers render for this user.
             setActiveCacheUser(session?.user.id ?? null);
             setSession(session);
             setIsLoading(false);
-            if (session) api.post('/api/users/sync', {}).catch(() => {});
-        });
+        };
 
         const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-            setActiveCacheUser(session?.user.id ?? null);
-            setSession(session);
+            if (!active) return;
+            // INITIAL_SESSION can be null after a failed refresh, even with a stored login.
+            if (event === 'INITIAL_SESSION' && (!session || receivedAuthState)) return;
+            receivedAuthState = true;
+            applySession(session);
             if (session && SYNC_EVENTS.includes(event)) {
                 api.post('/api/users/sync', {}).catch(() => {});
             }
+        });
+
+        void readStoredSession().then(stored => {
+            if (active && !receivedAuthState) applySession(stored);
         });
 
         // Exchange auth code from deep link (email verification callback)
@@ -52,6 +58,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const linkingSub = Linking.addEventListener('url', handleDeepLink);
 
         return () => {
+            active = false;
             subscription.unsubscribe();
             linkingSub.remove();
         };

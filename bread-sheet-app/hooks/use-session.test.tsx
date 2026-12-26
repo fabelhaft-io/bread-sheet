@@ -1,102 +1,77 @@
 import React from 'react';
-import { act, renderHook, waitFor } from '@testing-library/react-native';
+import { act, renderHook } from '@testing-library/react-native';
+import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 
+import { getActiveCacheUser } from '@/lib/offline/store';
+import { readStoredSession, supabase } from '@/lib/supabase';
 import { SessionProvider, useSession } from './use-session';
-import { supabase } from '@/lib/supabase';
 
 jest.mock('@/lib/supabase', () => ({
-  supabase: {
-    auth: {
-      getSession: jest.fn(),
-      onAuthStateChange: jest.fn(),
-    },
-  },
+  readStoredSession: jest.fn(),
+  supabase: { auth: { onAuthStateChange: jest.fn() } },
 }));
+jest.mock('@/lib/api', () => ({ api: { post: jest.fn().mockResolvedValue({}) } }));
 
-jest.mock('@/lib/api', () => ({
-  api: { post: jest.fn().mockResolvedValue({}) },
-}));
-
-const mockGetSession = supabase.auth.getSession as jest.Mock;
-const mockOnAuthStateChange = supabase.auth.onAuthStateChange as jest.Mock;
-
+const guest = { access_token: 'expired', expires_at: 1, user: { id: 'A', is_anonymous: true } } as Session;
 const wrapper = ({ children }: { children: React.ReactNode }) => (
   <SessionProvider>{children}</SessionProvider>
 );
+const unsubscribe = jest.fn();
+let emit: (event: AuthChangeEvent, session: Session | null) => void;
 
-describe('useSession', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockOnAuthStateChange.mockReturnValue({
-      data: { subscription: { unsubscribe: jest.fn() } },
-    });
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.mocked(readStoredSession).mockResolvedValue(null);
+  jest.mocked(supabase.auth.onAuthStateChange).mockImplementation((callback) => {
+    emit = callback;
+    return { data: { subscription: { id: 'test', callback, unsubscribe } } };
   });
+});
 
-  it('starts in loading state with a null session', async () => {
-    // getSession never resolves — simulates the loading window
-    mockGetSession.mockReturnValue(new Promise(() => {}));
-    const { result } = await renderHook(() => useSession(), { wrapper });
-    expect(result.current.isLoading).toBe(true);
-    expect(result.current.session).toBeNull();
-  });
+it('opens the stored guest account without waiting for auth, then keeps it through a failed refresh', async () => {
+  jest.mocked(readStoredSession).mockResolvedValue(guest);
+  const { result, unmount } = await renderHook(() => ({ ...useSession(), cacheUser: getActiveCacheUser() }), { wrapper });
+  expect(result.current).toMatchObject({ session: guest, isLoading: false, isAnonymous: true, cacheUser: 'A' });
 
-  it('resolves to null session and isLoading=false when not signed in', async () => {
-    mockGetSession.mockResolvedValue({ data: { session: null } });
-    const { result } = await renderHook(() => useSession(), { wrapper });
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.session).toBeNull();
-    expect(result.current.isAnonymous).toBe(false);
-  });
+  // auth-js emits this when the refresh ends with a retryable fetch error.
+  await act(() => emit('INITIAL_SESSION', null));
+  expect(result.current).toMatchObject({ session: guest, cacheUser: 'A' });
 
-  it('exposes the session and marks isAnonymous=true for a guest user', async () => {
-    const session = {
-      access_token: 'anon-tok',
-      user: { id: 'u1', is_anonymous: true },
-    };
-    mockGetSession.mockResolvedValue({ data: { session } });
-    const { result } = await renderHook(() => useSession(), { wrapper });
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.session).toEqual(session);
-    expect(result.current.isAnonymous).toBe(true);
-  });
+  const refreshed = { ...guest, access_token: 'fresh' };
+  await act(() => emit('TOKEN_REFRESHED', refreshed));
+  expect(result.current).toMatchObject({ session: refreshed, cacheUser: 'A' });
 
-  it('exposes the session and marks isAnonymous=false for a registered user', async () => {
-    const session = {
-      access_token: 'tok',
-      user: { id: 'u2', is_anonymous: false },
-    };
-    mockGetSession.mockResolvedValue({ data: { session } });
-    const { result } = await renderHook(() => useSession(), { wrapper });
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.isAnonymous).toBe(false);
-  });
+  const upgraded = { ...refreshed, user: { ...guest.user, is_anonymous: false } };
+  await act(() => emit('USER_UPDATED', upgraded));
+  expect(result.current).toMatchObject({ isAnonymous: false, cacheUser: 'A' });
 
-  it('updates session when onAuthStateChange fires with a new session', async () => {
-    let authCallback: (event: string, session: any) => void = () => {};
-    mockOnAuthStateChange.mockImplementation((cb: any) => {
-      authCallback = cb;
-      return { data: { subscription: { unsubscribe: jest.fn() } } };
-    });
-    mockGetSession.mockResolvedValue({ data: { session: null } });
+  // An offline sign-out failure emits no SIGNED_OUT; an ended login does.
+  await act(() => emit('SIGNED_OUT', null));
+  expect(result.current).toMatchObject({ session: null, cacheUser: null });
 
-    const { result } = await renderHook(() => useSession(), { wrapper });
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.session).toBeNull();
+  const other = { ...upgraded, user: { ...upgraded.user, id: 'B' } };
+  await act(() => emit('SIGNED_IN', other));
+  expect(result.current).toMatchObject({ session: other, cacheUser: 'B' });
+  await unmount();
+  expect(unsubscribe).toHaveBeenCalled();
+});
 
-    const newSession = { access_token: 'tok', user: { id: 'u1', is_anonymous: false } };
-    await act(() => authCallback('SIGNED_IN', newSession));
+it('finishes loading with no login on first offline start, even before INITIAL_SESSION', async () => {
+  const { result } = await renderHook(() => useSession(), { wrapper });
+  expect(result.current).toEqual({ session: null, isLoading: false, isAnonymous: false });
+  expect(getActiveCacheUser()).toBeNull();
+});
 
-    await waitFor(() => expect(result.current.session).toEqual(newSession));
-    expect(result.current.isAnonymous).toBe(false);
-  });
+it.each(['SIGNED_OUT', 'SIGNED_IN'] as const)('does not let a delayed disk read overwrite %s', async (event) => {
+  let restore!: (session: Session) => void;
+  jest.mocked(readStoredSession).mockReturnValue(new Promise(resolve => { restore = resolve; }));
+  const { result } = await renderHook(() => useSession(), { wrapper });
+  expect(result.current.isLoading).toBe(true);
 
-  it('unsubscribes from auth state changes on unmount', async () => {
-    const unsubscribe = jest.fn();
-    mockOnAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe } } });
-    mockGetSession.mockResolvedValue({ data: { session: null } });
-    const { unmount } = await renderHook(() => useSession(), { wrapper });
-    await waitFor(() => {}); // let effects settle
-    await unmount();
-    expect(unsubscribe).toHaveBeenCalled();
-  });
+  const next = event === 'SIGNED_IN' ? { ...guest, user: { ...guest.user, id: 'B' } } : null;
+  await act(() => emit(event, next));
+  await act(() => restore(guest));
+  expect(result.current.session).toEqual(next);
+  expect(result.current.isLoading).toBe(false);
+  expect(getActiveCacheUser()).toBe(next?.user.id ?? null);
 });

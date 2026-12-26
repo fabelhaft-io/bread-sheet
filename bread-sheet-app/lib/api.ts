@@ -1,3 +1,4 @@
+import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL;
@@ -39,9 +40,17 @@ export class NetworkError extends Error {
   }
 }
 
+const AUTH_WAIT_MS = 2_000;
+
 async function authHeaders(expectedUserId?: string): Promise<Record<string, string>> {
-  const { data: { session } } = await supabase.auth.getSession();
-  // No session (e.g. an expired token while offline) isn't another account: let the request fail on its own.
+  // Bound the caller's wait, not auth-js' refresh: it can still recover in the background.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new NetworkError()), AUTH_WAIT_MS);
+  });
+  const { data: { session }, error } = await Promise.race([supabase.auth.getSession(), timeout])
+    .finally(() => clearTimeout(timer));
+  if (!session && isAuthRetryableFetchError(error)) throw new NetworkError(undefined, error);
   if (session && expectedUserId !== undefined && session.user.id !== expectedUserId) {
     throw new ApiError(401, 'The active account changed', null);
   }

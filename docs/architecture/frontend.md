@@ -89,11 +89,9 @@ Responsibilities:
 | `isLoading` | `boolean` | `true` until the initial session restore completes |
 | `isAnonymous` | `boolean` | `true` when the signed-in user is a guest (no email) |
 
-On mount it:
-1. Calls `supabase.auth.getSession()` to restore any persisted session (handles app re-opens)
-2. Subscribes to `supabase.auth.onAuthStateChange()` to react to all future auth events
+On mount, the provider reads the SDK's persisted session from AsyncStorage for routing and cache identity (P8-006). It sets the active cache user before rendering and does not wait for token refresh. Auth events take precedence over that disk read; `INITIAL_SESSION` with a null session can mean a retryable refresh failure, so it does not clear the user. `SIGNED_OUT` still ends the login.
 
-`isLoading` stays `true` until the initial `getSession()` resolves, preventing premature redirects.
+API requests get their credentials from `supabase.auth.getSession()`, never from the startup snapshot. A retryable refresh failure or a two-second auth wait surfaces as `NetworkError` without cancelling the SDK's refresh. Existing outbox polling retries with refreshed credentials and clears offline notices on recovery.
 
 ### 4. Navigation Guard — `app/_layout.tsx`
 
