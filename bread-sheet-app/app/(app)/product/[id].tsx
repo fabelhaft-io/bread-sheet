@@ -58,7 +58,7 @@ type Product = ProductDetail;
 const RATING_PADDING = 20;
 // The stepper row needs 384 dp (280 track, two 40 dp buttons, two 12 dp gaps).
 const RATING_COLUMN_WIDTH = 384 + 2 * RATING_PADDING;
-/** Leaves about 275 dp for photo and details: opened foldables and tablets. */
+/** Leaves about 295 dp for photo and details: opened foldables and tablets. */
 const SIDE_BY_SIDE_MIN_WIDTH = 720;
 
 export default function ProductScreen() {
@@ -910,7 +910,7 @@ const styles = StyleSheet.create({
   twoColRowWide: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 20,
+    // No `gap`: Android ignores one added while unfolding. Both columns bring their own padding.
   },
   photoColumn: { flex: 1 },
   // A fixed width: with flex + minWidth, Android squeezed the photo column or cut this one off.

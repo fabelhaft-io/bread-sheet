@@ -947,7 +947,7 @@ use the same classification; no device detection is needed.
   The dialog is capped at 480 dp with space around it for the backdrop.
 
 **Product detail.** Photo/details and the rating form sit side by side from 720 dp, the width at
-which the 372 dp stepper row and about 290 dp of details both fit. Below that they are stacked.
+which the 384 dp stepper row and about 295 dp of details both fit. Below that they are stacked.
 
 **Group detail.** At 840 dp the invite code and leave/delete actions move from
 list slots into a sibling panel. Those blocks have no local state; the rename
