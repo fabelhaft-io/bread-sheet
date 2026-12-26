@@ -1,7 +1,8 @@
 import express from 'express';
 import cors from 'cors';
 import { errorHandler } from './middlewares/errorHandler.js';
-import { apiLimiter } from './middlewares/rateLimit.js';
+import { apiLimiter, userLimiter } from './middlewares/rateLimit.js';
+import { requireAuth } from './middlewares/authMiddleware.js';
 import { requestLogger } from './middlewares/requestLogger.js';
 import { requireOriginSecret } from './middlewares/requireOriginSecret.js';
 import userRoutes from './routes/userRoutes.js';
@@ -44,7 +45,7 @@ app.use(express.json());
 app.use(requestLogger);
 
 // Rate limiting
-app.use('/api', apiLimiter);
+app.use('/api', apiLimiter, requireAuth, userLimiter);
 
 // Health check
 app.get('/', (_req, res) => {

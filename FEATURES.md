@@ -2027,6 +2027,15 @@ postures are explicitly out of scope.
 - [x] On a real Android build, folding keeps the open screen and half-entered data, and nothing is cut off.
 - [x] `npm run lint`, `npx tsc --noEmit`, `npm test` and `npm run test:e2e` all pass in `bread-sheet-app/`.
 
+### [TICKET-P9-018] Request Limits per Person Instead of per Connection
+**Goal:** People sharing one internet connection don't use up each other's requests.
+**Context:** `apiLimiter` allowed 100 requests per 15 minutes per IP; two people using groups at home reached it within minutes. Decided 2026-12-26: 100 per signed-in person, plus a higher limit per connection.
+**Acceptance Criteria:**
+- [x] Each user has their own budget of 100 requests per 15 minutes, also behind a shared IP and across changing IPs.
+- [x] 600 requests per 15 minutes per IP still stop unauthenticated floods and account cycling.
+- [x] Every authenticated request counts exactly once; a new route can't be left out.
+- [x] Sync and join keep their stricter limits, both per user.
+
 # Future Plans and Ideas
 
 ## ADR 003 - Improve operations cost!!!
