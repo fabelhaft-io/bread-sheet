@@ -2,7 +2,7 @@ import { AuthRetryableFetchError, type Session } from '@supabase/supabase-js';
 import { act, renderHook } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 
-import { api, NetworkError } from '@/lib/api';
+
 import { BASE_BACKOFF_MS } from '@/lib/offline/outbox';
 import { readStoredSession, supabase } from '@/lib/supabase';
 import { OutboxProvider, useOutbox } from './use-outbox';
@@ -39,13 +39,11 @@ it('queues while auth is still retrying, then drains and signals reconnection on
     const rating = { productId: 'p1', taste: 8, comment: null };
     const onReconnect = jest.fn(() => result.current.reportOffline('ratings', false));
     await act(async () => {
-      const save = api.post('/api/ratings', rating).catch(async error => {
-        expect(error).toBeInstanceOf(NetworkError);
-        await result.current.enqueue(rating);
-        result.current.reportOffline('ratings', true, onReconnect);
-      });
-      await jest.advanceTimersByTimeAsync(2_000);
-      await save;
+      await result.current.enqueue(rating);
+      result.current.reportOffline('ratings', true, onReconnect);
+      const send = result.current.flush();
+      await jest.advanceTimersByTimeAsync(8_000);
+      await send;
     });
     expect(result.current.isQueued('p1')).toBe(true);
     expect(fetch).not.toHaveBeenCalled();

@@ -42,7 +42,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             receivedAuthState = true;
             applySession(session);
             if (session && SYNC_EVENTS.includes(event)) {
-                api.post('/api/users/sync', {}).catch(() => {});
+                // Leave the auth callback before calling back into auth-js (getSession).
+                setTimeout(() => {
+                    if (active) void api.post('/api/users/sync', {}, { expectedUserId: session.user.id }).catch(() => {});
+                }, 0);
             }
         });
 
@@ -51,10 +54,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         });
 
         // Exchange auth code from deep link (email verification callback)
-        const handleDeepLink = async ({ url }: { url: string }) => {
-            await supabase.auth.exchangeCodeForSession(url);
+        const handleDeepLink = ({ url }: { url: string }) => {
+            if (!active) return;
+            const code = Linking.parse(url).queryParams?.code;
+            if (typeof code === 'string') void supabase.auth.exchangeCodeForSession(code).catch(() => {});
         };
-        Linking.getInitialURL().then(url => { if (url) handleDeepLink({ url }); });
+        void Linking.getInitialURL().then(url => { if (url) handleDeepLink({ url }); }).catch(() => {});
         const linkingSub = Linking.addEventListener('url', handleDeepLink);
 
         return () => {

@@ -377,16 +377,12 @@ export default function HomeScreen() {
     fetcher: fetchRatings,
   });
 
-  // The outbox's own post-flush revalidation already rewrote the cache
-  // whenever a flush synced or dropped something — this just notices and
-  // re-paints from it, no request of its own. The ref skips the very first
-  // render, since a version already nonzero at mount was already picked up
-  // by the fetch above.
+  // Optimistic writes and sync outcomes both update Home from disk.
   const seenRatingsVersion = useRef(ratingsVersion);
   useEffect(() => {
     if (seenRatingsVersion.current === ratingsVersion) return;
     seenRatingsVersion.current = ratingsVersion;
-    reseed();
+    reseed(true);
   }, [ratingsVersion, reseed]);
 
   // P9-013: `flushOutbox()`/a pull-to-refresh alone never notices connectivity

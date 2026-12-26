@@ -1,4 +1,4 @@
-import { api, ApiError } from '@/lib/api';
+import { api } from '@/lib/api';
 
 import type {
   CreateCustomProductPayload,
@@ -11,6 +11,9 @@ import type {
   ProductEditChanges,
   ProductSubmission,
 } from './types';
+
+const IMAGE_AND_LABEL_TIMEOUT_MS = 30_000; // 25 s server budget plus transit time.
+const GTIN_TIMEOUT_MS = 10_000; // Upstream lookup can take 8 s on the server.
 
 /**
  * Append a local image file URI to a `FormData` for a multipart upload.
@@ -88,28 +91,14 @@ export interface ProductImageUploadResult {
 export async function uploadProductImage(
   imageUri: string,
   kind: 'product' | 'label' | 'item',
-  authHeader: string | null,
 ): Promise<ProductImageUploadResult> {
   const form = new FormData();
   form.append('kind', kind);
   appendImagePart(form, imageUri, `${kind}.jpg`);
 
-  const res = await fetch(`${process.env.EXPO_PUBLIC_API_URL}/api/products/upload-image`, {
-    method: 'POST',
-    headers: authHeader ? { Authorization: authHeader } : undefined,
-    body: form,
-  });
-  if (!res.ok) {
-    // Mirror lib/api's error contract so callers can branch on `.status === 422`
-    // and read the plausibility `reason` off `.body`, just like the JSON helpers.
-    const body = await res.json().catch(() => ({}));
-    const message =
-      (body && typeof body === 'object' && typeof (body as { reason?: unknown }).reason === 'string'
-        ? (body as { reason: string }).reason
-        : null) ?? `Image upload failed: ${res.status}`;
-    throw new ApiError(res.status, message, body);
-  }
-  const data = (await res.json()) as Partial<ProductImageUploadResult> & { imageKey: string };
+  const data = await api.post<Partial<ProductImageUploadResult> & { imageKey: string }>(
+    '/api/products/upload-image', form, { timeoutMs: IMAGE_AND_LABEL_TIMEOUT_MS },
+  );
   return {
     imageKey: data.imageKey,
     name: data.name ?? null,
@@ -125,30 +114,20 @@ export async function uploadProductImage(
  * `extractLabelFromImage` so the backend can run vision inference.
  */
 export function extractLabelFromText(rawText: string): Promise<ExtractedLabel> {
-  return api.post<ExtractedLabel>('/api/products/extract-label', { rawText });
+  return api.post<ExtractedLabel>('/api/products/extract-label', { rawText }, { timeoutMs: IMAGE_AND_LABEL_TIMEOUT_MS });
 }
 
 /**
  * Fallback extraction path — sends the label image to the backend when
- * on-device OCR returned too little text. Uses `multipart/form-data`; the
- * generic JSON helper in `lib/api.ts` is bypassed.
+ * on-device OCR returned too little text. Uses `multipart/form-data`.
  */
 export async function extractLabelFromImage(
   imageUri: string,
-  authHeader: string | null,
 ): Promise<ExtractedLabel> {
   const form = new FormData();
   appendImagePart(form, imageUri, 'label.jpg');
 
-  const res = await fetch(`${process.env.EXPO_PUBLIC_API_URL}/api/products/extract-label`, {
-    method: 'POST',
-    headers: authHeader ? { Authorization: authHeader } : undefined,
-    body: form,
-  });
-  if (!res.ok) {
-    throw new Error(`Label extraction failed: ${res.status}`);
-  }
-  return res.json() as Promise<ExtractedLabel>;
+  return api.post<ExtractedLabel>('/api/products/extract-label', form, { timeoutMs: IMAGE_AND_LABEL_TIMEOUT_MS });
 }
 
 /**
@@ -158,8 +137,8 @@ export async function extractLabelFromImage(
  * `^\d{8,13}$`), `404` when OFF has nothing either — both are handled by the
  * `product/gtin/[gtin]` resolver screen, not here.
  */
-export function lookupProductByGtin(gtin: string) {
-  return api.get<ProductDetail>(`/api/products/gtin/${encodeURIComponent(gtin)}`);
+export function lookupProductByGtin(gtin: string, signal?: AbortSignal) {
+  return api.get<ProductDetail>(`/api/products/gtin/${encodeURIComponent(gtin)}`, { signal, timeoutMs: GTIN_TIMEOUT_MS });
 }
 
 /** Fetch a product by its server id. */

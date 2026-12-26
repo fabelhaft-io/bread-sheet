@@ -2,13 +2,20 @@ import React from 'react';
 import { act, renderHook } from '@testing-library/react-native';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 
+import * as Linking from 'expo-linking';
+import { api } from '@/lib/api';
 import { getActiveCacheUser } from '@/lib/offline/store';
 import { readStoredSession, supabase } from '@/lib/supabase';
 import { SessionProvider, useSession } from './use-session';
 
 jest.mock('@/lib/supabase', () => ({
   readStoredSession: jest.fn(),
-  supabase: { auth: { onAuthStateChange: jest.fn() } },
+  supabase: { auth: { onAuthStateChange: jest.fn(), exchangeCodeForSession: jest.fn() } },
+}));
+jest.mock('expo-linking', () => ({
+  getInitialURL: jest.fn().mockResolvedValue(null),
+  addEventListener: () => ({ remove: jest.fn() }),
+  parse: jest.fn(),
 }));
 jest.mock('@/lib/api', () => ({ api: { post: jest.fn().mockResolvedValue({}) } }));
 
@@ -74,4 +81,27 @@ it.each(['SIGNED_OUT', 'SIGNED_IN'] as const)('does not let a delayed disk read 
   expect(result.current.session).toEqual(next);
   expect(result.current.isLoading).toBe(false);
   expect(getActiveCacheUser()).toBe(next?.user.id ?? null);
+});
+
+it('does not hold the stored login for a hanging deep-link exchange or user sync', async () => {
+  jest.useFakeTimers();
+  try {
+    const hang = () => new Promise<never>(() => {});
+    jest.mocked(readStoredSession).mockResolvedValue(guest);
+    jest.mocked(Linking.getInitialURL).mockResolvedValueOnce('breadsheet://auth/callback?code=test');
+    jest.mocked(Linking.parse).mockReturnValueOnce({ scheme: 'breadsheet', hostname: 'auth', path: 'callback', queryParams: { code: 'test' } });
+    jest.mocked(supabase.auth.exchangeCodeForSession).mockImplementationOnce(hang);
+    jest.mocked(api.post).mockImplementationOnce(hang);
+    const { result, unmount } = await renderHook(() => useSession(), { wrapper });
+    expect(supabase.auth.exchangeCodeForSession).toHaveBeenCalledWith('test');
+    expect(result.current).toMatchObject({ session: guest, isLoading: false });
+    await act(() => emit('TOKEN_REFRESHED', guest));
+    expect(api.post).not.toHaveBeenCalled();
+    await act(() => jest.advanceTimersByTimeAsync(0));
+    expect(api.post).toHaveBeenCalledWith('/api/users/sync', {}, { expectedUserId: 'A' });
+    expect(result.current).toMatchObject({ session: guest, isLoading: false });
+    await unmount();
+  } finally {
+    jest.useRealTimers();
+  }
 });

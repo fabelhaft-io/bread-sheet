@@ -53,7 +53,7 @@ describe('OutboxProvider', () => {
 
     const { result } = await renderHook(() => useOutbox(), { wrapper: OutboxProvider });
 
-    expect(mockFlushOutbox).toHaveBeenCalledWith('A');
+    expect(mockFlushOutbox).toHaveBeenCalledWith('A', expect.any(Function));
     expect(result.current.isQueued('a')).toBe(true);
   });
 

@@ -57,7 +57,7 @@ export default function ProductGtinResolverScreen() {
   }, [gtin, state, reportOffline, retry]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- resetting for a retry
     setState('resolving');
     setLoadError(null);
@@ -68,19 +68,19 @@ export default function ProductGtinResolverScreen() {
       // already known to this device must paint instantly, not wait on a
       // request that is about to fail.
       const cachedId = peekProductIdByGtin(gtin) ?? (await readProductIdByGtin(gtin));
-      if (cancelled) return;
+      if (controller.signal.aborted) return;
       if (cachedId) {
         router.replace(`/(app)/product/${cachedId}`);
         return;
       }
       try {
-        const product = await lookupProductByGtin(gtin);
-        if (cancelled) return;
+        const product = await lookupProductByGtin(gtin, controller.signal);
+        if (controller.signal.aborted) return;
         await productCache(product.id).write(product);
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         router.replace(`/(app)/product/${product.id}`);
       } catch (err) {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         if (err instanceof NetworkError) {
           setState('offline');
         } else if (err instanceof ApiError && err.status === 400) {
@@ -95,7 +95,7 @@ export default function ProductGtinResolverScreen() {
     })();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [gtin, router, attempt]);
 
@@ -110,6 +110,10 @@ export default function ProductGtinResolverScreen() {
       <ThemedView style={styles.center}>
         <Stack.Screen options={{ title }} />
         <ActivityIndicator size="large" color={colors.tint} />
+        <ThemedText>Looking up…</ThemedText>
+        <TouchableOpacity accessibilityRole="button" onPress={() => router.dismissTo('/(tabs)/scan')}>
+          <ThemedText type="link">Back to Scan</ThemedText>
+        </TouchableOpacity>
       </ThemedView>
     );
   }

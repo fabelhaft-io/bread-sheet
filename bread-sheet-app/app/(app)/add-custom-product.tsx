@@ -36,7 +36,6 @@ import {
 import { captureImage, type CaptureSource } from '@/features/products/image-picker';
 import { ImageTooLargeError, processCaptureForUpload } from '@/features/products/image-processing';
 import type { ProductSearchResult } from '@/features/search/api';
-import { supabase } from '@/lib/supabase';
 
 /**
  * TICKET-P6-007 — Add Custom Product.
@@ -163,12 +162,7 @@ export default function AddCustomProductScreen() {
       // consumed" prompt instead of "packaged product" (ADR 0006).
       const processed = await processCaptureForUpload(uri, 'product');
 
-      const {
-        data: { session: currentSession },
-      } = await supabase.auth.getSession();
-      const authHeader = currentSession ? `Bearer ${currentSession.access_token}` : null;
-
-      const uploaded = await uploadProductImage(processed.uri, 'item', authHeader);
+      const uploaded = await uploadProductImage(processed.uri, 'item');
       setPhotoUri(processed.uri);
       setImageKey(uploaded.imageKey);
     } catch (err) {

@@ -1,3 +1,4 @@
+import { setNetworkOffline } from '@/lib/network-status';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 
 import { ApiError, NetworkError } from '@/lib/api';
@@ -212,3 +213,20 @@ describe('useCachedResource', () => {
     expect(result.current).toMatchObject({ data: ['newer'], isOffline: false, isStale: false, error: null });
   });
 });
+
+ it('shares an observed outage with a second screen while its refresh hangs', async () => {
+   jest.useFakeTimers();
+   try {
+     const { cache } = makeCache({ disk: ['cached'] });
+     const { result, unmount } = await renderHook(() => useCachedResource({
+       key: 'another-screen', cache, fetcher: () => new Promise(() => {}),
+     }));
+     expect(result.current).toMatchObject({ data: ['cached'], isLoading: false, isOffline: false });
+     await act(() => setNetworkOffline(true));
+     expect(result.current).toMatchObject({ data: ['cached'], isLoading: false, isOffline: true, isRevalidating: true });
+     await unmount();
+   } finally {
+     setNetworkOffline(false);
+     jest.useRealTimers();
+   }
+ });
