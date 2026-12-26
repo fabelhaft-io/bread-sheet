@@ -2031,10 +2031,10 @@ postures are explicitly out of scope.
 **Goal:** People sharing one internet connection don't use up each other's requests.
 **Context:** `apiLimiter` allowed 100 requests per 15 minutes per IP; two people using groups at home reached it within minutes. Decided 2026-12-26: 100 per signed-in person, plus a higher limit per connection.
 **Acceptance Criteria:**
-- [ ] Each user has their own budget of 100 requests per 15 minutes, also behind a shared IP and across changing IPs.
-- [ ] 600 requests per 15 minutes per IP still stop unauthenticated floods and account cycling.
-- [ ] Every authenticated request counts exactly once; a new route can't be left out.
-- [ ] Sync and join keep their stricter limits, both per user.
+- [x] Each user has their own budget of 100 requests per 15 minutes, also behind a shared IP and across changing IPs.
+- [x] 600 requests per 15 minutes per IP still stop unauthenticated floods and account cycling.
+- [x] Every authenticated request counts exactly once; a new route can't be left out.
+- [x] Sync and join keep their stricter limits, both per user.
 
 # Future Plans and Ideas
 
