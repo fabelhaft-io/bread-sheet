@@ -1,6 +1,7 @@
 import { listMyGroups } from '@/features/groups/api';
 import type { GroupSummary } from '@/features/groups/types';
 import { excludedGroupsCache, groupsCache, setGroupExcluded } from '@/lib/offline/caches';
+import { refreshGroupProducts } from '@/lib/offline/group-products';
 import { getActiveCacheUser } from '@/lib/offline/store';
 
 import { useCachedResource } from './use-cached-resource';
@@ -24,7 +25,9 @@ async function fetchMyGroups(): Promise<GroupSummary[]> {
   const groups = await listMyGroups();
   loadedAt = Date.now();
   // Left on this device before this request, listed again: rejoined on another device.
-  for (const { id } of groups) if (excluded.includes(id)) await setGroupExcluded(id, false, userId);
+  const rejoined = groups.filter(({ id }) => excluded.includes(id));
+  for (const { id } of rejoined) await setGroupExcluded(id, false, userId);
+  if (rejoined.length) void refreshGroupProducts(userId, 'joined');
   return groups;
 }
 

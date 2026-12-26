@@ -45,6 +45,15 @@ it('throttles periodic refreshes but downloads after a join or share, retaining 
   expect(groupProductsCache.peek()).toEqual(data);
 });
 
+it('tries again at once after a failed download', async () => {
+  setActiveCacheUser('retry');
+  list.mockResolvedValue([{ id: 'g1', name: 'Household', memberCount: 2, myRole: 'ADMIN', createdAt: '2026-12-01' }]);
+  download.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(data);
+  await refreshGroupProducts('retry');
+  await refreshGroupProducts('retry');
+  expect(groupProductsCache.peek()).toEqual(data);
+});
+
 it('does not restore a departed group from a download already in flight', async () => {
   setActiveCacheUser('leaving');
   await groupProductsCache.write(data);

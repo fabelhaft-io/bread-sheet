@@ -457,6 +457,16 @@ describe('HomeScreen — offline rated lists', () => {
     mockApiGet.mockRejectedValue(new NetworkError());
   });
 
+  it('says so instead of claiming nothing is shared while the first download is missing', async () => {
+    await groupsCache.write([household]);
+    mockApiGet.mockImplementation((path: string) =>
+      path === '/api/users/me/ratings' ? Promise.resolve([]) : Promise.reject(new Error('500')));
+    const screen = await render(<HomeScreen />);
+    await fireEvent.press(await screen.findByTestId('home-search-scope-groups'));
+    expect(await screen.findByTestId('home-groups-loading')).toBeTruthy();
+    expect(screen.queryByTestId('home-groups-empty')).toBeNull();
+  });
+
   it('combines Groups Best, seed categories and barcode prefix from a cold offline cache', async () => {
     await groupsCache.write([household, office, friends]);
     await ratingsCache.write([rating('mine', 'My private rating', 10, { id: 'personal', name: 'Private label' })]);

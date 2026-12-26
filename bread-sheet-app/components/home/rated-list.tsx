@@ -128,12 +128,15 @@ export function RatedList(props: RatedListProps) {
 
   const title = groups ? 'Group Ratings' : 'My Ratings';
   let content;
-  if (groups ? !rows && !offline : loadingRatings) {
+  if (!groups && loadingRatings) {
     content = <ActivityIndicator style={styles.loading} size="small" color={colors.tint} />;
   } else if (!groups && ratingsError && !ratings) {
     content = <EmptyState icon="⚠️" message={formatApiError(ratingsError, 'Could not load your ratings.')} color={colors.icon} />;
   } else if (offline && !rows) {
     content = <EmptyState icon="📴" message="You're offline and haven't opened this list on this device yet." color={colors.icon} />;
+  } else if (!rows && groups) {
+    content = <EmptyState testID="home-groups-loading" icon="👥" color={colors.icon}
+      message={'Loading group ratings…\nPull down to try again.'} />;
   } else if (!rows?.length) {
     content = <EmptyState icon="⭐" color={colors.icon}
       testID={groups ? 'home-groups-empty' : 'home-search-nothing-rated'}

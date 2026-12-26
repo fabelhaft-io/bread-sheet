@@ -26,6 +26,7 @@ export async function refreshGroupProducts(userId: string | null, mutation?: 'jo
     const result = groups?.length === 0 ? { products: [] } : await listGroupProducts(userId);
     if (current()) await groupProductsCache.write(result);
   } catch {
-    // Keep the last download. This refresh must never affect its caller.
+    // Keep the last download, and let the next refresh try again at once.
+    if (latest === request) latest = undefined;
   }
 }
