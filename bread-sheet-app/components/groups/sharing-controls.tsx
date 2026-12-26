@@ -28,7 +28,7 @@ export function SharingSwitch({ label, badge, accessibilityLabel, value, onChang
       {badge}
       <View pointerEvents="none" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         <Switch value={value} disabled={disabled} accessible={false} tabIndex={-1} thumbColor="#ffffff"
-          trackColor={{ false: colors.icon + '99', true: Colors.light.tint }} />
+          trackColor={{ false: colors.icon, true: Colors.light.tint }} />
       </View>
     </Pressable>
   );
